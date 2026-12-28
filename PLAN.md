@@ -237,7 +237,7 @@ We have no measurements yet. Pi Roam's own target is at most 55 MiB per running 
 | Agent reaches company systems or cloud metadata | No direct route; `egress` filters by resolved address |
 | AI key leaks | Key exists only in `egress` |
 | Malicious plugin | Only the platform admin adds plugins; damage limited to one instance |
-| Former member keeps access | Refused at `edge` at once, open connections closed |
+| Former member keeps access | Refused at `edge` at once, open connections closed. Programs they left running inside go on until the instance stops. |
 
 Remaining risks:
 

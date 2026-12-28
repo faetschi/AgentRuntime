@@ -54,7 +54,10 @@ func TestCommands(t *testing.T) {
 		{"member remove it ann", "", "", true},
 		{"member remove it ann", "", "", false},
 		{"instance delete it", "", "docker volume rm ar-v-it", true},
-		{"instance delete it", "", "", false},
+		{"instance delete it", "", "Deleted", true}, // finishes an interrupted one
+		{"instance delete typo", "", "", false},
+		{"instance create it", "", "", false}, // its data may still be there
+		{"instance create it --reuse", "", "", true},
 		{"user list extra", "", "", false},
 		{"bogus", "", "", false},
 	} {

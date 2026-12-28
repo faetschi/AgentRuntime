@@ -59,10 +59,10 @@ Check first that your OpenCode plan allows several people to use one key.
 
 | To | Run |
 |---|---|
-| Remove someone from an instance, at once | `ar member remove it bob` |
+| Remove someone from an instance, at once | `ar member remove it bob`. If you don't trust them any more, stop the instance too: programs they left running in it go on until then. |
 | Lock someone out everywhere | `ar user disable bob` |
 | Set a new password | `ar user passwd bob` |
-| Keep an instance running | `ar instance keep-running it on` |
+| Keep an instance running (it also starts again after a stop or crash) | `ar instance keep-running it on` |
 | Stop an instance | `ar instance stop it` |
 | Back up (stops it briefly) | `ar instance backup it` |
 | Restore | `ar instance restore it <file>` |
@@ -73,7 +73,9 @@ Backups are in the Docker volume `agentruntime-backups`. They contain everything
 docker run --rm -v agentruntime-backups:/b -v "$PWD":/out alpine cp /b/<file> /out/
 ```
 
-The user and instance list is in the volume `agentruntime_data`. Back that up too, together with `.env`.
+A restore needs free space for a second copy of the instance.
+
+The user and instance list is in the volume `agentruntime_data`. Back that up too, together with `.env`: without it, people added again count as new people in Pi Roam. Stop `agentruntime-edge` while copying it.
 
 ## Update
 
@@ -86,6 +88,7 @@ Pi Roam can't go back to an older version of its data. To undo an update, go bac
 ## A real server
 
 - Point `ai.company.com` and `*.ai.company.com` at the server and set `AGENTRUNTIME_DOMAIN=ai.company.com`.
+- Use a domain where nothing else runs below `ai.company.com`. Pages inside an instance can set cookies for the names next to them.
 - Use a certificate that covers both names: `AGENTRUNTIME_CERTS` and `AGENTRUNTIME_TLS` in `.env`.
 - Set `AGENTRUNTIME_SUBNET_POOL` if your company network uses `10.200.0.0/16`.
 - Anyone who can use Docker on the server controls everything. Limit who can log in there.

@@ -40,7 +40,7 @@ type Status struct {
 	State string `json:"state"`
 	// StartedAt changes with every start. Empty unless running.
 	StartedAt string `json:"startedAt,omitempty"`
-	// Workers is the number of running Pi Roam session workers, or -1 when it could not be read.
+	// Workers is the number of running Pi Roam session workers, or -1 when not asked for or not readable.
 	Workers int `json:"workers"`
 }
 
@@ -77,9 +77,14 @@ func (c *Client) Stop(ctx context.Context, id string) (Status, error) {
 	return call[Status](ctx, c, http.MethodPost, "/v1/instances/"+id+"/stop", nil)
 }
 
-// Status reads the instance's state.
+// Status reads the instance's state. It is quick and never waits for another call.
 func (c *Client) Status(ctx context.Context, id string) (Status, error) {
 	return call[Status](ctx, c, http.MethodGet, "/v1/instances/"+id, nil)
+}
+
+// StatusWithWorkers also counts the session workers, which runs a command in the instance.
+func (c *Client) StatusWithWorkers(ctx context.Context, id string) (Status, error) {
+	return call[Status](ctx, c, http.MethodGet, "/v1/instances/"+id+"?workers=1", nil)
 }
 
 // Remove deletes the instance's container and network. Its volume stays.
@@ -120,7 +125,7 @@ func call[T any](ctx context.Context, c *Client, method, path string, in any) (T
 	req.Header.Set("Content-Type", "application/json")
 	client := c.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Minute} // backups of large volumes
+		client = &http.Client{Timeout: 6 * time.Hour} // backups of large volumes
 	}
 	res, err := client.Do(req)
 	if err != nil {

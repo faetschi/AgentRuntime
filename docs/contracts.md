@@ -45,12 +45,12 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 |---|---|
 | `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit. |
 | `POST /v1/instances/{id}/stop` | Clean stop, up to 90 s |
-| `GET /v1/instances/{id}` | State, start time, number of session workers |
+| `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers. |
 | `DELETE /v1/instances/{id}` | Removes container and network, keeps the volume |
 | `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running |
 | `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content |
 
-A container is recreated (volume kept) when its image or settings changed since it was made.
+When a stopped instance starts and its image or settings changed, its container is recreated (volume kept). A running one is never replaced.
 
 ## What the manager puts into an instance
 
@@ -85,11 +85,11 @@ Under `/_pi-roam/sign-in/agentruntime/`. Notes come from `internal/note`, live 6
 |---|---|
 | `GET /` | Page that takes a login note from the address fragment, signs in and opens `/` |
 | `POST /` `{"note"}` | Signs the person in as `sub`, with role `admin` (Pi Roam Admin) or `member` (Editor) |
-| `POST /sync` `{"note"}` | Ends sign-ins and access of everyone not in the note's `members`, closing their connections |
+| `POST /sync` `{"note"}` | Ends sign-ins and access of everyone not in the note's `members`, closing their connections, and sets everyone else's role by its `admins` |
 
 `sub` is the AgentRuntime user ID, never the user name, so a reused name is a different person.
 
-`edge` calls `sync` after every start before letting anyone in, and whenever the member list changed while running.
+`edge` calls `sync` after every start before letting anyone in, and whenever the members or their roles changed while running.
 
 ### Opening an instance
 
@@ -129,7 +129,7 @@ Run with `docker compose exec edge agentruntime …`. Passwords are read from th
 
 ```text
 user add <name> [--display <text>] | passwd <name> | disable <name> | enable <name> | list
-instance create <id> [--name <text>] | list | stop <id> | delete <id> | keep-running <id> on|off
+instance create <id> [--name <text>] [--reuse] | list | stop <id> | delete <id> | keep-running <id> on|off
 instance backup <id> | restore <id> <file>
 member add <instance> <user> [--admin] | remove <instance> <user> | list <instance>
 ```

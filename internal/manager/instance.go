@@ -33,7 +33,7 @@ const (
 
 	gatewayMode  = "com.docker.network.bridge.gateway_mode_ipv4"
 	stopSeconds  = 90
-	readySeconds = 120
+	readySeconds = 300 // an upgrade may migrate data at the first start
 )
 
 // readyScript waits inside the instance, because the manager is not on its network.
@@ -187,8 +187,9 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	}
 	if c != nil {
 		s := c.State.Status
-		usable := s == container.StateRunning || s == container.StateExited || s == container.StateCreated
-		if !usable || c.Config.Labels[labelConfig] != hash {
+		usable := s == container.StateExited || s == container.StateCreated
+		// A running one is never replaced: people are working in it.
+		if s != container.StateRunning && (!usable || c.Config.Labels[labelConfig] != hash) {
 			slog.Info("recreating container", "instance", id, "state", s)
 			if err := m.removeContainer(ctx, id); err != nil {
 				return none, err
@@ -220,7 +221,7 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 		}
 		return none, fmt.Errorf("Pi Roam did not answer (exit %d): %w", code, errors.Join(err, errors.New("not ready")))
 	}
-	return m.status(ctx, id)
+	return m.status(ctx, id, false)
 }
 
 // start copies the files in and starts the container, within the limit of running instances.
@@ -273,13 +274,16 @@ func (m *manager) removeContainer(ctx context.Context, id string) error {
 	return err
 }
 
-func (m *manager) status(ctx context.Context, id string) (managerapi.Status, error) {
-	s := managerapi.Status{ID: id, State: managerapi.Stopped}
+func (m *manager) status(ctx context.Context, id string, workers bool) (managerapi.Status, error) {
+	s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1}
 	c, err := m.instance(ctx, id)
 	if err != nil || !running(c) {
 		return s, err
 	}
-	s.State, s.StartedAt, s.Workers = managerapi.Running, c.State.StartedAt, -1
+	s.State, s.StartedAt = managerapi.Running, c.State.StartedAt
+	if !workers {
+		return s, nil
+	}
 	out, code, err := m.exec(ctx, c.ID, 15*time.Second, "pi-roam", "status")
 	if err == nil && code == 0 {
 		s.Workers = parseWorkers(out)

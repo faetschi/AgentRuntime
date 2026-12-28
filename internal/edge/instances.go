@@ -14,6 +14,7 @@ import (
 
 	"github.com/faetschi/agentruntime/internal/managerapi"
 	"github.com/faetschi/agentruntime/internal/note"
+	"github.com/faetschi/agentruntime/internal/store"
 )
 
 var errStopped = errors.New("the instance is stopped")
@@ -24,6 +25,7 @@ type instance struct {
 	started string // StartedAt of the run that was last synced, "" when not known to be synced
 	synced  string // the member list that run was told
 	retryAt time.Time
+	kept    time.Time // when a keep-running instance is next checked
 
 	// guarded by edge.mu
 	conns  map[*conn]struct{}
@@ -79,11 +81,11 @@ func (e *edge) admit(ctx context.Context, id string, wake bool) error {
 }
 
 func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake bool) error {
-	members, err := e.store.AllowedIDs(id)
+	members, admins, err := e.store.Allowed(id)
 	if err != nil {
 		return err
 	}
-	list := strings.Join(members, ",")
+	list := strings.Join(members, ",") + "|" + strings.Join(admins, ",")
 	// A page visit asks the manager every time, so a restart behind our back is noticed.
 	if !wake && i.started != "" && i.synced == list {
 		return nil
@@ -92,32 +94,36 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 	if err != nil {
 		return err
 	}
-	if status.State != managerapi.Running {
+	wasRunning := status.State == managerapi.Running
+	if !wasRunning && !wake {
 		i.started = ""
-		if !wake {
-			return errStopped
-		}
+		return errStopped
+	}
+	if !wasRunning || status.StartedAt != i.started {
+		i.started = ""
+		// Also when it runs: someone else may have only just started it, and Ensure waits until it is ready.
 		if status, err = e.manager.Ensure(ctx, id); err != nil {
 			return err
 		}
-		slog.Info("instance started", "instance", id)
-		if err := e.store.Audit("edge", "start", id); err != nil {
-			return err
+		if !wasRunning {
+			slog.Info("instance started", "instance", id)
+			if err := e.store.Audit("edge", "start", id); err != nil {
+				return err
+			}
 		}
-	}
-	if status.StartedAt != "" && status.StartedAt == i.started && list == i.synced {
+	} else if list == i.synced {
 		return nil
 	}
 	i.started = ""
-	if err := e.sync(ctx, id, members); err != nil {
+	if err := e.sync(ctx, id, members, admins); err != nil {
 		return fmt.Errorf("sync: %w", err)
 	}
 	i.started, i.synced = status.StartedAt, list
 	return nil
 }
 
-func (e *edge) sync(ctx context.Context, id string, members []string) error {
-	body, err := json.Marshal(map[string]string{"note": note.Sync(e.secret.Bridge(id), id, members)})
+func (e *edge) sync(ctx context.Context, id string, members, admins []string) error {
+	body, err := json.Marshal(map[string]string{"note": note.Sync(e.secret.Bridge(id), id, members, admins)})
 	if err != nil {
 		return err
 	}
@@ -151,37 +157,9 @@ func (e *edge) forget(id string) {
 
 // watch closes connections that are no longer allowed, syncs changed member lists and stops idle instances.
 func (e *edge) watch(ctx context.Context, every time.Duration) {
-	go e.startKept(ctx)
 	// Separate loops: a slow manager or bridge must not delay closing connections.
 	go tick(ctx, every, e.recheck)
 	tick(ctx, every, func() { e.maintain(ctx) })
-}
-
-// startKept starts the keep-running instances once, as a reboot of the host leaves them stopped.
-func (e *edge) startKept(ctx context.Context) {
-	all, err := e.store.Instances()
-	if err != nil {
-		slog.Error("listing instances", "error", err)
-		return
-	}
-	for _, in := range all {
-		if !in.KeepRunning {
-			continue
-		}
-		go func() {
-			for range 20 { // the manager may still be starting
-				err := e.admit(ctx, in.ID, true)
-				if err == nil || ctx.Err() != nil {
-					return
-				}
-				slog.Error("starting keep-running instance", "instance", in.ID, "error", err)
-				select {
-				case <-ctx.Done():
-				case <-time.After(15 * time.Second):
-				}
-			}
-		}()
-	}
 }
 
 func tick(ctx context.Context, every time.Duration, f func()) {
@@ -239,6 +217,18 @@ func (e *edge) maintain(ctx context.Context) {
 		slog.Error("listing instances", "error", err)
 		return
 	}
+	// One started while it was being deleted has nobody left to stop it.
+	known := map[string]bool{}
+	for _, in := range all {
+		known[in.ID] = true
+	}
+	e.mu.Lock()
+	for id := range e.instances {
+		if !known[id] {
+			all = append(all, store.Instance{ID: id})
+		}
+	}
+	e.mu.Unlock()
 	for _, in := range all {
 		// Every instance gets an entry, so ones left running by an earlier edge are stopped too.
 		i := e.instance(in.ID)
@@ -252,10 +242,17 @@ func (e *edge) maintain(ctx context.Context) {
 			defer cancel()
 			if !in.KeepRunning && e.idleFor(i) {
 				e.stopIdle(ctx, i, in.ID)
-			} else if i.started != "" && time.Now().After(i.retryAt) {
-				if err := e.admitLocked(ctx, i, in.ID, false); err != nil && !errors.Is(err, errStopped) {
+				return
+			}
+			// Kept running through crashes, restores and reboots of the host.
+			start := in.KeepRunning && time.Now().After(i.kept)
+			if start {
+				i.kept = time.Now().Add(15 * time.Second)
+			}
+			if start || i.started != "" && time.Now().After(i.retryAt) {
+				if err := e.admitLocked(ctx, i, in.ID, start); err != nil && !errors.Is(err, errStopped) {
 					i.retryAt = time.Now().Add(5 * time.Second)
-					slog.Error("syncing members", "instance", in.ID, "error", err)
+					slog.Error("bringing the instance up to date", "instance", in.ID, "error", err)
 				}
 			}
 		}()
@@ -266,7 +263,7 @@ func (e *edge) maintain(ctx context.Context) {
 func (e *edge) stopIdle(ctx context.Context, i *instance, id string) {
 	// Whatever comes of it, look again only after another idle period.
 	defer e.touch(i)
-	status, err := e.manager.Status(ctx, id)
+	status, err := e.manager.StatusWithWorkers(ctx, id)
 	if err != nil {
 		slog.Error("reading instance state", "instance", id, "error", err)
 		return

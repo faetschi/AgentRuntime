@@ -201,11 +201,12 @@ func (e *edge) proxy(id, origin string) *httputil.ReverseProxy {
 			for i, csp := range res.Header["Content-Security-Policy"] {
 				res.Header["Content-Security-Policy"][i] = strings.ReplaceAll(csp, "://"+internalHost, strings.TrimPrefix(origin, "https"))
 			}
-			// An instance may not set cookies under our names.
+			// An instance may not log people out of the portal, or set cookies under our names or for other hosts.
+			res.Header.Del("Clear-Site-Data")
 			cookies := res.Header.Values("Set-Cookie")
 			res.Header.Del("Set-Cookie")
 			for _, c := range cookies {
-				if !strings.HasPrefix(strings.TrimSpace(c), cookiePrefix) {
+				if parsed, err := http.ParseSetCookie(c); err == nil && parsed.Domain == "" && !strings.HasPrefix(parsed.Name, cookiePrefix) {
 					res.Header.Add("Set-Cookie", c)
 				}
 			}

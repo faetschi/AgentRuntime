@@ -49,6 +49,7 @@ export default defineFacet((host) => {
 			});
 
 		// Never owner: Pi Roam lets only an owner make owners, and plugins come from the device policy.
+		// Refused for someone made owner or removed inside Pi Roam. That must not lock everyone out: edge decides who gets in.
 		const setRole = (person: PersonId, role: "admin" | "editor" | "none") =>
 			asServer(async (server) => {
 				const pi = await server.get(Workspace, { workspace: PI_WORKSPACE });
@@ -57,7 +58,7 @@ export default defineFacet((host) => {
 				} finally {
 					pi.release();
 				}
-			});
+			}).catch((error: unknown) => console.error(`agentruntime: role ${role} not set:`, error));
 
 		self.contribute(SignInProviders, {
 			name: PROVIDER,
@@ -98,12 +99,13 @@ export default defineFacet((host) => {
 					}
 					return { kind: "json", value: { token: done.issued.token } };
 				},
-				// The people who may still be here: everyone else's sign-ins end.
+				// The people who may still be here, with their roles: everyone else's sign-ins end.
 				"POST /sync": async (request, ctx) => {
 					const body = (await request.json()) as { readonly note?: unknown } | null;
 					const note = notes.check(body?.note, "sync");
 					if (note === undefined) return REFUSED;
 					const members = new Set(note.members);
+					const admins = new Set(note.admins);
 					let after: string | undefined;
 					do {
 						const page = await flow.identities.ofProvider.page(
@@ -115,7 +117,9 @@ export default defineFacet((host) => {
 						const gone = page.items.filter(({ subject }) => !members.has(subject)).map(({ person }) => person);
 						// Every sign-in of theirs, not only this provider's: they may have linked another device.
 						if (gone.length > 0) await signIns.revokeOf({ persons: gone }, ctx);
-						for (const person of gone) await setRole(person, "none");
+						for (const { subject, person } of page.items) {
+							await setRole(person, !members.has(subject) ? "none" : admins.has(subject) ? "admin" : "editor");
+						}
 						after = page.next;
 					} while (after !== undefined);
 					return { kind: "json", value: { ok: true } };

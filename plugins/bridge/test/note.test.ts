@@ -82,8 +82,8 @@ test("notes made by Go's internal/note are accepted", { skip: !hasGo && "Go is n
 import ("fmt"; "github.com/faetschi/agentruntime/internal/note")
 func main() {
 	fmt.Println(note.Login("${key}", "it", "7", "Zoë <b>", "admin"))
-	fmt.Println(note.Sync("${key}", "it", []string{"7"}))
-	fmt.Println(note.Sync("${key}", "it", nil))
+	fmt.Println(note.Sync("${key}", "it", []string{"7", "8"}, []string{"8"}))
+	fmt.Println(note.Sync("${key}", "it", nil, nil))
 }
 `,
 		);
@@ -95,7 +95,8 @@ func main() {
 			(({ sub, name, role }) => ({ sub, name, role }))(notes.check(login, "login")!),
 			{ sub: "7", name: "Zoë <b>", role: "admin" },
 		);
-		assert.deepEqual(notes.check(sync, "sync")?.members, ["7"]);
+		assert.deepEqual(notes.check(sync, "sync")?.members, ["7", "8"]);
+		assert.equal(notes.check(sync, "sync"), undefined);
 		assert.deepEqual(notes.check(none, "sync")?.members, []);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

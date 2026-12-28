@@ -22,6 +22,7 @@ type claims struct {
 	Name    string   `json:"name,omitempty"`
 	Role    string   `json:"role,omitempty"`
 	Members []string `json:"members,omitzero"`
+	Admins  []string `json:"admins,omitzero"`
 }
 
 // Login signs in user sub, shown as name, with role "admin" or "member".
@@ -29,12 +30,10 @@ func Login(key, instance, sub, name, role string) string {
 	return sign(key, claims{Aud: instance, Act: "login", Sub: sub, Name: name, Role: role})
 }
 
-// Sync ends the sign-ins of everyone whose user ID is not in members.
-func Sync(key, instance string, members []string) string {
-	if members == nil {
-		members = []string{}
-	}
-	return sign(key, claims{Aud: instance, Act: "sync", Members: members})
+// Sync ends the sign-ins of everyone whose user ID is not in members, and sets the others' roles.
+// admins are those of the members who are admins.
+func Sync(key, instance string, members, admins []string) string {
+	return sign(key, claims{Aud: instance, Act: "sync", Members: append([]string{}, members...), Admins: append([]string{}, admins...)})
 }
 
 func sign(key string, c claims) string {

@@ -325,9 +325,9 @@ func TestStack(t *testing.T) {
 		refused := map[string]string{
 			"direct internet":      "curl -s -m 5 --noproxy '*' https://1.1.1.1",
 			"other instance":       "curl -s -m 5 --noproxy '*' http://ar-i-alice:8799",
-			"other via egress":     "curl -sf -m 5 http://ar-i-alice:8799",
+			"other via egress":     "curl -sf -m 5 http://ar-i-alice/",
 			"manager":              "curl -s -m 5 --noproxy '*' http://agentruntime-manager:8081/healthz || curl -s -m 5 --noproxy '*' http://manager:8081/healthz",
-			"manager via egress":   "curl -sf -m 5 http://agentruntime-manager:8081/healthz",
+			"manager via egress":   "curl -sf -m 5 http://agentruntime-manager/ || curl -sf -m 5 http://agentruntime-edge/",
 			"host":                 "curl -s -m 5 --noproxy '*' http://host.docker.internal:" + port,
 			"host via egress":      "curl -sf -m 5 -k https://host.docker.internal",
 			"metadata":             "curl -s -m 5 --noproxy '*' http://169.254.169.254/",

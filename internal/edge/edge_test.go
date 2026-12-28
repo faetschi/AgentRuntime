@@ -46,6 +46,10 @@ func (m *fakeManager) Status(_ context.Context, id string) (managerapi.Status, e
 	return m.status(id), m.err
 }
 
+func (m *fakeManager) StatusWithWorkers(ctx context.Context, id string) (managerapi.Status, error) {
+	return m.Status(ctx, id)
+}
+
 func (m *fakeManager) Ensure(_ context.Context, id string) (managerapi.Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -115,8 +119,8 @@ func setup(t *testing.T) *env {
 	for _, name := range []string{"ann", "bob"} {
 		v.must(db.AddUser(name, "", password))
 	}
-	v.must(db.CreateInstance("it", "IT"))
-	v.must(db.CreateInstance("legal", "Legal"))
+	v.must(db.CreateInstance("it", "IT", false))
+	v.must(db.CreateInstance("legal", "Legal", false))
 	v.must(db.AddMember("it", "ann", false))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -164,6 +168,8 @@ func (v *env) backend(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/moved" {
 		w.Header().Add("Set-Cookie", instanceCookie+"=evil; Path=/")
 		w.Header().Add("Set-Cookie", "theme=dark")
+		w.Header().Add("Set-Cookie", "wide=1; Domain=example.com")
+		w.Header().Set("Clear-Site-Data", `"cookies"`)
 		w.Header().Set("Location", "http://"+internalHost+"/there?a=1")
 		w.Header().Set("Content-Security-Policy", "script-src https://"+internalHost+"/x/; connect-src wss://"+internalHost)
 		w.WriteHeader(http.StatusFound)
@@ -568,9 +574,26 @@ func TestIdleStop(t *testing.T) {
 	eventually(t, func() bool { return stops() == 2 })
 }
 
-func TestStartKept(t *testing.T) {
+func TestKeepRunning(t *testing.T) {
 	v := setup(t)
+	ensures := func() int { return v.manager.count(&v.manager.ensures) }
 	v.must(v.db.SetKeepRunning("legal", true))
-	v.e.startKept(t.Context())
-	eventually(t, func() bool { return v.manager.count(&v.manager.ensures) == 1 })
+	eventually(t, func() bool { return ensures() == 1 })
+	// It crashed.
+	v.manager.set(func() { delete(v.manager.running, "legal") })
+	i := v.e.instance("legal")
+	i.mu.Lock()
+	i.kept = time.Time{}
+	i.mu.Unlock()
+	eventually(t, func() bool { return ensures() == 2 })
+}
+
+func TestDeletedInstanceIsStopped(t *testing.T) {
+	v := setup(t)
+	v.enter(v.login("ann"), "it")
+	v.must(v.db.DeleteInstance("it"))
+	v.e.mu.Lock()
+	v.e.instances["it"].active = time.Now().Add(-2 * v.e.idle)
+	v.e.mu.Unlock()
+	eventually(t, func() bool { return v.manager.count(&v.manager.stops) == 1 })
 }

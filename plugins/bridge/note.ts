@@ -6,7 +6,7 @@ export type Role = "admin" | "member";
 
 export type Note =
 	| { readonly act: "login"; readonly sub: string; readonly name: string; readonly role: Role }
-	| { readonly act: "sync"; readonly members: readonly string[] };
+	| { readonly act: "sync"; readonly members: readonly string[]; readonly admins: readonly string[] };
 
 type Claims = Note & { readonly aud: string; readonly exp: number; readonly jti: string };
 

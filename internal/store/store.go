@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -248,12 +249,18 @@ func (s *Store) Login(name, password string) (u User, ok bool, err error) {
 	return u, ok, nil
 }
 
-func (s *Store) CreateInstance(id, name string) error {
+// CreateInstance refuses the ID of a deleted instance unless reuse is set, as its volume and backups are still there.
+func (s *Store) CreateInstance(id, name string, reuse bool) error {
 	if !keys.ValidInstanceID(id) {
 		return errors.New("an instance ID has 1 to 30 of a-z 0-9 -, starts with a letter, does not end with - and has no --")
 	}
 	if name == "" {
 		name = id
+	}
+	if deleted, err := s.WasDeleted(id); err != nil {
+		return err
+	} else if deleted && !reuse {
+		return fmt.Errorf("there was an instance %q before: its data and backups may still exist and would be open to the new members. Choose another ID, or add --reuse", id)
 	}
 	return s.change("instance create", id, func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT OR IGNORE INTO instances (id, name) VALUES (?, ?)`, id, name)
@@ -272,6 +279,13 @@ func (s *Store) InstancesOf(user string) ([]Instance, error) {
 }
 
 func scanInstance(r *sql.Rows, i *Instance) error { return r.Scan(&i.ID, &i.Name, &i.KeepRunning) }
+
+// WasDeleted reports whether an instance with this ID was ever deleted.
+func (s *Store) WasDeleted(id string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM audit WHERE action = 'instance delete' AND target = ?`, id).Scan(&n)
+	return n > 0, err
+}
 
 // HasInstance fails when there is no such instance.
 func (s *Store) HasInstance(id string) error {
@@ -345,11 +359,21 @@ func (s *Store) Members(instance string) ([]Member, error) {
 		JOIN users u ON u.id = m.user WHERE m.instance = ? ORDER BY u.name`, instance)
 }
 
-// AllowedIDs are the user IDs that may use the instance now, sorted.
-func (s *Store) AllowedIDs(instance string) ([]string, error) {
-	return query(s.db, func(r *sql.Rows, id *string) error { return r.Scan(id) },
-		`SELECT u.id FROM members m JOIN users u ON u.id = m.user
-		WHERE m.instance = ? AND u.disabled = 0 ORDER BY u.id`, instance)
+// Allowed are the user IDs that may use the instance now, sorted, and which of them are its admins.
+func (s *Store) Allowed(instance string) (members, admins []string, err error) {
+	all, err := s.Members(instance)
+	for _, m := range all {
+		if m.Disabled {
+			continue
+		}
+		members = append(members, m.ID)
+		if m.Admin {
+			admins = append(admins, m.ID)
+		}
+	}
+	slices.Sort(members)
+	slices.Sort(admins)
+	return members, admins, err
 }
 
 func hashToken(token string) string {

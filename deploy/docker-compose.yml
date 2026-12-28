@@ -67,6 +67,7 @@ services:
     <<: *control
     container_name: agentruntime-manager
     command: [manager]
+    stop_grace_period: 2m # let a running backup or start finish
     user: "0:0"
     environment:
       <<: *secret

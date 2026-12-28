@@ -22,7 +22,7 @@ import (
 )
 
 // opTimeout bounds one call. It outlives the caller, so nothing is left half made when the caller goes away.
-const opTimeout = 30 * time.Minute
+const opTimeout = 6 * time.Hour // backups of large volumes
 
 type config struct {
 	image        string
@@ -144,9 +144,11 @@ func (m *manager) handler() http.Handler {
 			r.Body = http.MaxBytesReader(w, r.Body, 4096)
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), opTimeout)
 			defer cancel()
-			lock := m.lock(id)
-			lock.Lock()
-			defer lock.Unlock()
+			if r.Method != http.MethodGet || r.URL.Query().Has("workers") {
+				lock := m.lock(id)
+				lock.Lock()
+				defer lock.Unlock()
+			}
 			out, err := op(ctx, id, r)
 			var refusal *managerapi.Error
 			switch {
@@ -168,10 +170,10 @@ func (m *manager) handler() http.Handler {
 		if err := m.stop(ctx, id); err != nil {
 			return nil, err
 		}
-		return m.status(ctx, id)
+		return m.status(ctx, id, false)
 	})
-	handle("GET /v1/instances/{id}", func(ctx context.Context, id string, _ *http.Request) (any, error) {
-		return m.status(ctx, id)
+	handle("GET /v1/instances/{id}", func(ctx context.Context, id string, r *http.Request) (any, error) {
+		return m.status(ctx, id, r.URL.Query().Has("workers"))
 	})
 	handle("DELETE /v1/instances/{id}", func(ctx context.Context, id string, _ *http.Request) (any, error) {
 		return struct{}{}, m.remove(ctx, id)

@@ -23,6 +23,7 @@ import (
 type manager interface {
 	Ensure(ctx context.Context, id string) (managerapi.Status, error)
 	Status(ctx context.Context, id string) (managerapi.Status, error)
+	StatusWithWorkers(ctx context.Context, id string) (managerapi.Status, error)
 	Stop(ctx context.Context, id string) (managerapi.Status, error)
 }
 

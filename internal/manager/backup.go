@@ -21,19 +21,30 @@ import (
 
 const (
 	backupTime = "20060102T150405.000Z"
-	unreadable = 3 // exit code of restoreScript
+	// exit codes of restoreScript
+	unreadable = 3
+	noSpace    = 4
 
 	backupScript = `set -e
 umask 077
 trap 'rm -f "/backup/$1.tmp"' EXIT
-tar -C /data -czf "/backup/$1.tmp" .
+tar -C /data --exclude='./.agentruntime-*' -czf "/backup/$1.tmp" .
 mv "/backup/$1.tmp" "/backup/$1"
 sync`
 
+	// Unpacked beside the current data and then swapped by renames, so running out of space or being
+	// interrupted while unpacking leaves the current data as it was.
 	restoreScript = `set -e
+cd /data
+new=.agentruntime-new old=.agentruntime-old
 tar -tzf "/backup/$1" >/dev/null || exit 3
-find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-tar -C /data -xzpf "/backup/$1"
+rm -rf $new $old
+mkdir $new $old
+tar -C $new -xzpf "/backup/$1" && sync || { rm -rf $new $old; exit 4; }
+find . -mindepth 1 -maxdepth 1 ! -name $new ! -name $old -exec mv -t $old {} +
+find $new -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+chown --reference=$new . && chmod --reference=$new .
+rm -rf $new $old
 sync`
 )
 
@@ -88,6 +99,10 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 	if errors.As(err, &exit) && exit.code == unreadable {
 		slog.Warn("unreadable backup", "instance", id, "error", err)
 		return invalid("the backup is missing or damaged; nothing was changed")
+	}
+	if errors.As(err, &exit) && exit.code == noSpace {
+		slog.Warn("restore failed", "instance", id, "error", err)
+		return invalid("the backup could not be unpacked, probably for lack of disk space; nothing was changed")
 	}
 	return err
 }

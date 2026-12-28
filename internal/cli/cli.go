@@ -22,7 +22,7 @@ import (
 
 const usage = `usage:
   agentruntime user add <name> [--display <text>] | passwd <name> | disable <name> | enable <name> | list
-  agentruntime instance create <id> [--name <text>] | list | stop <id> | delete <id> | keep-running <id> on|off
+  agentruntime instance create <id> [--name <text>] [--reuse] | list | stop <id> | delete <id> | keep-running <id> on|off
   agentruntime instance backup <id> | restore <id> <file>
   agentruntime member add <instance> <user> [--admin] | remove <instance> <user> | list <instance>`
 
@@ -40,7 +40,7 @@ func Run(ctx context.Context, args []string) error {
 	cmd, args := args[0]+" "+args[1], args[2:]
 
 	var display, name string
-	var admin bool
+	var admin, reuse bool
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	want := 1
@@ -49,6 +49,7 @@ func Run(ctx context.Context, args []string) error {
 		flags.StringVar(&display, "display", "", "")
 	case "instance create":
 		flags.StringVar(&name, "name", "", "")
+		flags.BoolVar(&reuse, "reuse", false, "")
 	case "member add":
 		flags.BoolVar(&admin, "admin", false, "")
 		want = 2
@@ -136,7 +137,7 @@ func Run(ctx context.Context, args []string) error {
 			fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", m.Name, m.Display, role, state)
 		}
 	case "instance create":
-		return db.CreateInstance(pos[0], name)
+		return db.CreateInstance(pos[0], name, reuse)
 	case "instance keep-running":
 		if pos[1] != "on" && pos[1] != "off" {
 			return Usage()
@@ -152,7 +153,10 @@ func Run(ctx context.Context, args []string) error {
 func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd string, pos []string) error {
 	if cmd != "instance list" {
 		if err := db.HasInstance(pos[0]); err != nil {
-			return err
+			// An earlier delete may have failed after the database part.
+			if deleted, _ := db.WasDeleted(pos[0]); cmd != "instance delete" || !deleted {
+				return err
+			}
 		}
 	}
 	secret, err := keys.FromEnv()
@@ -185,11 +189,14 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 		}
 		return db.Audit("admin", "instance stop", pos[0])
 	case "instance delete":
-		if err := manager.Remove(ctx, pos[0]); err != nil {
-			return err
+		// The database first, or someone opening it meanwhile would start it again.
+		if db.HasInstance(pos[0]) == nil {
+			if err := db.DeleteInstance(pos[0]); err != nil {
+				return err
+			}
 		}
-		if err := db.DeleteInstance(pos[0]); err != nil {
-			return err
+		if err := manager.Remove(ctx, pos[0]); err != nil {
+			return fmt.Errorf("its container is still there, run the command again: %w", err)
 		}
 		fmt.Fprintf(out, "Deleted %s. Its data was kept in the volume %s; delete it for good with: docker volume rm %[2]s\n",
 			pos[0], managerapi.VolumeName(pos[0]))

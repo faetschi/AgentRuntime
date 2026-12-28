@@ -286,7 +286,7 @@ func TestIntegration(t *testing.T) {
 
 	// stop, workers, recreate with data kept
 	sh(an, `echo '41 57' > workers; mkdir -p d && echo keep > d/f && chmod 600 d/f && ln -s d/f link`)
-	if s, err := api.Status(ctx, a); err != nil || s.Workers != 2 {
+	if s, err := api.StatusWithWorkers(ctx, a); err != nil || s.Workers != 2 {
 		t.Errorf("status: %+v %v", s, err)
 	}
 	began := time.Now()
@@ -298,6 +298,12 @@ func TestIntegration(t *testing.T) {
 		t.Errorf("restart: %+v", restarted)
 	}
 	m.pids = 200
+	if ensure(a); inspect(an).ID != id1 {
+		t.Error("a running instance was replaced")
+	}
+	if _, err := api.Stop(ctx, a); err != nil {
+		t.Fatal(err)
+	}
 	ensure(a)
 	if i := inspect(an); i.ID == id1 || *i.HostConfig.PidsLimit != 200 {
 		t.Error("not recreated after a settings change")
