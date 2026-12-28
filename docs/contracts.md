@@ -94,7 +94,7 @@ Under `/_pi-roam/sign-in/agentruntime/`. Notes come from `internal/note`, live 6
 ### Opening an instance
 
 1. `POST https://<domain>/open/<id>` with a portal session: membership check, `ensure`, `sync` if needed.
-2. Redirect to `https://<id>.<domain>/_agentruntime/enter?t=<ticket>`. The ticket is random, stored hashed, works once, within 60 seconds.
+2. Redirect (307, so it stays a POST) to `https://<id>.<domain>/_agentruntime/enter?t=<ticket>`, which only accepts a POST whose `Origin` is the portal. A ticket link sent to someone else is therefore useless. The ticket is random, stored hashed, works once, within 60 seconds.
 3. That sets the instance cookie (host only, `Secure`, `HttpOnly`, `SameSite=Lax`) and redirects to the bridge page with a login note in the fragment.
 4. Every later request needs that cookie, an enabled user and a current membership. Open connections are checked again at least once a second.
 5. A page visit without a valid cookie goes to the portal. Anything else gets 401.

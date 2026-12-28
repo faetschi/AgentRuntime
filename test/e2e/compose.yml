@@ -1,0 +1,5 @@
+# Added to deploy/docker-compose.yml by the end-to-end test.
+services:
+  edge:
+    environment:
+      AGENTRUNTIME_IDLE_TIMEOUT: 20s
