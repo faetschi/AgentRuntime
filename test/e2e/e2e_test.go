@@ -360,6 +360,39 @@ func TestStack(t *testing.T) {
 		}
 	})
 
+	pi := func(id, token, want string) (string, error) {
+		script, err := os.ReadFile("agent.mjs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return docker(string(script), "exec", "-i", "-e", "PI_TOKEN="+token, "-e", "WANT="+want, "ar-i-"+id, "node", "-")
+	}
+
+	t.Run("agent works", func(t *testing.T) {
+		// The fake AI asks for a shell command and repeats what it printed.
+		if out, err := pi("it", bobToken, "hello-from-it"); err != nil {
+			t.Error(out)
+		}
+	})
+
+	t.Run("a demoted admin", func(t *testing.T) {
+		if out, _ := pi("it", adaToken, "role"); out != "admin" {
+			t.Fatalf("ada is %q", out)
+		}
+		if out, _ := pi("it", bobToken, "role"); out != "member" {
+			t.Fatalf("bob is %q", out)
+		}
+		admin(t, "", "member", "add", "it", "ada")
+		eventually(t, 15*time.Second, "her earlier Pi Roam sign-in is no admin's", func() bool {
+			out, _ := pi("it", adaToken, "role")
+			return out == "member"
+		})
+		admin(t, "", "member", "add", "it", "ada", "--admin")
+		if adaToken, ok = ada.open("it"); !ok {
+			t.Fatal("ada cannot open it after a role change")
+		}
+	})
+
 	t.Run("remove a member", func(t *testing.T) {
 		s, adaClosed, adaHangUp := ada.live("it", adaToken, itOrigin)
 		defer adaHangUp()

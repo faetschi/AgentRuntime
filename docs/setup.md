@@ -73,6 +73,8 @@ Backups are in the Docker volume `agentruntime-backups`. They contain everything
 docker run --rm -v agentruntime-backups:/b -v "$PWD":/out alpine cp /b/<file> /out/
 ```
 
+On Windows, run that in PowerShell; Git Bash changes the paths.
+
 A restore needs free space for a second copy of the instance.
 
 The user and instance list is in the volume `agentruntime_data`. Back that up too, together with `.env`: without it, people added again count as new people in Pi Roam. Stop `agentruntime-edge` while copying it.
@@ -121,7 +123,7 @@ go test -tags integration ./internal/manager/               # needs Docker
 go test -tags e2e -count=1 -timeout 40m -v ./test/e2e       # whole system, about 6 minutes
 ```
 
-The last one refuses to run while AgentRuntime is running on the same machine.
+The last two refuse to run while AgentRuntime is running on the same machine, so run them one after the other.
 
 ## Remove everything
 

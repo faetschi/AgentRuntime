@@ -55,6 +55,9 @@ func TestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer docker.Close()
+	if _, err := docker.ContainerInspect(ctx, "agentruntime-manager", client.ContainerInspectOptions{}); err == nil {
+		t.Fatal("AgentRuntime runs on this machine: its manager would attach its own edge and egress to the test's instances")
+	}
 
 	run := "zt" + strings.ToLower(rand.Text())[:6]
 	image := run + "-image:test"
