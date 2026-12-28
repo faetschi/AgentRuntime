@@ -1,0 +1,23 @@
+{
+	# Its root certificate is copied out by hand; the container's own trust store is read-only.
+	skip_install_trust
+	servers {
+		# HTTP/3 would need the UDP port published too.
+		protocols h1 h2
+	}
+}
+
+# AGENTRUNTIME_TLS=internal (default) uses Caddy's own certificate authority. For the company's certificate, which
+# must cover the domain and *.<domain>, set AGENTRUNTIME_CERTS=/path/to/folder and
+# AGENTRUNTIME_TLS="/certs/fullchain.pem /certs/key.pem".
+{$AGENTRUNTIME_DOMAIN:agentruntime.localhost}, *.{$AGENTRUNTIME_DOMAIN:agentruntime.localhost} {
+	tls {$AGENTRUNTIME_TLS:internal}
+	reverse_proxy edge:8080 {
+		flush_interval -1
+	}
+}
+
+# The published HTTPS port may not be 443, which Caddy cannot know in its own redirect.
+http://{$AGENTRUNTIME_DOMAIN:agentruntime.localhost}, http://*.{$AGENTRUNTIME_DOMAIN:agentruntime.localhost} {
+	redir https://{host}:{$AGENTRUNTIME_HTTPS_PORT:443}{uri} 308
+}

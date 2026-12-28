@@ -1,0 +1,5 @@
+# Tests only: point egress at a fake AI server.
+services:
+  egress:
+    environment:
+      AGENTRUNTIME_OPENCODE_URL: ${AGENTRUNTIME_OPENCODE_URL:?set it to the fake AI server}

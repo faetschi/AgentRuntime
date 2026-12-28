@@ -1,0 +1,119 @@
+# From the repository root: docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
+name: agentruntime
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+
+x-control: &control
+  <<: *hardened
+  image: agentruntime:dev
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+
+x-health: &health
+  interval: 30s
+  start_period: 30s
+  start_interval: 1s
+
+x-secret: &secret
+  AGENTRUNTIME_SECRET: ${AGENTRUNTIME_SECRET:?set AGENTRUNTIME_SECRET in .env (at least 32 characters)}
+
+services:
+  caddy:
+    <<: *hardened
+    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    container_name: agentruntime-caddy
+    cap_add: [NET_BIND_SERVICE]
+    ports:
+      - "${AGENTRUNTIME_HTTPS_PORT:-443}:443"
+      - "${AGENTRUNTIME_HTTP_PORT:-80}:80"
+    environment:
+      AGENTRUNTIME_DOMAIN: ${AGENTRUNTIME_DOMAIN:-agentruntime.localhost}
+      AGENTRUNTIME_HTTPS_PORT: ${AGENTRUNTIME_HTTPS_PORT:-443}
+      AGENTRUNTIME_TLS: ${AGENTRUNTIME_TLS:-internal}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${AGENTRUNTIME_CERTS:-caddy-certs}:/certs:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [public]
+    depends_on: [edge]
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO, /dev/null, "http://127.0.0.1:2019/config/"]
+
+  edge:
+    <<: *control
+    container_name: agentruntime-edge
+    command: [edge]
+    environment:
+      <<: *secret
+      AGENTRUNTIME_DOMAIN: ${AGENTRUNTIME_DOMAIN:-agentruntime.localhost}
+      AGENTRUNTIME_HTTPS_PORT: ${AGENTRUNTIME_HTTPS_PORT:-443}
+      AGENTRUNTIME_IDLE_TIMEOUT: ${AGENTRUNTIME_IDLE_TIMEOUT:-15m}
+    volumes: [data:/data]
+    networks: [public, control]
+    depends_on: [manager]
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO, /dev/null, "http://127.0.0.1:8080/healthz"]
+
+  manager:
+    <<: *control
+    container_name: agentruntime-manager
+    command: [manager]
+    user: "0:0"
+    environment:
+      <<: *secret
+      AGENTRUNTIME_INSTANCE_IMAGE: ${AGENTRUNTIME_INSTANCE_IMAGE:-agentruntime-instance:dev}
+      AGENTRUNTIME_MAX_RUNNING: ${AGENTRUNTIME_MAX_RUNNING:-20}
+      AGENTRUNTIME_INSTANCE_MEMORY_MB: ${AGENTRUNTIME_INSTANCE_MEMORY_MB:-4096}
+      AGENTRUNTIME_INSTANCE_CPUS: ${AGENTRUNTIME_INSTANCE_CPUS:-2}
+      AGENTRUNTIME_INSTANCE_PIDS: ${AGENTRUNTIME_INSTANCE_PIDS:-1024}
+      AGENTRUNTIME_SUBNET_POOL: ${AGENTRUNTIME_SUBNET_POOL:-10.200.0.0/16}
+      AGENTRUNTIME_BACKUP_VOLUME: ${AGENTRUNTIME_BACKUP_VOLUME:-agentruntime-backups}
+      AGENTRUNTIME_COMPANY_AI: ${OPENCODE_API_KEY:+1}
+      AGENTRUNTIME_OPENCODE_PLAN: ${AGENTRUNTIME_OPENCODE_PLAN:-zen}
+    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    networks: [control]
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO, /dev/null, "http://127.0.0.1:8081/healthz"]
+
+  egress:
+    <<: *control
+    container_name: agentruntime-egress
+    command: [egress]
+    environment:
+      <<: *secret
+      OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+    networks: [outbound]
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO, /dev/null, "http://127.0.0.1:3129/healthz"]
+
+  # Only built: the manager creates the instances from this image.
+  instance:
+    image: ${AGENTRUNTIME_INSTANCE_IMAGE:-agentruntime-instance:dev}
+    build:
+      context: ..
+      dockerfile: deploy/instance/Dockerfile
+    scale: 0
+    network_mode: none
+
+networks:
+  public:
+  control:
+    internal: true
+  outbound:
+
+volumes:
+  data:
+  caddy-data:
+  caddy-config:
+  caddy-certs:

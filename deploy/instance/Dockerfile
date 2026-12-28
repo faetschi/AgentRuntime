@@ -1,0 +1,36 @@
+# Build context: the repository root.
+FROM golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS go
+
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
+
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends \
+		build-essential ca-certificates curl gh git openssh-client python3 python3-pip python3-venv ripgrep \
+	&& rm -rf /var/lib/apt/lists/*
+
+COPY --from=go /usr/local/go /usr/local/go
+RUN ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/
+
+RUN npm install -g --no-audit --no-fund @earendil-works/pi-roam@1.12.0 && npm cache clean --force
+
+# uid and gid 1000: the manager starts the container as 1000:1000.
+RUN userdel -r node && useradd --create-home --uid 1000 --user-group --shell /bin/bash pi
+
+# Debian refuses `pip install --user` without this.
+RUN printf '[global]\nbreak-system-packages = true\n' > /etc/pip.conf
+# A login shell resets PATH; user-installed tools go last so they can't replace the image's.
+RUN echo 'export PATH="$PATH:$HOME/.local/bin:$HOME/go/bin"' > /etc/profile.d/agentruntime.sh
+
+COPY deploy/instance/pi.json /etc/pi/pi.json
+COPY plugins/bridge/plugin.json plugins/bridge/package.json plugins/bridge/*.ts /opt/agentruntime/plugins/bridge/
+# Both must be root's and writable by no one else, or Pi Roam refuses the policy.
+RUN chmod -R u=rwX,go=rX /etc/pi /opt/agentruntime
+
+ENV NPM_CONFIG_PREFIX=/home/pi/.local \
+	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/pi/.local/bin:/home/pi/go/bin \
+	SHELL=/bin/bash \
+	LANG=C.UTF-8
+USER 1000:1000
+WORKDIR /home/pi
+EXPOSE 8799
+CMD ["/usr/local/bin/pi-roam", "server", "--host", "0.0.0.0", "--port", "8799", "--public-host", "pi.agentruntime.internal"]

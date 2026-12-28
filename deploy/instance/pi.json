@@ -1,0 +1,9 @@
+// Device policy of a "trusted" instance. pi.radius is denied because its remote access would bypass edge.
+{
+	"plugins": {
+		"ownFolder": false,
+		"sources": ["/opt/agentruntime/plugins"],
+		"allowSources": [],
+		"deny": ["pi.radius"]
+	}
+}

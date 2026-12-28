@@ -1,0 +1,8 @@
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!deploy/instance
+!plugins/bridge
+plugins/bridge/test

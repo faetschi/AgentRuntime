@@ -12,7 +12,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import type { HttpResponse } from "@earendil-works/pi-roam/v1/server";
-import { SignInFlow, SignInProviders } from "@earendil-works/pi-roam/v1/server/sign-in";
+import { SignInFlow, SignInProviders, SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { messages } from "./messages.ts";
 import { NoteChecker } from "./note.ts";
 import { signInPage } from "./page.ts";
@@ -28,6 +28,7 @@ export default defineFacet((host) => {
 
 	contribute(host, bridgePlugin.id("sign-in"), (self) => {
 		const flow = self.get(SignInFlow, {});
+		const signIns = self.get(SignIns, {});
 
 		// Routes run as whoever asks (no one yet), and roles must be written as the server. The server's context ends with
 		// its call, so one call stays open and takes the role writes in turn.
@@ -67,6 +68,17 @@ export default defineFacet((host) => {
 					const body = (await request.json()) as { readonly note?: unknown } | null;
 					const note = notes.check(body?.note, "login");
 					if (note === undefined) return REFUSED;
+					const role = note.role === "admin" ? "admin" : "editor";
+					// Keep the browser's sign-in if it is this person's, or one piles up with each opening.
+					const bearer = request.headers.get("authorization")?.replace(/^Bearer /i, "");
+					const held = bearer === undefined ? null : await signIns.verify(bearer, ctx);
+					if (held?.kind === "person") {
+						const who = await flow.personOf({ provider: PROVIDER, subject: note.sub }, ctx);
+						if (held.person === who) {
+							await setRole(who, role);
+							return { kind: "json", value: {} };
+						}
+					}
 					const done = await flow.complete(
 						{
 							provider: PROVIDER,
@@ -79,7 +91,11 @@ export default defineFacet((host) => {
 						ctx,
 					);
 					if (done.kind !== "signed-in") return REFUSED;
-					await setRole(done.person, note.role === "admin" ? "admin" : "editor");
+					await setRole(done.person, role);
+					// Someone else's sign-in, about to be overwritten in this browser.
+					if (held?.kind === "person" && held.signIn !== undefined) {
+						await signIns.revoke({ person: held.person, signIn: held.signIn }, ctx);
+					}
 					return { kind: "json", value: { token: done.issued.token } };
 				},
 				// The people who may still be here: everyone else's sign-ins end.
@@ -96,11 +112,10 @@ export default defineFacet((host) => {
 							ctx,
 							after === undefined ? {} : { after },
 						);
-						for (const { subject, person } of page.items) {
-							if (members.has(subject)) continue;
-							await flow.revokeIdentity({ provider: PROVIDER, subject }, ctx);
-							await setRole(person, "none");
-						}
+						const gone = page.items.filter(({ subject }) => !members.has(subject)).map(({ person }) => person);
+						// Every sign-in of theirs, not only this provider's: they may have linked another device.
+						if (gone.length > 0) await signIns.revokeOf({ persons: gone }, ctx);
+						for (const person of gone) await setRole(person, "none");
 						after = page.next;
 					} while (after !== undefined);
 					return { kind: "json", value: { ok: true } };
