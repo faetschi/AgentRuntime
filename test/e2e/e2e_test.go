@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,8 @@ const (
 	bridge = "/_pi-roam/sign-in/agentruntime/"
 	pass   = "correct horse battery"
 )
+
+var enterForm = regexp.MustCompile(`action="(https://[^"]+)"><input type="hidden" name="t" value="([A-Z0-9]+)"`)
 
 var instances = []string{"it", "alice"}
 
@@ -172,14 +175,12 @@ func (p *person) login(name, password string) int {
 func (p *person) open(id string) (string, bool) {
 	p.t.Helper()
 	res, body := p.do("POST", origin(domain)+"/open/"+id, origin(domain), "application/x-www-form-urlencoded", "")
-	if res.StatusCode/100 != 3 {
-		p.t.Logf("open %s: %d %.200s", id, res.StatusCode, body)
+	form := enterForm.FindStringSubmatch(body)
+	if form == nil {
+		p.t.Logf("open %s: %d", id, res.StatusCode)
 		return "", false
 	}
-	if res, _ := p.do("GET", res.Header.Get("Location"), "", "", ""); res.Header.Get("Set-Cookie") != "" {
-		p.t.Error("a ticket works as a plain link")
-	}
-	res, body = p.do("POST", res.Header.Get("Location"), origin(domain), "", "")
+	res, body = p.do("POST", form[1], origin(domain), "application/x-www-form-urlencoded", "t="+form[2])
 	at, err := res.Location()
 	if err != nil {
 		p.t.Fatalf("enter %s: %d %.200s", id, res.StatusCode, body)

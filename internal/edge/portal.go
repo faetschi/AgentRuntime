@@ -2,6 +2,7 @@ package edge
 
 import (
 	"context"
+	"crypto/rand"
 	"html/template"
 	"io"
 	"log/slog"
@@ -55,6 +56,11 @@ var pages = template.Must(template.New("").Parse(`
 </ul>
 <form method="post" action="/logout"><button class="quiet">Log out</button></form>{{end}}
 
+{{define "enter"}}{{template "head"}}
+<h1>Opening the instance…</h1>
+<form method="post" action="{{.Action}}"><input type="hidden" name="t" value="{{.Ticket}}"><button>Continue</button></form>
+<script nonce="{{.Nonce}}">document.forms[0].submit()</script>{{end}}
+
 {{define "error"}}{{template "head"}}
 <h1>{{.}}</h1>
 <p><a href="/">Back to AgentRuntime</a></p>{{end}}
@@ -86,8 +92,7 @@ func (e *edge) portalHandler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		render(w, http.StatusNotFound, "error", "Page not found")
 	})
-	// Opening an instance redirects the form post to its host, which form-action must allow.
-	csp := "default-src 'none'; style-src 'self'; form-action 'self' https://*." + e.host + "; base-uri 'none'; frame-ancestors 'none'"
+	csp := e.csp("'none'")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
@@ -107,6 +112,11 @@ func (e *edge) portalHandler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// csp is the portal's policy. Opening an instance posts a form to its host, which form-action must allow.
+func (e *edge) csp(scripts string) string {
+	return "default-src 'none'; style-src 'self'; script-src " + scripts + "; form-action 'self' https://*." + e.host + "; base-uri 'none'; frame-ancestors 'none'"
 }
 
 // session returns the portal session, or ok false after answering.
@@ -251,7 +261,10 @@ func (e *edge) openInstance(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	http.Redirect(w, r, "https://"+id+"."+e.host+enterPath+"?t="+ticket, http.StatusTemporaryRedirect)
+	// A form and not a redirect: after a redirect to another host, Chrome sends "Origin: null".
+	nonce := rand.Text()
+	w.Header().Set("Content-Security-Policy", e.csp("'nonce-"+nonce+"'"))
+	render(w, http.StatusOK, "enter", map[string]string{"Action": "https://" + id + "." + e.host + enterPath, "Ticket": ticket, "Nonce": nonce})
 }
 
 // throttle slows repeated failures per user name. The wait is capped and refused attempts do not extend it,

@@ -17,7 +17,9 @@ type Secret []byte
 var instanceID = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
 
 // ValidInstanceID reports whether id may name an instance: it becomes a host name and part of Docker names.
-func ValidInstanceID(id string) bool { return instanceID.MatchString(id) && !strings.Contains(id, "--") }
+func ValidInstanceID(id string) bool {
+	return instanceID.MatchString(id) && !strings.Contains(id, "--")
+}
 
 // FromEnv reads AGENTRUNTIME_SECRET.
 func FromEnv() (Secret, error) {

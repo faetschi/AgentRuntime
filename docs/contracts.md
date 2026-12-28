@@ -72,7 +72,7 @@ The image brings `/etc/pi/pi.json` and the bridge plugin in `/opt/agentruntime/p
 
 ## Edge and Pi Roam
 
-- Pi Roam refuses `localhost` names, so `edge` always sends `Host: pi.agentruntime.internal`. A request's `Origin` must be the instance's public origin and becomes `https://pi.agentruntime.internal`. Any other `Origin` is refused.
+- Pi Roam refuses `localhost` names, so `edge` always sends `Host: pi.agentruntime.internal`. A request's `Origin` must be the instance's public origin and becomes `https://pi.agentruntime.internal`. Any other `Origin` is refused. In responses, `edge` turns the internal address back into the public one in `Location` and `Content-Security-Policy`.
 - The page keeps a Pi Roam token in the browser and sends it itself: `Authorization: Bearer`, or the WebSocket subprotocols `pi-roam, pi.token.<token>` on `/chord`. `edge` passes these on unchanged.
 - `edge` never forwards its own cookies.
 - `edge` answers 404 for `/_pi-roam/sign-in/owner` and `/_p4/sign-in/owner` and everything below: Pi Roam writes a one-time owner link to its log at each start.
@@ -94,7 +94,7 @@ Under `/_pi-roam/sign-in/agentruntime/`. Notes come from `internal/note`, live 6
 ### Opening an instance
 
 1. `POST https://<domain>/open/<id>` with a portal session: membership check, `ensure`, `sync` if needed.
-2. Redirect (307, so it stays a POST) to `https://<id>.<domain>/_agentruntime/enter?t=<ticket>`, which only accepts a POST whose `Origin` is the portal. A ticket link sent to someone else is therefore useless. The ticket is random, stored hashed, works once, within 60 seconds.
+2. A small page posts a form with the ticket to `https://<id>.<domain>/_agentruntime/enter`, which only accepts a POST whose `Origin` is the portal. A ticket sent to someone else is therefore useless. A redirect would not do: Chrome then sends `Origin: null`. The ticket is random, stored hashed, works once, within 60 seconds.
 3. That sets the instance cookie (host only, `Secure`, `HttpOnly`, `SameSite=Lax`) and redirects to the bridge page with a login note in the fragment.
 4. Every later request needs that cookie, an enabled user and a current membership. Open connections are checked again at least once a second.
 5. A page visit without a valid cookie goes to the portal. Anything else gets 401.

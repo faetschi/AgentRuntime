@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -164,6 +165,7 @@ func (v *env) backend(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Set-Cookie", instanceCookie+"=evil; Path=/")
 		w.Header().Add("Set-Cookie", "theme=dark")
 		w.Header().Set("Location", "http://"+internalHost+"/there?a=1")
+		w.Header().Set("Content-Security-Policy", "script-src https://"+internalHost+"/x/; connect-src wss://"+internalHost)
 		w.WriteHeader(http.StatusFound)
 		return
 	}
@@ -221,19 +223,19 @@ func (v *env) login(name string) string {
 
 func (v *env) ticket(session, id string) string {
 	v.t.Helper()
-	res := v.want(v.do("POST", host, "/open/"+id, "", portalOrigin, cookie(portalCookie, session)), 307)
-	loc, err := url.Parse(res.Header.Get("Location"))
-	v.must(err)
-	if loc.Host != id+"."+host || loc.Path != enterPath {
-		v.t.Fatalf("redirected to %s", loc)
+	res := v.want(v.do("POST", host, "/open/"+id, "", portalOrigin, cookie(portalCookie, session)), 200)
+	page, _ := io.ReadAll(res.Body)
+	m := regexp.MustCompile(`action="https://` + id + `\.` + host + enterPath + `"><input type="hidden" name="t" value="([A-Z0-9]+)"`).FindSubmatch(page)
+	if m == nil {
+		v.t.Fatalf("no form in %s", page)
 	}
-	return loc.Query().Get("t")
+	return string(m[1])
 }
 
 // enter returns the instance cookie of a member who opened the instance.
 func (v *env) enter(session, id string) string {
 	v.t.Helper()
-	res := v.want(v.do("POST", id+"."+host, enterPath+"?t="+v.ticket(session, id), "", portalOrigin), 303)
+	res := v.want(v.do("POST", id+"."+host, enterPath, "t="+v.ticket(session, id), portalOrigin), 303)
 	if !strings.HasPrefix(res.Header.Get("Location"), bridgePath+"#") {
 		v.t.Fatalf("redirected to %s", res.Header.Get("Location"))
 	}
@@ -287,17 +289,17 @@ func TestTickets(t *testing.T) {
 	v := setup(t)
 	ann := v.login("ann")
 	enter := func(h, ticket string) *http.Response {
-		return v.want(v.do("POST", h, enterPath+"?t="+ticket, "", portalOrigin), 303)
+		return v.want(v.do("POST", h, enterPath, "t="+ticket, portalOrigin), 303)
 	}
 
 	ticket := v.ticket(ann, "it")
 	// A ticket sent to someone as a link, or posted by another site or instance, stays unused.
 	for _, res := range []*http.Response{
 		v.do("GET", it, enterPath+"?t="+ticket, "", navigate),
-		v.do("POST", it, enterPath+"?t="+ticket, ""),
-		v.do("POST", it, enterPath+"?t="+ticket, "", header("Origin", "null")),
-		v.do("POST", it, enterPath+"?t="+ticket, "", header("Origin", "https://legal."+host)),
-		v.do("POST", it, enterPath+"?t="+ticket, "", header("Origin", "https://"+it)),
+		v.do("POST", it, enterPath, "t="+ticket),
+		v.do("POST", it, enterPath, "t="+ticket, header("Origin", "null")),
+		v.do("POST", it, enterPath, "t="+ticket, header("Origin", "https://legal."+host)),
+		v.do("POST", it, enterPath, "t="+ticket, header("Origin", "https://"+it)),
 	} {
 		if len(res.Cookies()) != 0 {
 			t.Fatalf("a ticket worked without the portal: %d", res.StatusCode)
@@ -392,6 +394,9 @@ func TestForwardedRequest(t *testing.T) {
 	}
 
 	res := v.want(v.get(it, "/moved", session), 302)
+	if got := res.Header.Get("Content-Security-Policy"); got != "script-src https://"+it+"/x/; connect-src wss://"+it {
+		t.Fatal(got)
+	}
 	if res.Header.Get("Location") != "https://"+it+"/there?a=1" {
 		t.Fatal(res.Header.Get("Location"))
 	}

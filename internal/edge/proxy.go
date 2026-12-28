@@ -57,7 +57,7 @@ func (e *edge) serveInstance(w http.ResponseWriter, r *http.Request, id string) 
 		http.NotFound(w, r)
 		return
 	}
-	// A POST from the portal only: a ticket in a link someone sent would sign the reader in as the sender.
+	// Posted by the portal's page only: a ticket in a link someone sent would sign the reader in as the sender.
 	if r.URL.Path == enterPath && r.Method == http.MethodPost && r.Header.Get("Origin") == "https://"+e.host {
 		e.enter(w, r, id)
 		return
@@ -135,8 +135,9 @@ func unavailableMessage(err error) string {
 }
 
 func (e *edge) enter(w http.ResponseWriter, r *http.Request, id string) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	w.Header().Set("Cache-Control", "no-store")
-	token, member, ok, err := e.store.Redeem(r.URL.Query().Get("t"), id)
+	token, member, ok, err := e.store.Redeem(r.PostFormValue("t"), id)
 	if err != nil {
 		slog.Error("redeeming ticket", "instance", id, "error", err)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -195,6 +196,10 @@ func (e *edge) proxy(id, origin string) *httputil.ReverseProxy {
 				}
 				loc.Scheme, loc.Host = public.Scheme, public.Host
 				res.Header.Set("Location", loc.String())
+			}
+			// Pi Roam names its own address in the page's policy, for https and wss.
+			for i, csp := range res.Header["Content-Security-Policy"] {
+				res.Header["Content-Security-Policy"][i] = strings.ReplaceAll(csp, "://"+internalHost, strings.TrimPrefix(origin, "https"))
 			}
 			// An instance may not set cookies under our names.
 			cookies := res.Header.Values("Set-Cookie")
