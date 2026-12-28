@@ -1,6 +1,67 @@
 # AgentRuntime
 
-A lightweight, modular, agent execution platform that lets organizations to deploy and operate agents at scale, on their own infrastructure!
+**AgentRuntime lets a company run Pi Roam for its people and departments on one Linux server.** Pi Roam is a workspace where people and AI agents work together. We leave it unmodified and add company login, a separate container per person or department, and protection for the company's AI keys.
+
+```mermaid
+flowchart TB
+    U["People<br/>browser"] --> C["Caddy<br/>HTTPS"]
+    C --> E["edge<br/>login, instance list, routing"]
+    E -->|"start / stop"| M["manager<br/>only part that controls Docker"]
+    E -->|"members only"| A
+    E -->|"members only"| B
+
+    subgraph S["One container per instance"]
+        A["Alice's personal instance<br/>Pi Roam<br/>own saved volume"]
+        B["Shared IT instance, 5 people<br/>Pi Roam<br/>own saved volume"]
+    end
+
+    M -.->|"creates and stops"| S
+    A --> G["egress<br/>only way out, adds the real AI key"]
+    B --> G
+    G --> L["AI models through OpenCode"]
+    G --> I["Git and package registries"]
+```
+
+**When Alice opens the IT instance**
+1. She logs in through `edge`, which checks that she is a member and asks `manager` to start the container if it is stopped.
+2. She works in Pi Roam under her own name, together with her colleagues and their agents.
+3. Outbound traffic goes through `egress`. It blocks internal addresses and swaps the instance's placeholder token for the real company key, so the key never enters the container.
+4. After 15 minutes with no open connections and no running work, the container stops to free RAM. Everything stays on its volume.
+
+`edge` faces the internet, so it never gets Docker access, which is effectively root on the server. That is why `manager` is separate.
+
+**Who can do what**
+
+People in one instance share its files, plugins and agents, so they need to trust each other. Departments never share an instance.
+
+| Profile | For | Shell commands by agents |
+|---|---|---|
+| Trusted | IT | Allowed |
+| Guarded (Phase 2) | Other departments | Wait for an admin's approval |
+
+**Tech stack**
+
+| Part | Choice |
+|---|---|
+| Workspace and agent | Pi Roam with Pi's own agent |
+| AI models | OpenCode first, other providers later |
+| Control plane | One Go program, run as three containers |
+| Pi Roam connection | One small TypeScript plugin |
+| Data | SQLite |
+| HTTPS | Caddy |
+| Isolation | Docker, with optional gVisor and Kata later |
+| Login | Local login first, then your existing OIDC provider |
+
+**Goals:** install with one `docker compose up`, use little RAM when idle, and stay easy to extend.
+
+**Where it's at:** the plan is done. There is no application code yet.
+
+**What's left**
+- **M0:** test the risky assumptions. The first three checks are stop/go: two people sharing one instance through our login, OpenCode working through the key proxy, and everything running in a locked-down container.
+- **Phase 1:** a working version for IT with local login, one personal and one shared instance.
+- **Phase 2:** other departments, admin approvals, company login and spending limits.
+
+**More:** [full plan](PLAN.md) · [technical overview](agent-runtime.md) · [diagrams](architecture-diagrams.html) · [M0 checks](docs/m0-verification-spike.md)
 
 ## Philosophy
 
