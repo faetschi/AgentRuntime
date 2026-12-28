@@ -44,7 +44,7 @@ A self-hosted platform that gives each person or department in one company its o
 3. **Membership is enforced outside the instance.** `edge` checks it on every request, so nothing done inside a container can grant access to someone else.
 4. **Only `manager` touches Docker.** The public-facing part never sees the Docker socket.
 5. **The only way out is `egress`.** It blocks the host, the company network and cloud metadata addresses.
-6. **Company AI keys never enter an instance.** Instances hold a random token that only works at `egress`.
+6. **The company's AI key never enters an instance.** Instances hold a random token that only works at `egress`.
 7. **Containers run as non-root,** without extra Linux capabilities.
 8. **When in doubt, refuse.** A failed check means no access, with a clear error.
 
@@ -94,7 +94,7 @@ flowchart TB
 
 ### HTTPS from the start
 
-Behind a proxy, Pi Roam treats every request as HTTPS and only accepts host names it was told about. Local testing therefore uses Caddy's own certificate instead of plain HTTP. The local host name that works is an M0 check.
+Behind a proxy, Pi Roam treats every request as HTTPS and only accepts host names it was told about. Local testing therefore uses Caddy's own certificate instead of plain HTTP. Pi Roam also refuses `localhost` names, so `edge` always presents one fixed internal name to it.
 
 ---
 
@@ -112,7 +112,7 @@ Behind a proxy, Pi Roam treats every request as HTTPS and only accepts host name
 
 1. The user logs in at the portal and sees the instances they belong to.
 2. They open one. `edge` checks membership and asks `manager` to start it if needed.
-3. `edge` sets a cookie for that instance's address only, and passes a signed, single-use login note valid for 60 seconds.
+3. `edge` blocks Pi Roam's own owner login page, sets a cookie for that instance's address only, and passes a signed, single-use login note valid for 60 seconds.
 4. The bridge plugin checks the note and signs the person in to Pi Roam under their own name and role.
 5. From then on `edge` checks the cookie and membership on every request and connection, and removes the cookie before forwarding.
 
@@ -135,11 +135,11 @@ Behind a proxy, Pi Roam treats every request as HTTPS and only accepts host name
 
 | Role | Can do |
 |---|---|
-| **Platform admin** | Create instances, assign members, choose the profile and allowed plugins |
-| **Instance admin** | Manage their department's instance, install plugins from the allowed list, approve requests |
+| **Platform admin** | Create instances, assign members, choose the profile, add plugins |
+| **Instance admin** | Manage everything in their department's instance except plugins, approve requests |
 | **Member** | Work with agents, documents and files in their instances |
 
-A member's role is stored in AgentRuntime and passed to Pi Roam at sign-in. Pi Roam's machine owner is a service account that no person uses. Whether instance admins should become Pi Roam owners or only Admins is settled in M0, because only owners can install plugins there.
+A member's role is stored in AgentRuntime and passed to Pi Roam at sign-in. Pi Roam's machine owner is a service account that no person uses. Instance admins get Pi Roam's Admin role, not ownership: Pi Roam lets only an owner create owners, and only owners install plugins. Plugins therefore come from the platform admin.
 
 ### Two profiles
 
@@ -149,7 +149,7 @@ A member's role is stored in AgentRuntime and passed to Pi Roam at sign-in. Pi R
 | Files in the workspace | Allowed | Allowed |
 | Shell commands | Allowed | **Wait for an instance admin's approval** |
 | Terminals and SSH | Allowed | Off |
-| Plugins | Admin installs from the allowed list | Admin installs from the allowed list |
+| Plugins | Added by the platform admin | Added by the platform admin |
 | Real boundary | The container | The container, plus the approval gate |
 
 **In a `trusted` instance, roles are a convenience and not a security boundary.** Anyone whose agent can run shell commands could make themselves its owner. They still can't reach another instance, the host or the AI keys.
@@ -180,13 +180,15 @@ No department outside IT goes live before the `guarded` profile works.
 
 - **Agent:** Pi's own agent. There is no separate coding program to install.
 - **First provider: OpenCode**, which Pi Roam supports directly as OpenCode Zen (`opencode`) and OpenCode Go (`opencode-go`).
-- **How it's wired:** `/etc/pi/models.json` points the provider at `egress` and reads the instance token from a file. `egress` replaces the token with the real key and forwards the request unchanged, including streaming.
+- **Two ways to pay:** a company key for everyone, or an instance's own OpenCode plan, signed in to inside Pi Roam. The company key is optional.
+- **How the company key is wired:** `/etc/pi/models.json` points the provider at `egress` and reads the instance token from a file. `egress` replaces the token with the real key and forwards the request unchanged, including streaming.
 - **More providers later** (Anthropic, OpenAI and others): one entry in `models.json` plus one route in `egress`.
 - **Claude Code or Codex as programs** are not part of this plan. They would need their own Pi Roam plugin.
 
-Two things to know:
+Three things to know:
 
 - OpenCode serves its models through several API styles (OpenAI, Anthropic, Google), each with its own way of sending the key. `egress` must handle every style we enable **(M0)**.
+- With its own plan, an instance's key is stored inside that instance, where its members' agents could read it. Only the company key stays out.
 - Usage is counted per instance. Splitting a shared instance's cost by person is not possible at `egress`.
 
 **Before company use:** check that the chosen OpenCode plan allows one key for several employees. We have not checked its terms.
@@ -199,7 +201,7 @@ Each instance gets a root-owned `/etc/pi/pi.json`, built from its department tem
 
 - `sources`: our bridge plugin, always on.
 - `ownFolder: false`: nobody, including an agent, can load a plugin by dropping in a file.
-- `allowSources`: the approved plugin list. Empty means none.
+- `allowSources`: empty, so nobody can add plugins inside Pi Roam. Approved plugins go into `sources`.
 - `deny`: switched off entirely, for example terminals and SSH in `guarded`.
 - `kinds`: locked settings, for example shell commands off.
 
@@ -234,7 +236,7 @@ We have no measurements yet. Pi Roam's own target is at most 55 MiB per running 
 | Someone makes themselves owner inside an instance | Accepted within `trusted`; approval gate in `guarded`; never affects other instances |
 | Agent reaches company systems or cloud metadata | No direct route; `egress` filters by resolved address |
 | AI key leaks | Key exists only in `egress` |
-| Malicious plugin | Approved list only; damage limited to one instance |
+| Malicious plugin | Only the platform admin adds plugins; damage limited to one instance |
 | Former member keeps access | Refused at `edge` at once, open connections closed |
 
 Remaining risks:

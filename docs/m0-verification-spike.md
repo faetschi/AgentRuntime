@@ -21,15 +21,15 @@ Use test accounts only. The key test needs a real OpenCode key from the project 
 Two people use one instance through our login.
 
 - [ ] Pi Roam runs behind Caddy and `edge` over HTTPS, including its live connection (`/chord`).
-- [ ] A local host name works that Pi Roam accepts. It refuses loopback names, so test whether `*.localhost` is allowed. If not, pick another name or have `edge` rewrite the host.
-- [ ] The bridge plugin loads from a root-owned folder through `/etc/pi/pi.json`.
-- [ ] Alice and Bob sign in with a signed note from `edge` and appear as two people with the right roles.
-- [ ] An expired, reused or altered note is refused, and so is a note made for another instance.
+- [x] Local host names: Pi Roam refuses `*.localhost`, so `edge` rewrites the host to a fixed internal name.
+- [x] The bridge plugin loads from a root-owned folder through `/etc/pi/pi.json`.
+- [x] Alice and Bob sign in with a signed note and get their roles (against Pi Roam directly, with a test note).
+- [x] An expired, reused or altered note is refused, and so is a note made for another instance.
 - [ ] Someone who is not a member gets nothing, even with a valid Pi Roam sign-in token.
 - [ ] Bob is removed: his open connection closes within a second, and he can't come back.
 - [ ] Bob is removed while the instance is stopped: his Pi Roam sign-ins are ended at the next start, before anyone is let in.
 - [ ] The first-start owner is a service account, and no owner link is shown to anyone or left in logs people can read.
-- [ ] Decide: do instance admins become Pi Roam owners (can install allowed plugins) or only Admins?
+- [x] Decided: instance admins become Pi Roam Admins, not owners. Pi Roam lets only an owner create owners.
 
 ## 2. OpenCode through egress (stop/go)
 
