@@ -1,0 +1,59 @@
+// Package keys derives every internal key from the one AGENTRUNTIME_SECRET, so the services share no other state.
+package keys
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"regexp"
+	"strings"
+)
+
+// Secret is the deployment's master secret.
+type Secret []byte
+
+var instanceID = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
+
+// ValidInstanceID reports whether id may name an instance: it becomes a host name and part of Docker names.
+func ValidInstanceID(id string) bool { return instanceID.MatchString(id) && !strings.Contains(id, "--") }
+
+// FromEnv reads AGENTRUNTIME_SECRET.
+func FromEnv() (Secret, error) {
+	s := os.Getenv("AGENTRUNTIME_SECRET")
+	if len(s) < 32 {
+		return nil, errors.New("AGENTRUNTIME_SECRET must have at least 32 characters")
+	}
+	return Secret(s), nil
+}
+
+func (s Secret) derive(purpose string) string {
+	mac := hmac.New(sha256.New, s)
+	mac.Write([]byte(purpose))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// Manager is the bearer token edge and the admin commands use at the manager.
+func (s Secret) Manager() string { return s.derive("manager") }
+
+// Bridge signs the notes for one instance's bridge plugin. An instance knows its own key and no other.
+func (s Secret) Bridge(instance string) string { return s.derive("bridge:" + instance) }
+
+// LLMToken is what an instance sends to egress in place of a real AI key.
+func (s Secret) LLMToken(instance string) string {
+	return "ar_" + instance + "_" + s.derive("llm:"+instance)
+}
+
+// VerifyLLMToken returns the instance a token belongs to.
+func (s Secret) VerifyLLMToken(token string) (instance string, ok bool) {
+	rest, found := strings.CutPrefix(token, "ar_")
+	if !found {
+		return "", false
+	}
+	instance, _, found = strings.Cut(rest, "_")
+	if !found || !ValidInstanceID(instance) {
+		return "", false
+	}
+	return instance, hmac.Equal([]byte(token), []byte(s.LLMToken(instance)))
+}
