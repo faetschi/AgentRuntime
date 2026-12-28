@@ -347,6 +347,18 @@ func TestStack(t *testing.T) {
 		}
 	})
 
+	t.Run("company AI key", func(t *testing.T) {
+		ask := "curl -sN -m 10 -H \"Authorization: Bearer $(cat /run/agentruntime/llm-token)\" -d '{\"messages\":[]}' http://egress:3129/opencode/chat/completions"
+		// The fake AI refuses anything but the real key at the real path.
+		if out, err := inside("it", ask); err != nil || !strings.Contains(out, "data: [DONE]") || strings.Contains(out, "real-company-key") {
+			t.Errorf("AI request: %v %.300s", err, out)
+		}
+		stolen, _ := inside("it", "cat /run/agentruntime/llm-token")
+		if out, err := inside("alice", strings.Replace(strings.Replace(ask, "$(cat /run/agentruntime/llm-token)", stolen, 1), "-sN", "-sfN", 1)); err == nil {
+			t.Errorf("it's token worked in alice: %.200s", out)
+		}
+	})
+
 	t.Run("remove a member", func(t *testing.T) {
 		s, adaClosed, adaHangUp := ada.live("it", adaToken, itOrigin)
 		defer adaHangUp()
