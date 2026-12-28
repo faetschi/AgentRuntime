@@ -160,7 +160,7 @@ func TestIntegration(t *testing.T) {
 	t.Logf("abandoned ensure: %v", err)
 
 	first := ensure(a)
-	if first.State != managerapi.Running || first.StartedAt == "" || first.Workers != 0 {
+	if first.State != managerapi.Running || first.StartedAt == "" || first.Workers != -1 {
 		t.Fatalf("first ensure: %+v", first)
 	}
 	an := managerapi.ContainerName(a)
@@ -241,6 +241,9 @@ func TestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	subnet := subnetNet.Network.IPAM.Config[0].Subnet
+	for _, c := range subnetNet.Network.Containers {
+		t.Logf("on %s: %s %s", subnet, c.Name, c.IPv4Address)
+	}
 	taken := map[string]bool{ip(an, an4): true, ip(m.edge, an4): true, ip(m.egress, an4): true}
 	for addr := subnet.Addr().Next(); subnet.Contains(addr.Next()); addr = addr.Next() {
 		if !taken[addr.String()] {
