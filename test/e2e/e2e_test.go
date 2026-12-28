@@ -53,10 +53,11 @@ func compose(args ...string) (string, error) {
 var envFile string
 
 func cleanup() {
+	// The services first, or they start a keep-running instance again.
+	compose("down", "-v", "--remove-orphans")
 	for _, id := range instances {
 		docker("", "rm", "-f", "ar-i-"+id)
 	}
-	compose("down", "-v", "--remove-orphans")
 	docker("", "volume", "rm", "agentruntime-e2e-backups")
 	for _, id := range instances {
 		docker("", "network", "rm", "ar-n-"+id)

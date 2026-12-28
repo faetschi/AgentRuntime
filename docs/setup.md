@@ -130,8 +130,8 @@ The last two refuse to run while AgentRuntime is running on the same machine, so
 This deletes all data. `docker volume ls` and `docker network ls` show the names, which start with `ar-`.
 
 ```bash
-docker rm -f ar-i-it ar-i-alice
 docker compose -f deploy/docker-compose.yml --env-file .env down -v
+docker rm -f ar-i-it ar-i-alice
 docker network rm ar-n-it ar-n-alice
 docker volume rm ar-v-it ar-v-alice agentruntime-backups
 ```
