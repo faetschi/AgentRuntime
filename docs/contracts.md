@@ -119,6 +119,7 @@ Pi Roam takes one address per provider, but OpenCode has one per API style. `egr
 | `/v1/messages…` | `/anthropic/v1/messages…` |
 | `/chat/completions`, `/responses…` | `/openai/v1/…` |
 | `/models/<model>:<method>` | `/google/v1beta/models/…` |
+| `/systemone` | `/systemone/v1/systemone` |
 
 With the Go plan the provider is `opencode-go`, the path `/opencode-go`, and the target `https://opencode.ai/inference/go`.
 
