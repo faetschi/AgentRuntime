@@ -1,0 +1,400 @@
+//go:build integration
+
+// Runs against the local Docker: go test -tags integration ./internal/manager/
+package manager
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
+
+	"github.com/faetschi/agentruntime/internal/keys"
+	"github.com/faetschi/agentruntime/internal/managerapi"
+)
+
+var standIn = map[string]string{
+	"Dockerfile": `FROM node:22-bookworm-slim
+RUN userdel -r node && useradd -u 1000 -m -d /home/pi pi
+COPY server.js /opt/server.js
+COPY --chmod=755 pi-roam /usr/local/bin/pi-roam
+USER pi
+WORKDIR /home/pi
+CMD ["node", "/opt/server.js"]
+`,
+	"server.js": `require('http').createServer((q, s) => {
+  s.statusCode = q.headers.host === 'pi.agentruntime.internal' ? 200 : 403; s.end('ok')
+}).listen(8799, '0.0.0.0')
+process.on('SIGTERM', () => process.exit(0))
+`,
+	"pi-roam": "#!/bin/sh\nprintf 'running\\n  pid             1\\n  workers         %s\\n' \"$(cat /home/pi/workers 2>/dev/null || echo none)\"\n",
+}
+
+// dial prints "open" or the error code of a TCP connection attempt.
+const dial = `const s=require('net').connect({host:process.argv[1],port:+process.argv[2]});
+const done=r=>{console.log(r);process.exit(0)};
+s.on('connect',()=>done('open'));s.on('error',e=>done(e.code));setTimeout(()=>done('TIMEOUT'),3000)`
+
+func TestIntegration(t *testing.T) {
+	ctx := context.Background()
+	docker, err := client.New(client.FromEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer docker.Close()
+
+	run := "zt" + strings.ToLower(rand.Text())[:6]
+	image := run + "-image:test"
+	dir := t.TempDir()
+	for name, content := range standIn {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("docker", "build", "-q", "-t", image, dir).CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+
+	m := &manager{
+		docker: docker,
+		secret: keys.Secret("integration-test-secret-0123456789"),
+		config: config{
+			image: image, backupVolume: run + "-backups", edge: run + "-edge", egress: run + "-egress",
+			companyAI: true, plan: "zen", maxRunning: 10,
+			memory: 256 << 20, nanoCPUs: 1e9, pids: 256,
+			pool: netip.MustParsePrefix("10.231.77.0/24"),
+		},
+	}
+	ids := []string{run + "-a", run + "-b", run + "-c"}
+	a, b, c := ids[0], ids[1], ids[2]
+	t.Cleanup(func() {
+		for _, id := range ids {
+			if err := m.remove(ctx, id); err != nil {
+				t.Errorf("cleanup %s: %v", id, err)
+			}
+			docker.VolumeRemove(ctx, managerapi.VolumeName(id), client.VolumeRemoveOptions{})
+		}
+		for _, name := range []string{m.edge, m.egress} {
+			docker.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true})
+		}
+		docker.VolumeRemove(ctx, m.backupVolume, client.VolumeRemoveOptions{})
+		docker.ImageRemove(ctx, image, client.ImageRemoveOptions{})
+	})
+
+	// stand-ins for edge and egress, on the default bridge like services with a way out
+	peer := func(name string) {
+		t.Helper()
+		docker.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true})
+		if _, err := docker.ContainerCreate(ctx, client.ContainerCreateOptions{Name: name, Config: &container.Config{Image: image}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer(m.edge)
+	peer(m.egress)
+
+	srv := httptest.NewServer(m.handler())
+	defer srv.Close()
+	api := &managerapi.Client{BaseURL: srv.URL, Token: m.secret.Manager()}
+
+	sh := func(name, script string) string {
+		t.Helper()
+		out, code, err := m.exec(ctx, name, 30*time.Second, "sh", "-c", script)
+		if err != nil {
+			t.Fatalf("exec %q: %v", script, err)
+		}
+		return strings.TrimSpace(out) + map[bool]string{true: "", false: fmt.Sprintf(" [exit %d]", code)}[code == 0]
+	}
+	connect := func(from, host string, port int) string {
+		t.Helper()
+		out, _, err := m.exec(ctx, from, 30*time.Second, "node", "-e", dial, host, fmt.Sprint(port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(out)
+	}
+	inspect := func(name string) *container.InspectResponse {
+		t.Helper()
+		i, err := m.inspect(ctx, name)
+		if err != nil || i == nil {
+			t.Fatalf("inspect %s: %v", name, err)
+		}
+		return i
+	}
+	ip := func(name, net string) string {
+		t.Helper()
+		ep := inspect(name).NetworkSettings.Networks[net]
+		if ep == nil {
+			t.Fatalf("%s is not on %s", name, net)
+		}
+		return ep.IPAddress.String()
+	}
+	ensure := func(id string) managerapi.Status {
+		t.Helper()
+		s, err := api.Ensure(ctx, id)
+		if err != nil {
+			t.Fatalf("ensure %s: %v", id, err)
+		}
+		return s
+	}
+
+	// a caller that goes away leaves nothing half made
+	gone, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	_, err = api.Ensure(gone, a)
+	cancel()
+	t.Logf("abandoned ensure: %v", err)
+
+	first := ensure(a)
+	if first.State != managerapi.Running || first.StartedAt == "" || first.Workers != 0 {
+		t.Fatalf("first ensure: %+v", first)
+	}
+	an := managerapi.ContainerName(a)
+	id1 := inspect(an).ID
+	if again := ensure(a); again.StartedAt != first.StartedAt || inspect(an).ID != id1 {
+		t.Errorf("second ensure changed the instance: %+v", again)
+	}
+	ensure(b)
+	bn := managerapi.ContainerName(b)
+
+	i := inspect(an)
+	if h := i.HostConfig; i.Config.User != "1000:1000" || h.CapDrop[0] != "ALL" || h.Memory != m.memory || h.MemorySwap != m.memory || h.NanoCPUs != m.nanoCPUs || *h.PidsLimit != m.pids || !*h.Init {
+		t.Errorf("hardening: %+v", h)
+	}
+	if got := sh(an, `grep -E '^(CapEff|NoNewPrivs)' /proc/self/status | awk '{print $2}' | tr '\n' ' '; id -u; cat /proc/1/comm`); got != "0000000000000000 1 1000\ndocker-init" {
+		t.Errorf("process: %q", got)
+	}
+
+	// files
+	files := "/run/agentruntime /run/agentruntime/bridge-key /run/agentruntime/llm-token /etc/pi /etc/pi/models.json"
+	want := "0 0 755\n0 0 444\n0 0 444\n0 0 755\n0 0 444"
+	if got := sh(an, "stat -c '%u %g %a' "+files); got != want {
+		t.Errorf("files:\n%s", got)
+	}
+	if got := sh(an, `for f in /run/agentruntime/bridge-key /etc/pi/models.json; do (echo x >> $f) 2>/dev/null && echo W; rm -f $f 2>/dev/null && echo D; done; touch /etc/pi/x /run/agentruntime/x 2>/dev/null && echo C; true`); got != "" {
+		t.Errorf("user could change files: %q", got)
+	}
+	if got := sh(an, "cat /run/agentruntime/llm-token"); got != m.secret.LLMToken(a) {
+		t.Error("wrong token")
+	}
+
+	// isolation
+	an4, bn4 := managerapi.NetworkName(a), managerapi.NetworkName(b)
+	for _, target := range []string{m.edge, managerapi.EgressAlias} {
+		if got := connect(an, target, 8799); got != "open" {
+			t.Errorf("instance cannot reach %s: %s", target, got)
+		}
+	}
+	listener, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	hostPort := listener.Addr().(*net.TCPAddr).Port
+	// positive controls: the same targets answer from a container that has a way out
+	t.Logf("control egress->host: %s, egress->internet: %s", connect(m.egress, "host.docker.internal", hostPort), connect(m.egress, "1.1.1.1", 443))
+	hostIP := sh(m.egress, "getent ahostsv4 host.docker.internal | head -1 | cut -d' ' -f1")
+	bridge := sh(m.egress, `awk '$2=="00000000"{g=$3; printf "%d.%d.%d.%d", "0x" substr(g,7,2), "0x" substr(g,5,2), "0x" substr(g,3,2), "0x" substr(g,1,2)}' /proc/net/route`)
+	if bridge == "" || strings.Contains(bridge, "0.0.0.0") {
+		bridge = "172.17.0.1"
+	}
+	targets := map[string]struct {
+		host string
+		port int
+	}{
+		"internet":              {"1.1.1.1", 443},
+		"host by name":          {"host.docker.internal", hostPort},
+		"host by address":       {hostIP, hostPort},
+		"default bridge gw":     {bridge, hostPort},
+		"other instance name":   {bn, 8799},
+		"other instance":        {ip(bn, bn4), 8799},
+		"edge on other network": {ip(m.edge, bn4), 8799},
+		"edge public address":   {ip(m.edge, "bridge"), 8799},
+		"metadata":              {"169.254.169.254", 80},
+	}
+	// every address of its own subnet that no container has must be dead: no host on the bridge
+	subnetNet, err := docker.NetworkInspect(ctx, an4, client.NetworkInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subnet := subnetNet.Network.IPAM.Config[0].Subnet
+	taken := map[string]bool{ip(an, an4): true, ip(m.edge, an4): true, ip(m.egress, an4): true}
+	for addr := subnet.Addr().Next(); subnet.Contains(addr.Next()); addr = addr.Next() {
+		if !taken[addr.String()] {
+			targets["own subnet "+addr.String()] = struct {
+				host string
+				port int
+			}{addr.String(), 2375}
+		}
+	}
+	for what, target := range targets {
+		got := connect(an, target.host, target.port)
+		t.Logf("instance -> %-24s %s:%d  %s", what, target.host, target.port, got)
+		if got == "open" || got == "ECONNREFUSED" {
+			t.Errorf("isolation: %s is reachable (%s)", what, got)
+		}
+	}
+	if got := sh(an, `awk '$2=="00000000"' /proc/net/route`); got != "" {
+		t.Errorf("instance has a default route: %q", got)
+	}
+	if got := sh(an, `grep -v ' lo$' /proc/net/if_inet6 2>/dev/null; true`); got != "" {
+		t.Errorf("instance has IPv6 addresses: %q", got)
+	}
+	t.Logf("instance resolves example.com: %q", sh(an, "getent ahostsv4 example.com | head -1; true"))
+	t.Logf("egress resolves example.com: %q", sh(m.egress, "getent ahostsv4 example.com | head -1; true"))
+
+	// repair after edge and egress were recreated
+	peer(m.edge)
+	peer(m.egress)
+	m.repair(ctx)
+	for _, id := range []string{a, b} {
+		name := managerapi.ContainerName(id)
+		for _, target := range []string{m.edge, managerapi.EgressAlias} {
+			if got := connect(name, target, 8799); got != "open" {
+				t.Errorf("after repair %s cannot reach %s: %s", id, target, got)
+			}
+		}
+	}
+	peer(m.egress)
+	ensure(a)
+	if got := connect(an, managerapi.EgressAlias, 8799); got != "open" {
+		t.Errorf("after ensure no egress: %s", got)
+	}
+
+	// stop, workers, recreate with data kept
+	sh(an, `echo '41 57' > workers; mkdir -p d && echo keep > d/f && chmod 600 d/f && ln -s d/f link`)
+	if s, err := api.Status(ctx, a); err != nil || s.Workers != 2 {
+		t.Errorf("status: %+v %v", s, err)
+	}
+	began := time.Now()
+	if s, err := api.Stop(ctx, a); err != nil || s.State != managerapi.Stopped || s.StartedAt != "" {
+		t.Fatalf("stop: %+v %v", s, err)
+	}
+	t.Logf("stop took %s", time.Since(began))
+	if restarted := ensure(a); restarted.StartedAt == first.StartedAt || inspect(an).ID != id1 {
+		t.Errorf("restart: %+v", restarted)
+	}
+	m.pids = 200
+	ensure(a)
+	if i := inspect(an); i.ID == id1 || *i.HostConfig.PidsLimit != 200 {
+		t.Error("not recreated after a settings change")
+	}
+	if got := sh(an, "cat link"); got != "keep" {
+		t.Errorf("data lost on recreate: %q", got)
+	}
+
+	// backup and restore
+	owners := `find . -mindepth 1 \( -path ./d -o -path './d/*' -o -name link -o -name workers -o -name rootfile \) -exec stat -c '%n %u %g %a' {} + | sort`
+	// a file of another owner, to prove owners survive
+	if err := m.helper(ctx, a, false, `echo r > /data/rootfile && chown 0:5 /data/rootfile && chmod 640 /data/rootfile`, "x"); err != nil {
+		t.Fatal(err)
+	}
+	before := sh(an, owners)
+	saved, err := api.Backup(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := api.Status(ctx, a); s.State != managerapi.Running {
+		t.Errorf("not running again after backup: %+v", s)
+	}
+	sh(an, "rm -rf d link workers rootfile; echo new > added")
+	if err := api.Restore(ctx, a, saved.File); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := api.Status(ctx, a); s.State != managerapi.Stopped {
+		t.Errorf("running after restore: %+v", s)
+	}
+	ensure(a)
+	if after := sh(an, owners); after != before || !strings.Contains(after, "./rootfile 0 5 640") {
+		t.Errorf("owners:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if got := sh(an, "cat link; ls added 2>/dev/null; true"); got != "keep" {
+		t.Errorf("restored content: %q", got)
+	}
+
+	// a damaged or foreign backup changes nothing
+	broken := a + "-20200101T000000.000Z.tar.gz"
+	if err := m.helper(ctx, a, true, `head -c 100 "/backup/`+saved.File+`" > "/backup/$1"`, broken); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{broken, a + "-20200101T000001.000Z.tar.gz", b + "-20200101T000000.000Z.tar.gz", "../x"} {
+		var refusal *managerapi.Error
+		if err := api.Restore(ctx, a, file); !errors.As(err, &refusal) || refusal.Code != managerapi.CodeInvalid {
+			t.Errorf("restore %s: %v", file, err)
+		}
+	}
+	ensure(a)
+	if got := sh(an, "cat link"); got != "keep" {
+		t.Errorf("data lost by a refused restore: %q", got)
+	}
+
+	// limit, also under concurrent calls
+	for _, id := range []string{a, b} {
+		if _, err := api.Stop(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	others, err := docker.ContainerList(ctx, client.ContainerListOptions{Filters: make(client.Filters).Add("label", labelConfig)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.maxRunning = len(others.Items) + 1
+	var wg sync.WaitGroup
+	results := make([]error, len(ids))
+	for n, id := range ids {
+		wg.Go(func() { _, results[n] = api.Ensure(ctx, id) })
+	}
+	wg.Wait()
+	ok, full := 0, 0
+	for _, err := range results {
+		var refusal *managerapi.Error
+		switch {
+		case err == nil:
+			ok++
+		case errors.As(err, &refusal) && refusal.Code == managerapi.CodeCapacity && refusal.Status == 503:
+			full++
+		default:
+			t.Errorf("ensure at the limit: %v", err)
+		}
+	}
+	if ok != 1 || full != 2 {
+		t.Errorf("limit 1: %d started, %d refused", ok, full)
+	}
+
+	// delete keeps the volume
+	if err := api.Remove(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Remove(ctx, c); err != nil {
+		t.Errorf("second delete: %v", err)
+	}
+	if _, err := docker.VolumeInspect(ctx, managerapi.VolumeName(c), client.VolumeInspectOptions{}); err != nil {
+		t.Errorf("volume gone: %v", err)
+	}
+	if _, err := docker.NetworkInspect(ctx, managerapi.NetworkName(c), client.NetworkInspectOptions{}); err == nil {
+		t.Error("network left behind")
+	}
+}

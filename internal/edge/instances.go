@@ -151,9 +151,37 @@ func (e *edge) forget(id string) {
 
 // watch closes connections that are no longer allowed, syncs changed member lists and stops idle instances.
 func (e *edge) watch(ctx context.Context, every time.Duration) {
+	go e.startKept(ctx)
 	// Separate loops: a slow manager or bridge must not delay closing connections.
 	go tick(ctx, every, e.recheck)
 	tick(ctx, every, func() { e.maintain(ctx) })
+}
+
+// startKept starts the keep-running instances once, as a reboot of the host leaves them stopped.
+func (e *edge) startKept(ctx context.Context) {
+	all, err := e.store.Instances()
+	if err != nil {
+		slog.Error("listing instances", "error", err)
+		return
+	}
+	for _, in := range all {
+		if !in.KeepRunning {
+			continue
+		}
+		go func() {
+			for range 20 { // the manager may still be starting
+				err := e.admit(ctx, in.ID, true)
+				if err == nil || ctx.Err() != nil {
+					return
+				}
+				slog.Error("starting keep-running instance", "instance", in.ID, "error", err)
+				select {
+				case <-ctx.Done():
+				case <-time.After(15 * time.Second):
+				}
+			}
+		}()
+	}
 }
 
 func tick(ctx context.Context, every time.Duration, f func()) {

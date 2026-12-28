@@ -562,3 +562,10 @@ func TestIdleStop(t *testing.T) {
 	v.must(v.db.SetKeepRunning("legal", false))
 	eventually(t, func() bool { return stops() == 2 })
 }
+
+func TestStartKept(t *testing.T) {
+	v := setup(t)
+	v.must(v.db.SetKeepRunning("legal", true))
+	v.e.startKept(t.Context())
+	eventually(t, func() bool { return v.manager.count(&v.manager.ensures) == 1 })
+}

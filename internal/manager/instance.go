@@ -1,0 +1,493 @@
+package manager
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/containerd/errdefs"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+
+	"github.com/faetschi/agentruntime/internal/managerapi"
+)
+
+const (
+	labelInstance = "agentruntime.instance"
+	labelConfig   = "agentruntime.config" // hash of what the container was made from; only instance containers have it
+	labelHelper   = "agentruntime.helper"
+
+	gatewayMode  = "com.docker.network.bridge.gateway_mode_ipv4"
+	stopSeconds  = 90
+	readySeconds = 120
+)
+
+// readyScript waits inside the instance, because the manager is not on its network.
+// Pi Roam refuses localhost names, so it asks under the public host edge uses.
+const readyScript = `const http=require('http'),end=Date.now()+1000*%d;
+(function t(){const r=http.get({host:'127.0.0.1',port:%d,path:'/',agent:false,timeout:2000,headers:{host:'pi.agentruntime.internal'}},
+s=>process.exit(s.statusCode<500?0:1));r.on('timeout',()=>r.destroy(new Error('timeout')));
+r.on('error',()=>Date.now()>end?process.exit(1):setTimeout(t,250))})()`
+
+type file struct{ path, content string }
+
+func (m *manager) files(id string) []file {
+	files := []file{
+		{"run/agentruntime/bridge-key", m.secret.Bridge(id)},
+		{"run/agentruntime/llm-token", m.secret.LLMToken(id)},
+	}
+	if m.companyAI {
+		provider := "opencode"
+		if m.plan == "go" {
+			provider = "opencode-go"
+		}
+		files = append(files, file{"etc/pi/models.json", fmt.Sprintf(
+			`{ "providers": { %q: { "baseUrl": "http://egress:3129/%s", "apiKey": "!cat /run/agentruntime/llm-token" } } }`+"\n",
+			provider, provider)})
+	}
+	return files
+}
+
+func archive(files []file) (io.Reader, error) {
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	dirs := map[string]bool{}
+	for _, f := range files {
+		dir := f.path[:strings.LastIndex(f.path, "/")+1]
+		if !dirs[dir] {
+			dirs[dir] = true
+			if err := w.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: dir, Mode: 0o755}); err != nil {
+				return nil, err
+			}
+		}
+		if err := w.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: f.path, Mode: 0o444, Size: int64(len(f.content))}); err != nil {
+			return nil, err
+		}
+		if _, err := io.WriteString(w, f.content); err != nil {
+			return nil, err
+		}
+	}
+	return &buf, w.Close()
+}
+
+func (m *manager) spec(id, imageID, networkID string) client.ContainerCreateOptions {
+	init, stopTimeout := true, stopSeconds
+	pids := m.pids
+	return client.ContainerCreateOptions{
+		Name: managerapi.ContainerName(id),
+		Config: &container.Config{
+			Image:       imageID,
+			User:        "1000:1000",
+			Labels:      map[string]string{labelInstance: id},
+			StopTimeout: &stopTimeout,
+			Env: []string{
+				"AGENTRUNTIME_INSTANCE=" + id,
+				"HTTP_PROXY=http://egress:3128", "HTTPS_PROXY=http://egress:3128",
+				"http_proxy=http://egress:3128", "https_proxy=http://egress:3128",
+				"NO_PROXY=localhost,127.0.0.1,egress", "no_proxy=localhost,127.0.0.1,egress",
+				"NODE_USE_ENV_PROXY=1",
+			},
+		},
+		HostConfig: &container.HostConfig{
+			NetworkMode: container.NetworkMode(managerapi.NetworkName(id)),
+			CapDrop:     []string{"ALL"},
+			SecurityOpt: []string{"no-new-privileges"},
+			Init:        &init,
+			Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/home/pi"}},
+			Resources: container.Resources{
+				Memory: m.memory, MemorySwap: m.memory, NanoCPUs: m.nanoCPUs, PidsLimit: &pids,
+			},
+		},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+			managerapi.NetworkName(id): {NetworkID: networkID},
+		}},
+	}
+}
+
+func configHash(spec client.ContainerCreateOptions, files []file) string {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		panic(err) // plain data only
+	}
+	h := sha256.New()
+	h.Write(raw)
+	for _, f := range files {
+		fmt.Fprintf(h, "\x00%s\x00%s", f.path, f.content)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// inspect returns nil when there is no such container.
+func (m *manager) inspect(ctx context.Context, name string) (*container.InspectResponse, error) {
+	res, err := m.docker.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &res.Container, nil
+}
+
+// instance is inspect for an instance's container, refusing one the manager did not make.
+func (m *manager) instance(ctx context.Context, id string) (*container.InspectResponse, error) {
+	c, err := m.inspect(ctx, managerapi.ContainerName(id))
+	if c != nil && c.Config.Labels[labelInstance] != id {
+		return nil, fmt.Errorf("container %s exists and is not ours", managerapi.ContainerName(id))
+	}
+	return c, err
+}
+
+func running(c *container.InspectResponse) bool {
+	return c != nil && c.State.Status == container.StateRunning
+}
+
+func (m *manager) createVolume(ctx context.Context, id string) error {
+	_, err := m.docker.VolumeCreate(ctx, client.VolumeCreateOptions{
+		Name:   managerapi.VolumeName(id),
+		Labels: map[string]string{labelInstance: id},
+	})
+	return err
+}
+
+func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, error) {
+	var none managerapi.Status
+	image, err := m.docker.ImageInspect(ctx, m.image)
+	if err != nil {
+		return none, fmt.Errorf("instance image %s: %w", m.image, err)
+	}
+	if err := m.createVolume(ctx, id); err != nil {
+		return none, fmt.Errorf("volume: %w", err)
+	}
+	networkID, err := m.ensureNetwork(ctx, id)
+	if err != nil {
+		return none, err
+	}
+
+	spec, files := m.spec(id, image.ID, networkID), m.files(id)
+	hash := configHash(spec, files)
+	name := spec.Name
+	c, err := m.instance(ctx, id)
+	if err != nil {
+		return none, err
+	}
+	if c != nil {
+		s := c.State.Status
+		usable := s == container.StateRunning || s == container.StateExited || s == container.StateCreated
+		if !usable || c.Config.Labels[labelConfig] != hash {
+			slog.Info("recreating container", "instance", id, "state", s)
+			if err := m.removeContainer(ctx, id); err != nil {
+				return none, err
+			}
+			c = nil
+		}
+	}
+	isRunning := running(c)
+	if c == nil {
+		spec.Config.Labels[labelConfig] = hash
+		if _, err := m.docker.ContainerCreate(ctx, spec); err != nil {
+			return none, fmt.Errorf("create container: %w", err)
+		}
+	}
+	if err := m.attach(ctx, id); err != nil {
+		return none, err
+	}
+	if !isRunning {
+		if err := m.start(ctx, name, files); err != nil {
+			return none, err
+		}
+	}
+
+	if _, code, err := m.exec(ctx, name, (readySeconds+10)*time.Second,
+		"node", "-e", fmt.Sprintf(readyScript, readySeconds, managerapi.InstancePort)); err != nil || code != 0 {
+		// Stopping frees the slot and lets the next call start afresh.
+		if stopErr := m.stop(ctx, id); stopErr != nil {
+			slog.Error("stop after failed start", "instance", id, "error", stopErr)
+		}
+		return none, fmt.Errorf("Pi Roam did not answer (exit %d): %w", code, errors.Join(err, errors.New("not ready")))
+	}
+	return m.status(ctx, id)
+}
+
+// start copies the files in and starts the container, within the limit of running instances.
+func (m *manager) start(ctx context.Context, name string, files []file) error {
+	// Copied before every start, so a call that died between create and copy repairs itself.
+	content, err := archive(files)
+	if err != nil {
+		return err
+	}
+	if _, err := m.docker.CopyToContainer(ctx, name, client.CopyToContainerOptions{DestinationPath: "/", Content: content}); err != nil {
+		return fmt.Errorf("copy files: %w", err)
+	}
+
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{Filters: make(client.Filters).Add("label", labelConfig)})
+	if err != nil {
+		return err
+	}
+	if len(list.Items) >= m.maxRunning {
+		return capacity("too many running instances")
+	}
+	if _, err := m.docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+	return nil
+}
+
+func (m *manager) stop(ctx context.Context, id string) error {
+	c, err := m.instance(ctx, id)
+	if c == nil {
+		return err
+	}
+	timeout := stopSeconds
+	_, err = m.docker.ContainerStop(ctx, c.ID, client.ContainerStopOptions{Timeout: &timeout})
+	if errdefs.IsNotModified(err) || errdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func (m *manager) removeContainer(ctx context.Context, id string) error {
+	if err := m.stop(ctx, id); err != nil {
+		return fmt.Errorf("stop: %w", err)
+	}
+	_, err := m.docker.ContainerRemove(ctx, managerapi.ContainerName(id), client.ContainerRemoveOptions{Force: true})
+	if errdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func (m *manager) status(ctx context.Context, id string) (managerapi.Status, error) {
+	s := managerapi.Status{ID: id, State: managerapi.Stopped}
+	c, err := m.instance(ctx, id)
+	if err != nil || !running(c) {
+		return s, err
+	}
+	s.State, s.StartedAt, s.Workers = managerapi.Running, c.State.StartedAt, -1
+	out, code, err := m.exec(ctx, c.ID, 15*time.Second, "pi-roam", "status")
+	if err == nil && code == 0 {
+		s.Workers = parseWorkers(out)
+	}
+	if s.Workers < 0 {
+		slog.Warn("cannot read workers", "instance", id, "exit", code, "error", err)
+	}
+	return s, nil
+}
+
+// parseWorkers reads the line "  workers         none" (or "… 41 57") of pi-roam status, or -1.
+func parseWorkers(out string) int {
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[0] != "workers" {
+			continue
+		}
+		if len(f) == 2 && f[1] == "none" {
+			return 0
+		}
+		for _, pid := range f[1:] {
+			if strings.Trim(pid, "0123456789") != "" {
+				return -1
+			}
+		}
+		return len(f) - 1
+	}
+	return -1
+}
+
+// exec runs a command in a container as its user and returns its standard output.
+func (m *manager) exec(ctx context.Context, name string, timeout time.Duration, cmd ...string) (string, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	created, err := m.docker.ExecCreate(ctx, name, client.ExecCreateOptions{
+		Cmd: cmd, Env: []string{"NODE_USE_ENV_PROXY=0"}, AttachStdout: true, AttachStderr: true,
+	})
+	if err != nil {
+		return "", -1, err
+	}
+	att, err := m.docker.ExecAttach(ctx, created.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return "", -1, err
+	}
+	defer att.Close()
+	defer context.AfterFunc(ctx, att.Close)()
+	var out bytes.Buffer
+	// The instance chooses what it prints, so read only so much.
+	if _, err := stdcopy.StdCopy(&out, io.Discard, io.LimitReader(att.Reader, 64<<10)); err != nil {
+		return "", -1, errors.Join(ctx.Err(), err)
+	}
+	res, err := m.docker.ExecInspect(ctx, created.ID, client.ExecInspectOptions{})
+	if err != nil || res.Running {
+		return "", -1, errors.Join(ctx.Err(), err, errors.New("command did not finish"))
+	}
+	return out.String(), res.ExitCode, nil
+}
+
+// freeSubnet is the first /29 of the pool that overlaps none of the used ones.
+func freeSubnet(pool netip.Prefix, used []netip.Prefix) (netip.Prefix, bool) {
+	first := pool.Masked().Addr().As4()
+	base := binary.BigEndian.Uint32(first[:])
+next:
+	for i := range 1 << (29 - pool.Bits()) {
+		var a [4]byte
+		binary.BigEndian.PutUint32(a[:], base+uint32(i)*8)
+		subnet := netip.PrefixFrom(netip.AddrFrom4(a), 29)
+		for _, u := range used {
+			if u.IsValid() && u.Overlaps(subnet) {
+				continue next
+			}
+		}
+		return subnet, true
+	}
+	return netip.Prefix{}, false
+}
+
+func (m *manager) ensureNetwork(ctx context.Context, id string) (string, error) {
+	name := managerapi.NetworkName(id)
+	m.networkMu.Lock()
+	defer m.networkMu.Unlock()
+
+	res, err := m.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+	if err == nil {
+		n := res.Network
+		if n.Labels[labelInstance] != id || !n.Internal || n.Options[gatewayMode] != "isolated" || n.EnableIPv6 {
+			return "", fmt.Errorf("network %s exists and is not an isolated network of ours", name)
+		}
+		return n.ID, nil
+	}
+	if !errdefs.IsNotFound(err) {
+		return "", err
+	}
+
+	list, err := m.docker.NetworkList(ctx, client.NetworkListOptions{})
+	if err != nil {
+		return "", err
+	}
+	var used []netip.Prefix
+	for _, n := range list.Items {
+		for _, c := range n.IPAM.Config {
+			used = append(used, c.Subnet)
+		}
+	}
+	off := false
+	for {
+		subnet, ok := freeSubnet(m.pool, used)
+		if !ok {
+			return "", capacity("no free network")
+		}
+		created, err := m.docker.NetworkCreate(ctx, name, client.NetworkCreateOptions{
+			Driver:     "bridge",
+			Internal:   true,
+			EnableIPv6: &off,
+			IPAM:       &network.IPAM{Config: []network.IPAMConfig{{Subnet: subnet}}},
+			Options:    map[string]string{gatewayMode: "isolated"},
+			Labels:     map[string]string{labelInstance: id},
+		})
+		if err == nil {
+			return created.ID, nil
+		}
+		// Someone else took it, or Docker knows a user of it that the list does not show.
+		if !strings.Contains(err.Error(), "overlap") {
+			return "", fmt.Errorf("create network: %w", err)
+		}
+		used = append(used, subnet)
+	}
+}
+
+// attach puts edge and egress on the instance's network. One that does not exist is left out.
+func (m *manager) attach(ctx context.Context, id string) error {
+	name := managerapi.NetworkName(id)
+	res, err := m.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+	if err != nil {
+		return err
+	}
+	for _, peer := range []struct {
+		container string
+		aliases   []string
+	}{{m.edge, nil}, {m.egress, []string{managerapi.EgressAlias}}} {
+		c, err := m.inspect(ctx, peer.container)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			continue
+		}
+		if ep := c.NetworkSettings.Networks[name]; ep != nil {
+			if ep.NetworkID == "" || ep.NetworkID == res.Network.ID {
+				continue
+			}
+			// left over from a removed network of the same name
+			if _, err := m.docker.NetworkDisconnect(ctx, ep.NetworkID, client.NetworkDisconnectOptions{Container: c.ID, Force: true}); err != nil {
+				slog.Warn("disconnect stale network", "container", peer.container, "error", err)
+			}
+		}
+		if _, err := m.docker.NetworkConnect(ctx, res.Network.ID, client.NetworkConnectOptions{
+			Container:      c.ID,
+			EndpointConfig: &network.EndpointSettings{Aliases: peer.aliases},
+		}); err != nil {
+			return fmt.Errorf("attach %s to %s: %w", peer.container, name, err)
+		}
+		slog.Info("attached", "container", peer.container, "instance", id)
+	}
+	return nil
+}
+
+// repair reattaches edge and egress to running instances after either was recreated.
+func (m *manager) repair(ctx context.Context) {
+	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{Filters: make(client.Filters).Add("label", labelConfig)})
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Error("list instances", "error", err)
+		}
+		return
+	}
+	for _, c := range list.Items {
+		id := c.Labels[labelInstance]
+		lock := m.lock(id)
+		if !lock.TryLock() { // the running call attaches, or the next round does
+			continue
+		}
+		if err := m.attach(ctx, id); err != nil && ctx.Err() == nil {
+			slog.Error("repair networks", "instance", id, "error", err)
+		}
+		lock.Unlock()
+	}
+}
+
+func (m *manager) remove(ctx context.Context, id string) error {
+	if err := m.removeContainer(ctx, id); err != nil {
+		return err
+	}
+	name := managerapi.NetworkName(id)
+	res, err := m.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+	if errdefs.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if res.Network.Labels[labelInstance] != id {
+		return fmt.Errorf("network %s is not ours", name)
+	}
+	for _, peer := range []string{m.edge, m.egress} {
+		// Fails when not attached; NetworkRemove reports what matters.
+		_, _ = m.docker.NetworkDisconnect(ctx, res.Network.ID, client.NetworkDisconnectOptions{Container: peer, Force: true})
+	}
+	_, err = m.docker.NetworkRemove(ctx, res.Network.ID, client.NetworkRemoveOptions{})
+	return err
+}
