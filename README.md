@@ -52,16 +52,17 @@ People in one instance share its files, plugins and agents, so they need to trus
 | Isolation | Docker, with optional gVisor and Kata later |
 | Login | Local login first, then your existing OIDC provider |
 
-**Goals:** install with one `docker compose up`, use little RAM when idle, and stay easy to extend.
+**Goals:** install with one `docker compose` command, use little RAM when idle, and stay easy to extend.
 
-**Where it's at:** the plan is done. There is no application code yet.
+**Where it's at:** the first working version for IT. Local login, personal and shared instances, start on demand, stop when idle, blocked internal networks, protected AI key, backup and restore. Tested on Docker Desktop with a fake AI server, not yet with a real OpenCode key or on a Linux server.
+
+**Try it:** [setup guide](docs/setup.md)
 
 **What's left**
-- **M0:** test the risky assumptions. The first three checks are stop/go: two people sharing one instance through our login, OpenCode working through the key proxy, and everything running in a locked-down container.
-- **Phase 1:** a working version for IT with local login, one personal and one shared instance.
+- **Prove it in use:** a real OpenCode key, a Linux server, and a few IT people doing real work.
 - **Phase 2:** other departments, admin approvals, company login and spending limits.
 
-**More:** [full plan](PLAN.md) · [technical overview](agent-runtime.md) · [diagrams](architecture-diagrams.html) · [M0 checks](docs/m0-verification-spike.md)
+**More:** [full plan](PLAN.md) · [technical overview](agent-runtime.md) · [diagrams](architecture-diagrams.html) · [M0 checks](docs/m0-verification-spike.md) · [contracts between the parts](docs/contracts.md)
 
 ## Philosophy
 

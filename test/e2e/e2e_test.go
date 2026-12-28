@@ -57,6 +57,7 @@ func cleanup() {
 		docker("", "rm", "-f", "ar-i-"+id)
 	}
 	compose("down", "-v", "--remove-orphans")
+	docker("", "volume", "rm", "agentruntime-e2e-backups")
 	for _, id := range instances {
 		docker("", "network", "rm", "ar-n-"+id)
 		docker("", "volume", "rm", "ar-v-"+id)
@@ -74,7 +75,7 @@ func TestMain(m *testing.M) {
 	}
 	envFile = filepath.Join(dir, "env")
 	env := "AGENTRUNTIME_SECRET=" + rand.Text() + rand.Text() + "\nAGENTRUNTIME_DOMAIN=" + domain +
-		"\nAGENTRUNTIME_HTTPS_PORT=" + port + "\nAGENTRUNTIME_HTTP_PORT=8088\nOPENCODE_API_KEY=real-company-key\n"
+		"\nAGENTRUNTIME_HTTPS_PORT=" + port + "\nAGENTRUNTIME_HTTP_PORT=8088\nOPENCODE_API_KEY=real-company-key\nAGENTRUNTIME_BACKUP_VOLUME=agentruntime-e2e-backups\n"
 	if err := os.WriteFile(envFile, []byte(env), 0o600); err != nil {
 		panic(err)
 	}
@@ -450,6 +451,10 @@ func TestStack(t *testing.T) {
 		admin(t, "", "instance", "keep-running", "alice", "on")
 		if _, ok := ada.open("alice"); !ok {
 			t.Fatal("cannot open alice")
+		}
+		// Starting alice may take longer than the idle timeout, which stops it.
+		if adaToken, ok = ada.open("it"); !ok {
+			t.Fatal("cannot open it")
 		}
 		s, closed, hangUp := ada.live("it", adaToken, itOrigin)
 		if s != 101 {

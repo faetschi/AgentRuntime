@@ -1,6 +1,6 @@
 # AgentRuntime: technical overview
 
-**Status:** plan only, no code yet
+**Status:** first working version (Phase 1)
 **License:** Apache-2.0 for AgentRuntime's own code. Pi Roam is MIT.
 
 AgentRuntime runs **unmodified Pi Roam** for several people and departments on one Linux host, started with one `docker compose up`.
@@ -37,4 +37,6 @@ Keeping the list this short makes Pi Roam upgrades easier to test.
 
 - [PLAN.md](PLAN.md): full plan, roles, security and phases
 - [architecture-diagrams.html](architecture-diagrams.html): topology, login and approval diagrams
+- [docs/setup.md](docs/setup.md): install, everyday commands, troubleshooting
+- [docs/contracts.md](docs/contracts.md): settings, APIs and rules between the parts
 - [docs/m0-verification-spike.md](docs/m0-verification-spike.md): checks to pass before building on an assumption

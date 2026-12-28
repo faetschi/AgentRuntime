@@ -1,6 +1,6 @@
 # AgentRuntime Plan
 
-**Status:** Pi Roam baseline, 2026-12-28. Nothing is built or run yet.
+**Status:** Phase 1 (MVP for IT) is built, 2026-12-28. Results of the checks are in [docs/m0-verification-spike.md](docs/m0-verification-spike.md).
 **License:** Apache-2.0 for our code. Pi Roam is MIT.
 **See also:** [README.md](README.md) (short version), [agent-runtime.md](agent-runtime.md) (technical overview), [architecture-diagrams.html](architecture-diagrams.html), [docs/m0-verification-spike.md](docs/m0-verification-spike.md) (checks before and during the build).
 
