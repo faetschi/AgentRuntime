@@ -26,7 +26,7 @@ const usage = `usage:
   agentruntime instance backup <id> | restore <id> <file>
   agentruntime member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 in the egress container:
-  agentruntime key add <name> [--plan zen|go] | remove <name> | list
+  agentruntime key add <name> [--provider opencode|opencode-go|anthropic] | remove <name> | list
   agentruntime key assign <instance> <name>|default|none`
 
 var (

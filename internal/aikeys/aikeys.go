@@ -1,5 +1,5 @@
 // Package aikeys keeps the company's AI keys and says which one an instance uses. An instance has one key at most;
-// a key may serve many. Only egress and its admin commands use the keys; the manager reads just the plan.
+// a key may serve many. Only egress and its admin commands use the keys; the manager reads just the provider.
 package aikeys
 
 import (
@@ -16,11 +16,23 @@ import (
 	"github.com/faetschi/agentruntime/internal/keys"
 )
 
-// Plans of OpenCode.
+// Providers, by Pi Roam's names for them. Each is also the first part of the path at egress.
 const (
-	Zen = "zen"
-	Go  = "go"
+	OpenCode   = "opencode"
+	OpenCodeGo = "opencode-go"
+	Anthropic  = "anthropic"
 )
+
+// FromPlan is the provider for the value of AGENTRUNTIME_OPENCODE_PLAN.
+func FromPlan(plan string) (string, error) {
+	switch plan {
+	case "", "zen":
+		return OpenCode, nil
+	case "go":
+		return OpenCodeGo, nil
+	}
+	return "", errors.New("AGENTRUNTIME_OPENCODE_PLAN must be zen or go")
+}
 
 const (
 	// Default is what an unassigned instance uses: OPENCODE_API_KEY, if set.
@@ -33,8 +45,8 @@ const (
 const Dir = "/keys"
 
 type Key struct {
-	Plan   string `json:"plan"`
-	Secret string `json:"secret"`
+	Provider string `json:"provider"`
+	Secret   string `json:"secret"`
 }
 
 type file struct {
@@ -42,7 +54,7 @@ type file struct {
 	Instances map[string]string `json:"instances"` // instance -> key name or None
 }
 
-// Store is the key file in Dir, and the default key. The manager's default has a plan and a stand-in secret.
+// Store is the key file in Dir, and the default key. The manager's default has a provider and a stand-in secret.
 type Store struct {
 	Dir     string
 	Default Key
@@ -106,8 +118,8 @@ func (s Store) Set(name string, k Key) error {
 	if !validName.MatchString(name) || name == Default || name == None {
 		return errors.New("a key name has 1 to 40 of a-z 0-9 -, starts and ends with a letter or digit, and is not default or none")
 	}
-	if k.Plan != Zen && k.Plan != Go {
-		return errors.New("the plan is zen or go")
+	if k.Provider != OpenCode && k.Provider != OpenCodeGo && k.Provider != Anthropic {
+		return errors.New("the provider is opencode, opencode-go or anthropic")
 	}
 	if k.Secret == "" || regexp.MustCompile(`[^!-~]`).MatchString(k.Secret) {
 		return errors.New("that is not an API key")
@@ -160,8 +172,8 @@ func (f file) users(name string) []string {
 
 // Entry is one line of List. It never holds the key itself.
 type Entry struct {
-	Name, Plan string
-	Instances  []string
+	Name, Provider string
+	Instances      []string
 }
 
 // List returns the keys, and instances with None.
@@ -172,7 +184,7 @@ func (s Store) List() ([]Entry, error) {
 	}
 	var out []Entry
 	for _, name := range slices.Sorted(maps.Keys(f.Keys)) {
-		out = append(out, Entry{name, f.Keys[name].Plan, f.users(name)})
+		out = append(out, Entry{name, f.Keys[name].Provider, f.users(name)})
 	}
 	if own := f.users(None); len(own) > 0 {
 		out = append(out, Entry{None, "", own})

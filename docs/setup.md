@@ -48,7 +48,7 @@ Opening a stopped instance takes about 20 seconds.
 
 ## 3. Connect the AI
 
-Each instance uses **one** OpenCode key. A key can serve one instance or many.
+Each instance uses **one** AI key, for OpenCode or Anthropic. A key can serve one instance or many.
 
 | You want | Do this |
 |---|---|
@@ -59,7 +59,7 @@ Each instance uses **one** OpenCode key. A key can serve one instance or many.
 ```bash
 alias ark="docker exec -it agentruntime-egress agentruntime key"
 
-ark add research                # asks for the key; add --plan go for OpenCode Go
+ark add research                # asks for the key; for others add --provider opencode-go or anthropic
 ark assign it research
 ark assign legal research       # the same key for a second team
 ark assign legal default        # back to OPENCODE_API_KEY
@@ -67,7 +67,7 @@ ark list
 ```
 
 - Running `ark add` again with the same name replaces the key for everyone who uses it, at once.
-- After switching between Zen, Go and no key, stop the instance and open it again.
+- After switching to another provider or to no key, stop the instance and open it again.
 - Check the instance ID: a typo is accepted, and the real instance keeps its old key. `ark list` shows who uses what.
 - The keys stay in `egress`, in the Docker volume `agentruntime_keys`. The one exception is an instance's own plan: that key is stored in the instance, where its members' agents could read it.
 - The egress log shows which key each request used, never the key itself.
@@ -132,7 +132,7 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 | "The instance is not available right now" | See the manager's log. Often the instance image wasn't built. |
 | "Too many instances are running" | Raise `AGENTRUNTIME_MAX_RUNNING` or stop one |
 | A tool inside can't reach the internet | It ignores the proxy settings, or isn't using port 80 or 443. Git works over HTTPS, not SSH. |
-| Models are listed but answers fail | The OpenCode key is wrong, out of credit, or was changed to another plan: see the egress log |
+| Models are listed but answers fail | The OpenCode key is wrong, out of credit, or was changed to another provider: see the egress log |
 
 ## Tests
 

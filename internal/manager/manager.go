@@ -59,10 +59,10 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		backupVolume: get("AGENTRUNTIME_BACKUP_VOLUME", "agentruntime-backups"),
 		edge:         managerapi.EdgeContainer,
 		egress:       managerapi.EgressContainer,
-		aiKeys: aikeys.Store{Dir: aikeys.Dir, Default: aikeys.Key{
-			Plan: get("AGENTRUNTIME_OPENCODE_PLAN", aikeys.Zen), Secret: getenv("AGENTRUNTIME_COMPANY_AI")}},
 	}
-	var errs []error
+	provider, err := aikeys.FromPlan(getenv("AGENTRUNTIME_OPENCODE_PLAN"))
+	errs := []error{err}
+	c.aiKeys = aikeys.Store{Dir: aikeys.Dir, Default: aikeys.Key{Provider: provider, Secret: getenv("AGENTRUNTIME_COMPANY_AI")}}
 	number := func(name string, def int64) int64 {
 		n, err := strconv.ParseInt(get(name, strconv.FormatInt(def, 10)), 10, 32)
 		if err != nil || n <= 0 {
@@ -81,9 +81,6 @@ func configFromEnv(getenv func(string) string) (config, error) {
 	c.pool, err = netip.ParsePrefix(get("AGENTRUNTIME_SUBNET_POOL", "10.200.0.0/16"))
 	if err != nil || !c.pool.Addr().Is4() || c.pool.Bits() > 29 || c.pool.Bits() < 8 {
 		errs = append(errs, errors.New("AGENTRUNTIME_SUBNET_POOL must be an IPv4 network between /8 and /29"))
-	}
-	if p := c.aiKeys.Default.Plan; p != aikeys.Zen && p != aikeys.Go {
-		errs = append(errs, errors.New("AGENTRUNTIME_OPENCODE_PLAN must be zen or go"))
 	}
 	return c, errors.Join(errs...)
 }

@@ -2,7 +2,6 @@
 package egress
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,18 +26,19 @@ const (
 	proxyAddr       = ":3128"
 	aiAddr          = ":3129"
 	defaultUpstream = "https://opencode.ai/inference"
+	anthropicURL    = "https://api.anthropic.com"
 	tunnelIdle      = 30 * time.Minute
 )
 
 type egress struct {
 	secret   keys.Secret
 	keys     aikeys.Store
-	upstream *url.URL
+	upstream *url.URL // OpenCode
 	idle     time.Duration
 	lookup   lookupFunc // the internet and Docker's DNS
 	reverse  func(ctx context.Context, ip string) ([]string, error)
 	dial     dialFunc // public addresses only
-	aiDial   dialFunc
+	aiDial   dialFunc // for OpenCode, which tests replace
 }
 
 func newEgress(secret keys.Secret, aiKeys aikeys.Store, upstreamOverride string, lookup lookupFunc, dial dialFunc) (*egress, error) {
@@ -67,7 +67,11 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	d := &net.Dialer{Timeout: 10 * time.Second}
-	company := aikeys.Key{Plan: cmp.Or(os.Getenv("AGENTRUNTIME_OPENCODE_PLAN"), aikeys.Zen), Secret: os.Getenv("OPENCODE_API_KEY")}
+	provider, err := aikeys.FromPlan(os.Getenv("AGENTRUNTIME_OPENCODE_PLAN"))
+	if err != nil {
+		return err
+	}
+	company := aikeys.Key{Provider: provider, Secret: os.Getenv("OPENCODE_API_KEY")}
 	e, err := newEgress(secret, aikeys.Store{Dir: aikeys.Dir, Default: company}, os.Getenv("AGENTRUNTIME_OPENCODE_URL"), lookupDNS, d.DialContext)
 	if err != nil {
 		return err
@@ -240,26 +244,30 @@ func (e *egress) instanceAt(r *http.Request) string {
 
 var googlePath = regexp.MustCompile(`^/models/[^/:]+:[A-Za-z]+$`)
 
-// route maps a request path to the path below the upstream base and the plan it belongs to.
-func route(path string) (target, plan string, ok bool) {
-	prefix, goPlan, plan := "/opencode", "", aikeys.Zen
-	if strings.HasPrefix(path, "/opencode-go/") {
-		prefix, goPlan, plan = "/opencode-go", "/go", aikeys.Go
-	}
-	rest, ok := strings.CutPrefix(path, prefix)
-	if !ok {
+// route splits a request path into the provider and the path below that provider's address.
+func route(path string) (provider, target string, ok bool) {
+	provider, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	rest = "/" + rest
+	under := func(p string) bool { return rest == p || strings.HasPrefix(rest, p+"/") }
+	prefix := ""
+	switch provider {
+	case aikeys.Anthropic:
+		return provider, rest, under("/v1/messages")
+	case aikeys.OpenCode:
+	case aikeys.OpenCodeGo:
+		prefix = "/go"
+	default:
 		return "", "", false
 	}
-	under := func(p string) bool { return rest == p || strings.HasPrefix(rest, p+"/") }
 	switch {
 	case under("/v1/messages"):
-		return goPlan + "/anthropic" + rest, plan, true
+		return provider, prefix + "/anthropic" + rest, true
 	case rest == "/chat/completions" || under("/responses"):
-		return goPlan + "/openai/v1" + rest, plan, true
+		return provider, prefix + "/openai/v1" + rest, true
 	case rest == "/systemone": // classifier models
-		return goPlan + "/systemone/v1" + rest, plan, true
+		return provider, prefix + "/systemone/v1" + rest, true
 	case googlePath.MatchString(rest):
-		return goPlan + "/google/v1beta" + rest, plan, true
+		return provider, prefix + "/google/v1beta" + rest, true
 	}
 	return "", "", false
 }
@@ -322,21 +330,25 @@ func (e *egress) isContainer(ctx context.Context, instance string, addr netip.Ad
 }
 
 func (e *egress) ai() http.Handler {
-	tr := transport(e.aiDial)
+	openCode, direct := transport(e.aiDial), transport(e.dial)
+	anthropic, err := url.Parse(anthropicURL)
+	if err != nil {
+		panic(err)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
 			fmt.Fprintln(w, "ok")
 			return
 		}
-		log := slog.With("client", clientIP(r).String(), "host", e.upstream.Host)
+		log := slog.With("client", clientIP(r).String())
 		deny := func(status int, reason string) {
 			log.Warn("refused", "allowed", false, "reason", reason)
 			http.Error(w, "egress: "+reason, status)
 		}
-		var target, plan string
+		var provider, target string
 		var known bool
 		if safePath(r.URL.EscapedPath()) {
-			target, plan, known = route(r.URL.Path)
+			provider, target, known = route(r.URL.Path)
 		}
 		if !known || r.Method == http.MethodConnect || r.URL.IsAbs() {
 			deny(http.StatusNotFound, "no such AI route")
@@ -365,20 +377,24 @@ func (e *egress) ai() http.Handler {
 		case !ok:
 			deny(http.StatusServiceUnavailable, "this instance has no company AI key")
 			return
-		case key.Plan != plan:
-			deny(http.StatusServiceUnavailable, "this instance's AI key changed to another OpenCode plan: stop and open the instance again")
+		case key.Provider != provider:
+			deny(http.StatusServiceUnavailable, "this instance's AI key changed to another provider: stop and open the instance again")
 			return
 		}
-		log = log.With("key", name)
+		upstream, tr := e.upstream, openCode
+		if provider == aikeys.Anthropic {
+			upstream, tr = anthropic, direct
+		}
+		log = log.With("key", name, "host", upstream.Host)
 		forward := &httputil.ReverseProxy{
 			Transport:     tr,
 			FlushInterval: -1,
 			Rewrite: func(p *httputil.ProxyRequest) {
 				out := p.Out
-				out.URL.Scheme, out.URL.Host = e.upstream.Scheme, e.upstream.Host
-				out.URL.Path, out.URL.RawPath = strings.TrimRight(e.upstream.Path, "/")+target, ""
+				out.URL.Scheme, out.URL.Host = upstream.Scheme, upstream.Host
+				out.URL.Path, out.URL.RawPath = strings.TrimRight(upstream.Path, "/")+target, ""
 				out.URL.RawQuery = p.In.URL.RawQuery
-				out.Host = e.upstream.Host
+				out.Host = upstream.Host
 				stripProxyHeaders(out.Header)
 				for name, values := range out.Header {
 					if strings.Contains(strings.Join(values, "\n"), token) {

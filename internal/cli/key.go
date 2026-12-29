@@ -24,7 +24,7 @@ func key(cmd string, args []string) error {
 		k := aikeys.Key{}
 		flags := flag.NewFlagSet("key add", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
-		flags.StringVar(&k.Plan, "plan", aikeys.Zen, "")
+		flags.StringVar(&k.Provider, "provider", aikeys.OpenCode, "")
 		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
 			return Usage()
 		}
@@ -50,7 +50,7 @@ func key(cmd string, args []string) error {
 		}
 		fmt.Fprintf(stdout, "Instance %s now uses: %s\n", args[0], args[1])
 		// The default key's presence is not known here, so moving from or to it counts as a change.
-		if had != has || before.Plan != after.Plan || args[1] == aikeys.Default {
+		if had != has || before.Provider != after.Provider || args[1] == aikeys.Default {
 			fmt.Fprintln(stdout, "If it is running, stop it and open it again, so it shows the right models.")
 		}
 		return nil
@@ -60,9 +60,9 @@ func key(cmd string, args []string) error {
 			return err
 		}
 		table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(table, "KEY\tPLAN\tINSTANCES")
+		fmt.Fprintln(table, "KEY\tPROVIDER\tINSTANCES")
 		for _, e := range list {
-			fmt.Fprintf(table, "%s\t%s\t%s\n", e.Name, cmp.Or(e.Plan, "-"), cmp.Or(strings.Join(e.Instances, ", "), "-"))
+			fmt.Fprintf(table, "%s\t%s\t%s\n", e.Name, cmp.Or(e.Provider, "-"), cmp.Or(strings.Join(e.Instances, ", "), "-"))
 		}
 		fmt.Fprintf(table, "%s\t\tall others (OPENCODE_API_KEY, if set)\n", aikeys.Default)
 		return table.Flush()

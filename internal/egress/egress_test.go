@@ -183,7 +183,7 @@ func setup(t *testing.T, key, override string, upstream http.HandlerFunc) (*egre
 	if override == "test" {
 		override = up.URL + "/inference"
 	}
-	e, err := newEgress(secret, aikeys.Store{Dir: t.TempDir(), Default: aikeys.Key{Plan: aikeys.Zen, Secret: key}}, override, f.lookup, f.dial)
+	e, err := newEgress(secret, aikeys.Store{Dir: t.TempDir(), Default: aikeys.Key{Provider: aikeys.OpenCode, Secret: key}}, override, f.lookup, f.dial)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,9 +374,9 @@ func TestAIRoutes(t *testing.T) {
 		"/opencode-go/responses":                                        "/go/openai/v1/responses",
 		"/opencode-go/models/g:countTokens":                             "/go/google/v1beta/models/g:countTokens",
 	} {
-		e.keys.Default.Plan = aikeys.Zen
+		e.keys.Default.Provider = aikeys.OpenCode
 		if strings.HasPrefix(path, "/opencode-go/") {
-			e.keys.Default.Plan = aikeys.Go
+			e.keys.Default.Provider = aikeys.OpenCodeGo
 		}
 		for _, header := range []string{"Authorization", "x-api-key", "x-goog-api-key"} {
 			value, wantValue := token, realKey
@@ -480,7 +480,7 @@ func TestAIWithoutKey(t *testing.T) {
 func TestAIKeyPerInstance(t *testing.T) {
 	logs := captureLogs(t)
 	var got string
-	e, _ := setup(t, realKey, "test", func(w http.ResponseWriter, r *http.Request) { got = r.Header.Get("Authorization") })
+	e, f := setup(t, realKey, "test", func(w http.ResponseWriter, r *http.Request) { got = r.Header.Get("Authorization") })
 	base := aiServer(t, e)
 	ask := func(path string, want int, key string) {
 		t.Helper()
@@ -496,8 +496,8 @@ func TestAIKeyPerInstance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must(e.keys.Set("team", aikeys.Key{Plan: aikeys.Zen, Secret: "team-secret"}))
-	must(e.keys.Set("lab", aikeys.Key{Plan: aikeys.Go, Secret: "lab-secret"}))
+	must(e.keys.Set("team", aikeys.Key{Provider: aikeys.OpenCode, Secret: "team-secret"}))
+	must(e.keys.Set("lab", aikeys.Key{Provider: aikeys.OpenCodeGo, Secret: "lab-secret"}))
 	must(e.keys.Assign("legal", "lab"))
 	ask("/opencode/responses", 200, "Bearer "+realKey)
 	must(e.keys.Assign("it", "team"))
@@ -506,6 +506,13 @@ func TestAIKeyPerInstance(t *testing.T) {
 	must(e.keys.Assign("it", "lab"))
 	ask("/opencode-go/responses", 200, "Bearer lab-secret")
 	ask("/opencode/responses", 503, "")
+	// Anthropic has an address of its own, which is dialled like any public one.
+	must(e.keys.Set("claude", aikeys.Key{Provider: aikeys.Anthropic, Secret: "claude-secret"}))
+	must(e.keys.Assign("it", "claude"))
+	ask("/opencode/responses", 503, "")
+	ask("/anthropic/v1/organizations", 404, "")
+	f.names["api.anthropic.com"] = []string{"10.0.0.1"}
+	ask("/anthropic/v1/messages", 403, "")
 	must(e.keys.Assign("it", aikeys.None))
 	ask("/opencode/responses", 503, "")
 	if l := logs.String(); !strings.Contains(l, "key=team") || strings.Contains(l, "-secret") {

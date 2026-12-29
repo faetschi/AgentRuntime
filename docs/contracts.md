@@ -123,9 +123,9 @@ Pi Roam takes one address per provider, but OpenCode has one per API style. `egr
 
 ### AI keys
 
-An instance uses one key at most, and a key may serve many instances (`internal/aikeys`). Keys and assignments are in `/keys/ai-keys.json`, on a volume that `egress` can write and the manager can only read, to learn the plan. The file is read for every request, so a change works at once. An unassigned instance uses `OPENCODE_API_KEY`. If the file can't be read, requests are refused and never use another key.
+An instance uses one key at most, and a key may serve many instances (`internal/aikeys`). Keys and assignments are in `/keys/ai-keys.json`, on a volume that `egress` can write and the manager can only read, to learn the provider. The file is read for every request, so a change works at once. An unassigned instance uses `OPENCODE_API_KEY`. If the file can't be read, requests are refused and never use another key.
 
-With the Go plan the provider is `opencode-go`, the path `/opencode-go`, and the target `https://opencode.ai/inference/go`.
+The provider in `models.json` is also the first part of the path. `opencode-go` goes to `https://opencode.ai/inference/go` in the same way. `anthropic` goes to `https://api.anthropic.com`, for `/v1/messages…` only.
 
 ## Admin commands
 
@@ -143,6 +143,6 @@ Removing a member and disabling a user restart the running instances concerned, 
 In the egress container, `docker exec -it agentruntime-egress agentruntime …`:
 
 ```text
-key add <name> [--plan zen|go] | remove <name> | list
+key add <name> [--provider opencode|opencode-go|anthropic] | remove <name> | list
 key assign <instance> <name>|default|none
 ```

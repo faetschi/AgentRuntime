@@ -77,7 +77,7 @@ func TestIntegration(t *testing.T) {
 		secret: keys.Secret("integration-test-secret-0123456789"),
 		config: config{
 			image: image, backupVolume: run + "-backups", edge: run + "-edge", egress: run + "-egress",
-			aiKeys: aikeys.Store{Dir: t.TempDir(), Default: aikeys.Key{Plan: aikeys.Zen, Secret: "1"}}, maxRunning: 10,
+			aiKeys: aikeys.Store{Dir: t.TempDir(), Default: aikeys.Key{Provider: aikeys.OpenCode, Secret: "1"}}, maxRunning: 10,
 			memory: 256 << 20, nanoCPUs: 1e9, pids: 256,
 			pool: netip.MustParsePrefix("10.231.77.0/24"),
 		},

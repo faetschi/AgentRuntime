@@ -35,10 +35,10 @@ Two people use one instance through our login.
 
 - [x] `/etc/pi/models.json` points `opencode` (and `opencode-go` if used) at `egress`, with the token read from a file.
 - [x] Each API style sends the expected path and key header: OpenAI completions, OpenAI responses, Anthropic, Google.
-- [x] A task with a tool call completes, and answers stream without being held back. Tested with one call and a fake AI server, not with long real tasks.
+- [x] A task with a tool call completes, and answers stream without being held back. Also with Claude Haiku 5.5: write code, see the test fail, fix it, commit.
 - [x] A wrong or missing token is refused. One instance's token does not work from another instance's network.
 - [x] The real key is nowhere in the instance: environment, processes, files, logs.
-- [ ] With a real key: confirm that prompt caching still works.
+- [x] Prompt caching works with a real Anthropic key: from the second request on, most of the input came from the cache.
 
 ## 3. Locked-down container (stop/go)
 
@@ -104,7 +104,7 @@ Try to get around it as a member:
 | Check | Blocks | Status | Notes |
 |---|---|---|---|
 | 1. Shared login | MVP | **Passed** | Automated, and in Chrome |
-| 2. OpenCode through egress | MVP | **Passed with a fake AI server** | A real key, prompt caching and long tasks are open |
+| 2. AI through egress | MVP | **Passed** | Real tasks with Anthropic. OpenCode only with a fake server: it refused its free model with a usage limit |
 | 3. Locked-down container | MVP | **Passed on Docker Desktop** | Repeat on the Linux server |
 | 4. Start, stop, backup | MVP release | **Mostly passed** | Open: 10 stop/start cycles with a data check, a task running during a stop |
 | 5. Memory | Capacity claims | Partly measured | Open: people connected, running tasks |

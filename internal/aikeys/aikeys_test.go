@@ -7,7 +7,7 @@ import (
 )
 
 func TestKeys(t *testing.T) {
-	s := Store{Dir: t.TempDir(), Default: Key{Zen, "company"}}
+	s := Store{Dir: t.TempDir(), Default: Key{OpenCode, "company"}}
 	want := func(instance, name, secret string) {
 		t.Helper()
 		n, k, ok, err := s.For(instance)
@@ -33,8 +33,8 @@ func TestKeys(t *testing.T) {
 	want("it", Default, "company")
 
 	// One key for several instances, several keys, and one of its own.
-	must(s.Set("office", Key{Zen, "secret-1"}))
-	must(s.Set("lab", Key{Go, "secret-2"}))
+	must(s.Set("office", Key{OpenCode, "secret-1"}))
+	must(s.Set("lab", Key{Anthropic, "secret-2"}))
 	must(s.Assign("legal", "office"))
 	must(s.Assign("marketing", "office"))
 	must(s.Assign("it", "lab"))
@@ -50,13 +50,13 @@ func TestKeys(t *testing.T) {
 	refused(s.Assign("it", "nope"))
 	refused(s.Assign("Not valid", "lab"))
 	for _, name := range []string{"", Default, None, "a b", "-a"} {
-		refused(s.Set(name, Key{Zen, "secret-3"}))
+		refused(s.Set(name, Key{OpenCode, "secret-3"}))
 	}
 	refused(s.Set("x", Key{"pro", "secret-3"}))
-	refused(s.Set("x", Key{Zen, "secret-3\n"}))
-	refused(s.Set("x", Key{Zen, ""}))
+	refused(s.Set("x", Key{OpenCode, "secret-3\n"}))
+	refused(s.Set("x", Key{OpenCode, ""}))
 
-	must(s.Set("office", Key{Zen, "secret-new"})) // replaced for all its instances
+	must(s.Set("office", Key{OpenCode, "secret-new"})) // replaced for all its instances
 	want("marketing", "office", "secret-new")
 	must(s.Assign("it", Default))
 	want("it", Default, "company")

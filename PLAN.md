@@ -69,7 +69,7 @@ flowchart TB
     M -.->|"creates and stops"| I
     P --> G["egress<br/>only way out, adds the real AI key"]
     S --> G
-    G --> O["OpenCode"]
+    G --> O["OpenCode or Anthropic"]
     G --> W["Git and package registries"]
 ```
 
@@ -179,7 +179,7 @@ No department outside IT goes live before the `guarded` profile works.
 ## 6. AI models and keys
 
 - **Agent:** Pi's own agent. There is no separate coding program to install.
-- **First provider: OpenCode**, which Pi Roam supports directly as OpenCode Zen (`opencode`) and OpenCode Go (`opencode-go`).
+- **Providers:** OpenCode Zen (`opencode`), OpenCode Go (`opencode-go`) and Anthropic (`anthropic`), all built into Pi Roam.
 - **Who pays:** each instance uses one key. That is the default key, a named key for one or several teams, or the instance's own OpenCode plan, signed in to inside Pi Roam.
 - **How the company key is wired:** `/etc/pi/models.json` points the provider at `egress` and reads the instance token from a file. `egress` replaces the token with the real key and forwards the request unchanged, including streaming.
 - **More providers later** (Anthropic, OpenAI and others): one entry in `models.json` plus one route in `egress`.
@@ -266,7 +266,7 @@ Then: start, stop, backup and restore, and RAM measurements. The approval gate i
 - One personal and one shared instance, both `trusted`
 - Start on demand, stop when idle, remove access immediately
 - Blocked internal network, protected AI key
-- OpenCode as the only provider
+- OpenCode and Anthropic, one key per team or shared
 - Backup and restore commands
 - Automated end-to-end test with two users and two instances
 

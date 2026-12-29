@@ -23,7 +23,6 @@ import (
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
-	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 )
 
@@ -56,13 +55,9 @@ func (m *manager) files(id string) ([]file, error) {
 		return nil, err
 	}
 	if ok {
-		provider := "opencode"
-		if key.Plan == aikeys.Go {
-			provider = "opencode-go"
-		}
 		files = append(files, file{"etc/pi/models.json", fmt.Sprintf(
 			`{ "providers": { %q: { "baseUrl": "http://egress:3129/%s", "apiKey": "!cat /run/agentruntime/llm-token" } } }`+"\n",
-			provider, provider)})
+			key.Provider, key.Provider)})
 	}
 	return files, nil
 }

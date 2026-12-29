@@ -1,6 +1,6 @@
 # AgentRuntime architecture
 
-State of PR #1: one AI key for all instances.
+One AI key per instance. A key can serve one team or several.
 
 ## Architecture
 
@@ -26,6 +26,7 @@ flowchart TB
         VA[("Volume Alice")]
         VT[("Volume IT")]
         B[("Backup volume")]
+        K[("AI keys<br/>one per team or shared")]
     end
 
     C --> E
@@ -35,11 +36,12 @@ flowchart TB
     E -->|"members only"| T
     M -.->|Docker API| INST
     M -.-> B
+    G --- K
     A --- VA
     T --- VT
     A -->|"instance token"| G
     T -->|"instance token"| G
-    G -->|"real key"| O["OpenCode<br/>AI models"]
+    G -->|"real key"| O["OpenCode or Anthropic<br/>AI models"]
     G -->|"ports 80 and 443"| W["Internet<br/>Git, npm, PyPI"]
     G -. "blocked" .-x X["Server, company network,<br/>cloud metadata"]
 ```
@@ -62,7 +64,7 @@ flowchart LR
         D3["SQLite<br/>built into the Go program"]
     end
     subgraph L4["Outside"]
-        O1["OpenCode Zen or Go"]
+        O1["OpenCode or Anthropic"]
     end
     L1 --> L2 --> L3
     G1 --> O1
@@ -76,13 +78,13 @@ sequenceDiagram
     participant E as edge
     participant P as Pi Roam (instance)
     participant G as egress
-    participant O as OpenCode
+    participant O as AI provider
     A->>E: message
     E->>E: still logged in and a member?
     E->>P: pass on
     P->>G: AI request + instance token
     G->>G: token valid, and from this instance?
-    G->>O: same request + real key
+    G->>O: same request + this team's real key
     O-->>G: answer, streamed
     G-->>P: passed on unchanged
     P->>P: agent runs commands in the instance
