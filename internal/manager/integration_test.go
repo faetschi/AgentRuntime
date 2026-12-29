@@ -322,7 +322,7 @@ func TestIntegration(t *testing.T) {
 	// backup and restore
 	owners := `find . -mindepth 1 \( -path ./d -o -path './d/*' -o -name link -o -name workers -o -name rootfile \) -exec stat -c '%n %u %g %a' {} + | sort`
 	// a file of another owner, to prove owners survive
-	if err := m.helper(ctx, a, false, `echo r > /data/rootfile && chown 0:5 /data/rootfile && chmod 640 /data/rootfile`, "x"); err != nil {
+	if err := m.helper(ctx, a, restoring, `echo r > /data/rootfile && chown 0:5 /data/rootfile && chmod 640 /data/rootfile`, "x"); err != nil {
 		t.Fatal(err)
 	}
 	before := sh(an, owners)
@@ -340,6 +340,37 @@ func TestIntegration(t *testing.T) {
 	if s, _ := api.Status(ctx, a); s.State != managerapi.Stopped {
 		t.Errorf("running after restore: %+v", s)
 	}
+	// A restore cut off at any point of the swap is finished by the next manager; cut off before, the data stays.
+	listing := func() string {
+		t.Helper()
+		var out exitError
+		if err := m.helper(ctx, a, saving, `cd /data && find . ! -name stale | sort | tr '\n' ' '; exit 7`, "x"); !errors.As(err, &out) || out.code != 7 {
+			t.Fatal(err)
+		}
+		return out.output
+	}
+	complete := listing()
+	unpack, swap, _ := strings.Cut(restoreScript, "echo clearing")
+	lines := strings.SplitAfter("echo clearing"+swap, "\n")
+	for cut := range len(lines) + 1 {
+		script := unpack + "touch stale\n" + strings.Join(lines[:cut], "")
+		if strings.Count(script, "then\n") > strings.Count(script, "fi\n") {
+			script += ":\nfi\n"
+		}
+		if err := m.helper(ctx, a, restoring, script+"exit 9", saved.File); err == nil {
+			t.Fatal("the cut script succeeded")
+		}
+		if _, err := docker.ContainerCreate(ctx, client.ContainerCreateOptions{Name: "ar-h-" + a, Config: &container.Config{
+			Image: m.image, Labels: map[string]string{labelInstance: a, labelHelper: restoring, labelFile: saved.File}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.removeHelpers(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := listing(); got != complete {
+			t.Errorf("cut after line %d of the swap: %s\nwant %s", cut, got, complete)
+		}
+	}
 	ensure(a)
 	if after := sh(an, owners); after != before || !strings.Contains(after, "./rootfile 0 5 640") {
 		t.Errorf("owners:\nbefore:\n%s\nafter:\n%s", before, after)
@@ -350,7 +381,7 @@ func TestIntegration(t *testing.T) {
 
 	// a damaged or foreign backup changes nothing
 	broken := a + "-20200101T000000.000Z.tar.gz"
-	if err := m.helper(ctx, a, true, `head -c 100 "/backup/`+saved.File+`" > "/backup/$1"`, broken); err != nil {
+	if err := m.helper(ctx, a, saving, `head -c 100 "/backup/`+saved.File+`" > "/backup/$1"`, broken); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []string{broken, a + "-20200101T000001.000Z.tar.gz", b + "-20200101T000000.000Z.tar.gz", "../x"} {

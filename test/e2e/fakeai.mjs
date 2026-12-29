@@ -18,7 +18,7 @@ http
 				res.write(`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", model: "fake", choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			if (bash && result === undefined) {
-				const call = { index: 0, id: "call_1", type: "function", function: { name: "bash", arguments: '{"command":"echo hello-from-$AGENTRUNTIME_INSTANCE"}' } };
+				const call = { index: 0, id: "call_1", type: "function", function: { name: "bash", arguments: body.includes("LONG TASK") ? '{"command":"sleep 98765"}' : '{"command":"echo hello-from-$AGENTRUNTIME_INSTANCE"}' } };
 				send({ role: "assistant", tool_calls: [call] });
 				send({}, "tool_calls");
 			} else {

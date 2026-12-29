@@ -450,13 +450,38 @@ func TestStack(t *testing.T) {
 
 	t.Run("nothing a removed member started goes on", func(t *testing.T) {
 		admin(t, "", "member", "add", "it", "bob")
-		if out, err := docker("", "exec", "-d", "ar-i-it", "sleep", "98765"); err != nil {
+		token, ok := bob.open("it")
+		if !ok {
+			t.Fatal("bob cannot open it")
+		}
+		// One program of his own, and one his agent runs in a task.
+		sleeping := func() string {
+			out, err := inside("it", `cat /proc/[0-9]*/cmdline 2>/dev/null | tr -c '[:alnum:]' ' ' | grep -o 'sleep 9876[56]' | sort -u | xargs`)
+			if err != nil {
+				t.Fatal(out)
+			}
+			return strings.TrimSpace(out)
+		}
+		script, err := os.ReadFile("agent.mjs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := docker("", "exec", "-d", "ar-i-it", "sleep", "98766"); err != nil {
 			t.Fatal(out)
 		}
+		go docker(string(script), "exec", "-i", "-e", "PI_TOKEN="+token, "-e", "WANT=never", "-e", "PROMPT=LONG TASK", "ar-i-it", "node", "-")
+		eventually(t, 30*time.Second, "both programs run", func() bool { return sleeping() == "sleep 98765 sleep 98766" })
 		admin(t, "", "member", "remove", "it", "bob")
-		if out, err := inside("it", "pgrep -f 'sleep 9876[5]'"); err == nil {
+		if out := sleeping(); out != "" {
 			t.Errorf("still running: %s", out)
 		}
+		defer func() {
+			// Pi Roam must not take his task up again once others are back.
+			time.Sleep(20 * time.Second)
+			if out := sleeping(); out != "" {
+				t.Errorf("runs again after the restart: %s", out)
+			}
+		}()
 		eventually(t, 60*time.Second, "ada is connected again without doing anything", func() bool {
 			s, _, hangUp := ada.live("it", adaToken, itOrigin)
 			hangUp()
@@ -539,16 +564,16 @@ func TestStack(t *testing.T) {
 		if adaToken, ok = ada.open("it"); !ok {
 			t.Fatal("cannot open it")
 		}
-		s, closed, hangUp := ada.live("it", adaToken, itOrigin)
-		if s != 101 {
-			t.Fatalf("live: %d", s)
+		// Pi Roam drops this simple client after about half a minute, so it connects again and again. A browser stays.
+		for range 5 {
+			s, _, hangUp := ada.live("it", adaToken, itOrigin)
+			if s != 101 {
+				t.Fatalf("stopped while in use: %d", s)
+			}
+			time.Sleep(16 * time.Second)
+			hangUp()
 		}
-		time.Sleep(40 * time.Second)
-		if isClosed(closed) || !running("it") {
-			t.Fatal("stopped while in use")
-		}
-		hangUp()
-		eventually(t, 2*time.Minute, "it stops when idle", func() bool { return !running("it") })
+		eventually(t, 3*time.Minute, "it stops when idle", func() bool { return !running("it") })
 		if !running("alice") {
 			t.Error("keep-running was ignored")
 		}

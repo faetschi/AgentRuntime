@@ -2,7 +2,7 @@
 services:
   edge:
     environment:
-      AGENTRUNTIME_IDLE_TIMEOUT: 20s
+      AGENTRUNTIME_IDLE_TIMEOUT: 60s # longer than any pause between the test's steps
   egress:
     environment:
       AGENTRUNTIME_OPENCODE_URL: http://fakeai:8000

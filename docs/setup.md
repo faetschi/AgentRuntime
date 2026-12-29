@@ -70,6 +70,7 @@ ark list
 - After switching to another provider or to no key, stop the instance and open it again.
 - Check the instance ID: a typo is accepted, and the real instance keeps its old key. `ark list` shows who uses what.
 - The keys stay in `egress`, in the Docker volume `agentruntime_keys`. The one exception is an instance's own plan: that key is stored in the instance, where its members' agents could read it.
+- If that volume is lost, every instance falls back to `OPENCODE_API_KEY`. Back it up.
 - The egress log shows which key each request used, never the key itself.
 
 For several people, OpenCode has team workspaces with monthly budgets per member. That's the clean way to share one plan.
@@ -92,7 +93,7 @@ Backups are in the Docker volume `agentruntime-backups`. They contain everything
 docker run --rm -v agentruntime-backups:/b -v "$PWD":/out alpine cp /b/<file> /out/
 ```
 
-On Windows, run that in PowerShell; Git Bash changes the paths.
+On Windows, run that in PowerShell; Git Bash changes the paths. On Linux the copy belongs to root: use `sudo chown $USER <file>`.
 
 A restore needs free space for a second copy of the instance.
 

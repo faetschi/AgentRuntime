@@ -30,6 +30,7 @@ const (
 	labelInstance = "agentruntime.instance"
 	labelConfig   = "agentruntime.config" // hash of what the container was made from; only instance containers have it
 	labelHelper   = "agentruntime.helper"
+	labelFile     = "agentruntime.file"
 
 	gatewayMode  = "com.docker.network.bridge.gateway_mode_ipv4"
 	stopSeconds  = 90

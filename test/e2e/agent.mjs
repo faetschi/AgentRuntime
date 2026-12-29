@@ -50,7 +50,7 @@
 	const talk = await client.get(sessions.AgentConversation, { session: v1.sessionOf(workspace), conversation: "1" }, ctx);
 	await v1
 		.withTicks(talk, "send")
-		.submit({ parts: ["Run the check command."], whenBusy: "followUp", requestId: "e2e" }, ctx);
+		.submit({ parts: [process.env.PROMPT ?? "Run the check command."], whenBusy: "followUp", requestId: "e2e" }, ctx);
 
 	await v1.until(
 		talk.view,

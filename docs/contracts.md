@@ -138,7 +138,7 @@ instance backup <id> | restore <id> <file>
 member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 ```
 
-Removing a member and disabling a user restart the running instances concerned, so that programs the person left there end. With nobody left, an instance stays stopped.
+Removing a member and disabling a user restart the running instances concerned, so that programs the person left there end. With nobody left, an instance stays stopped, unless it is set to keep running.
 
 In the egress container, `docker exec -it agentruntime-egress agentruntime …`:
 
