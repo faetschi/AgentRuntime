@@ -44,7 +44,7 @@ People in one instance share its files, plugins and agents, so they need to trus
 | Part | Choice |
 |---|---|
 | Workspace and agent | Pi Roam with Pi's own agent |
-| AI models | OpenCode or Anthropic, one key per team or shared |
+| AI models | OpenCode or Anthropic directly, one key per team or shared. Many more through the optional gateway Bifrost, with budgets, costs and a request log |
 | Control plane | One Go program, run as three containers |
 | Pi Roam connection | One small TypeScript plugin |
 | Data | SQLite |

@@ -236,7 +236,7 @@ var _ = template.Must(pages.Parse(`
 <table>
 <thead><tr><th scope="col">Key</th><th scope="col">Provider</th><th scope="col">Instances</th></tr></thead>
 <tbody>{{range .Listing.Keys}}<tr>
-<td data-label="Key">{{.Name}}</td><td data-label="Provider">{{if .Provider}}{{.Provider}}{{else}}own plan{{end}}</td>
+<td data-label="Key">{{.Name}}</td><td data-label="Provider">{{if .Provider}}{{.Provider}}{{else}}own plan{{end}}{{range .Use}}<br><small>{{.}}</small>{{end}}</td>
 <td data-label="Instances"><div>{{range .Instances}}<a class="item" href="/admin/instances/{{.}}">{{.}}</a> {{else}}none{{end}}</div></td>
 </tr>{{end}}<tr>
 <td data-label="Key">default</td><td data-label="Provider">{{with .Listing.DefaultProvider}}{{.}}{{else}}not set{{end}}</td><td data-label="Instances">all others</td>

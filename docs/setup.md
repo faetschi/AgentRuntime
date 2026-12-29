@@ -55,6 +55,7 @@ Each instance uses **one** AI key, for OpenCode or Anthropic. A key can serve on
 | One key for everyone | Set `OPENCODE_API_KEY` in `.env` and run the start command again |
 | A key for one team, or shared by some teams | Add a named key and assign it, see below |
 | An instance with its own plan | `ark assign <instance> none`. An instance admin adds the plan in Pi Roam under **Models → Add provider**. |
+| OpenAI, Gemini, Azure or your own AI server, budgets and costs per team | Start the AI gateway, see [AI gateway](#ai-gateway-optional) |
 
 ```bash
 alias ark="docker exec -it agentruntime-egress agentruntime key"
@@ -113,6 +114,97 @@ Run these on the server:
 You can't disable yourself there. It never shows or changes `.env`, provider settings or secrets.
 
 A platform admin can make themselves a member of any instance and then read it. The audit log records that.
+
+## AI gateway (optional)
+
+A second service, [Bifrost](https://github.com/maximhq/bifrost), behind `egress`. It holds the provider keys, gives each team a **virtual key** with allowed models and a monthly budget in US dollars, and keeps a request log with tokens and cost. Why this one: [proposals/ai-gateway.md](proposals/ai-gateway.md). Without it, everything above works as before.
+
+### Start it
+
+In `.env`, with two secrets from `openssl rand -hex 32`:
+
+```bash
+COMPOSE_PROFILES=gateway
+AGENTRUNTIME_GATEWAY_PASSWORD=...
+AGENTRUNTIME_GATEWAY_KEY=...     # encrypts the stored provider keys; keep it
+```
+
+Then run the start command again.
+
+### Open its web page
+
+It listens on the server's own address only. From your computer:
+
+```bash
+ssh -L 8090:127.0.0.1:8090 you@your-server
+```
+
+Open <http://localhost:8090> and log in as `admin` with the password. Never publish this port.
+
+### Set it up
+
+1. **Providers** (Models → Model Providers → Add New Provider): add each provider, then **Add Key** with its real key. These keys live only in the gateway.
+
+| You want | In the gateway | `--use` |
+|---|---|---|
+| Claude | Provider Anthropic | `anthropic` |
+| GPT and Codex models | Provider OpenAI | `openai` |
+| Gemini | Provider Gemini | `google` |
+| Azure AI Foundry | Custom provider named `azure`, OpenAI-compatible, address `https://<resource>.openai.azure.com/openai` | `azure/<deployment>` |
+| OpenCode Zen | Custom provider named `zen`, OpenAI-compatible, address `https://opencode.ai/inference/openai` | `zen/<model>` |
+| Your own AI server or an existing LiteLLM | Custom provider, OpenAI-compatible, its address without `/v1`. On the company network, allow private network access for it | `<name>/<model>` |
+
+For a **custom provider** (last entry in the list, "Custom provider...", base format OpenAI), do this too, or every request to it is refused:
+
+- Open it and choose **Edit Provider Config**.
+- Open the **Passthrough** tab. On a normal screen it's hidden: click the number at the right end of the tabs to see the rest.
+- Set **Allowed routes** to **Custom** and add `POST` with `/v1/chat/completions`. Save.
+- Set its prices under Models → **Pricing Overrides**, or no budget applies to it.
+
+2. **A virtual key per team** (<http://localhost:8090/workspace/governance/virtual-keys> → Add Virtual Key): choose its providers and models, and a monthly budget.
+3. **Tell AgentRuntime:**
+
+```bash
+ark add legal --gateway --use anthropic --use openai   # asks for the virtual key
+ark assign legal legal                                 # one key may serve several instances
+```
+
+4. Stop the instance and open it again, so Pi Roam shows the models.
+
+Pi Roam shows **its whole list** for `anthropic`, `openai` and `google`. Choosing a model the team may not use gives a message from the gateway. For other providers it shows exactly the models you named. They appear as `gw-<name>`.
+
+### Budgets and costs
+
+- Costs are estimates from a price list the gateway downloads. **The provider's bill is what counts.**
+- A request is refused once the budget is used up. The one that crosses the line still runs, and so do others already running.
+- A model **without a price is not counted**, so no budget applies to it. That is the case for custom providers until you set prices.
+- A script that streams Chat Completions without asking for usage is not counted. Pi Roam always asks.
+
+### What is stored about people
+
+- Per request: time, virtual key, provider, model, status, duration, tokens and cost. **Not** prompts, answers or tool results. Don't turn content logging on without agreeing it first.
+- Single requests are deleted after 90 days (`log_retention_days` in `deploy/gateway/config.json`). Totals per virtual key stay.
+- The gateway sees the virtual key, not the instance or the person. A virtual key for a personal instance is therefore **one person's usage**.
+- In many countries the works council or data protection officer must be involved before usage per person is evaluated. Ask before you look.
+
+### Personal subscriptions
+
+ChatGPT, Codex, Claude Pro or Max and Google AI Ultra are personal sign-ins, not API keys. Don't share them through the gateway. Teams use Codex and Gemini models with OpenAI and Google **API keys**. A person can sign in to their own subscription inside their personal instance (`ark assign <instance> none`): Pi Roam offers Claude Pro/Max, Sign in with ChatGPT, OpenAI Codex (ChatGPT Plus/Pro), Google AI Ultra and GitHub Copilot. We have not tested these sign-ins here. Check the provider's terms.
+
+### Network, backup and updates
+
+- Instances, `edge` and the internet can't reach the gateway. Only `egress` is on its network.
+- The gateway has open internet access. **It can also reach your company network.** Only its admin can point it somewhere, so guard that password. According to its settings page, cloud metadata addresses are always blocked. We have not tested that.
+- It downloads prices and news from `getbifrost.ai`.
+- Back up its database together with `.env`:
+
+```bash
+docker stop agentruntime-gateway
+docker run --rm -v agentruntime_gateway-data:/d -v "$PWD":/out alpine tar czf /out/gateway.tar.gz -C /d .
+docker start agentruntime-gateway
+```
+
+- The version is pinned in `deploy/docker-compose.yml`. Read its release notes and back up before changing it.
 
 ## Company login
 
@@ -255,6 +347,7 @@ docker compose -f deploy/docker-compose.yml --env-file .env ps
 docker logs agentruntime-edge      # login (also company login), membership, starting and stopping
 docker logs agentruntime-manager   # containers, backups
 docker logs agentruntime-egress    # blocked or failed connections, AI requests
+docker logs agentruntime-gateway   # the AI gateway, if you use it
 docker logs ar-i-it                # Pi Roam in the instance "it"
 ```
 
@@ -279,7 +372,7 @@ The last two refuse to run while AgentRuntime is running on the same machine, so
 
 ## Remove everything
 
-This deletes all data. `docker volume ls` and `docker network ls` show the names, which start with `ar-`.
+This deletes all data. `docker volume ls` and `docker network ls` show the names, which start with `ar-`. With the AI gateway, keep `COMPOSE_PROFILES=gateway` in `.env`, so it is removed too.
 
 ```bash
 docker compose -f deploy/docker-compose.yml --env-file .env down -v

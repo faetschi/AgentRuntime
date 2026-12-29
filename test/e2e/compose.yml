@@ -10,4 +10,4 @@ services:
     image: node:26-bookworm-slim
     command: [node, /fakeai.mjs]
     volumes: [../test/e2e/fakeai.mjs:/fakeai.mjs:ro]
-    networks: [outbound]
+    networks: [outbound, gateway]

@@ -7,7 +7,7 @@ import (
 )
 
 func TestKeys(t *testing.T) {
-	s := Store{Dir: t.TempDir(), Default: Key{OpenCode, "company"}}
+	s := Store{Dir: t.TempDir(), Default: Key{Provider: OpenCode, Secret: "company"}}
 	want := func(instance, name, secret string) {
 		t.Helper()
 		n, k, ok, err := s.For(instance)
@@ -33,8 +33,8 @@ func TestKeys(t *testing.T) {
 	want("it", Default, "company")
 
 	// One key for several instances, several keys, and one of its own.
-	must(s.Set("office", Key{OpenCode, "secret-1"}))
-	must(s.Set("lab", Key{Anthropic, "secret-2"}))
+	must(s.Set("office", Key{Provider: OpenCode, Secret: "secret-1"}))
+	must(s.Set("lab", Key{Provider: Anthropic, Secret: "secret-2"}))
 	must(s.Assign("legal", "office"))
 	must(s.Assign("marketing", "office"))
 	must(s.Assign("it", "lab"))
@@ -50,13 +50,19 @@ func TestKeys(t *testing.T) {
 	refused(s.Assign("it", "nope"))
 	refused(s.Assign("Not valid", "lab"))
 	for _, name := range []string{"", Default, None, "a b", "-a"} {
-		refused(s.Set(name, Key{OpenCode, "secret-3"}))
+		refused(s.Set(name, Key{Provider: OpenCode, Secret: "secret-3"}))
 	}
-	refused(s.Set("x", Key{"pro", "secret-3"}))
-	refused(s.Set("x", Key{OpenCode, "secret-3\n"}))
-	refused(s.Set("x", Key{OpenCode, ""}))
+	refused(s.Set("x", Key{Provider: "pro", Secret: "secret-3"}))
+	refused(s.Set("x", Key{Provider: OpenCode, Secret: "secret-3\n"}))
+	refused(s.Set("x", Key{Provider: OpenCode, Secret: ""}))
+	refused(s.Set("x", Key{Provider: OpenCode, Secret: "secret-3", Use: []string{"openai"}}))
+	for _, use := range [][]string{nil, {"mistral"}, {"office/"}, {"Office/m"}, {"openai", "a b/m"}} {
+		refused(s.Set("x", Key{Provider: Gateway, Secret: "secret-3", Use: use}))
+	}
+	must(s.Set("gw", Key{Provider: Gateway, Secret: "secret-gw", Use: []string{"anthropic", "office/meta/llama:8b"}}))
+	must(s.Remove("gw"))
 
-	must(s.Set("office", Key{OpenCode, "secret-new"})) // replaced for all its instances
+	must(s.Set("office", Key{Provider: OpenCode, Secret: "secret-new"})) // replaced for all its instances
 	want("marketing", "office", "secret-new")
 	must(s.Assign("it", Default))
 	want("it", Default, "company")

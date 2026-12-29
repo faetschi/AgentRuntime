@@ -25,10 +25,16 @@ func key(cmd string, args []string) error {
 		flags := flag.NewFlagSet("key add", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		flags.StringVar(&k.Provider, "provider", aikeys.OpenCode, "")
+		gateway := flags.Bool("gateway", false, "")
+		flags.Func("use", "", func(v string) error { k.Use = append(k.Use, v); return nil })
 		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
 			return Usage()
 		}
-		secret, err := readSecret("API key: ")
+		prompt := "API key: "
+		if *gateway {
+			k.Provider, prompt = aikeys.Gateway, "Virtual key of the gateway: "
+		}
+		secret, err := readSecret(prompt)
 		if err != nil {
 			return err
 		}
@@ -54,7 +60,11 @@ func key(cmd string, args []string) error {
 		table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(table, "KEY\tPROVIDER\tINSTANCES")
 		for _, e := range list {
-			fmt.Fprintf(table, "%s\t%s\t%s\n", e.Name, cmp.Or(e.Provider, "-"), cmp.Or(strings.Join(e.Instances, ", "), "-"))
+			provider := cmp.Or(e.Provider, "-")
+			if len(e.Use) > 0 {
+				provider += " (" + strings.Join(e.Use, ", ") + ")"
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\n", e.Name, provider, cmp.Or(strings.Join(e.Instances, ", "), "-"))
 		}
 		fmt.Fprintf(table, "%s\t\tall others (OPENCODE_API_KEY, if set)\n", aikeys.Default)
 		return table.Flush()

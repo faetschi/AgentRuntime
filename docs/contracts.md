@@ -23,6 +23,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `AGENTRUNTIME_COMPANY_AI` | manager | `1` when `OPENCODE_API_KEY` is set. The manager doesn't get the key itself. |
 | `AGENTRUNTIME_OPENCODE_PLAN` | manager, egress | Plan of `OPENCODE_API_KEY`: `zen` (default) or `go` |
 | `OPENCODE_API_KEY` | egress | Default key, for instances without an assigned one. Optional: without it, people sign in to their own plan inside the instance. |
+| `AGENTRUNTIME_GATEWAY_PASSWORD`, `_KEY`, `_PORT` | gateway | Only with the Compose profile `gateway`: admin password (16+), encryption key (32+), port on `127.0.0.1` (default `8090`) |
 
 ## Containers, ports, networks
 
@@ -31,7 +32,8 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `agentruntime-caddy` | 80, 443 (published) | `public` |
 | `agentruntime-edge` | 8080 | `public`, `control`, `keyadmin` (internal), every instance network |
 | `agentruntime-manager` | 8081 | `control` (internal) |
-| `agentruntime-egress` | 3128 (proxy), 3129 (AI and key list) | `outbound`, `keyadmin` as `egress-admin`, every instance network as `egress` |
+| `agentruntime-egress` | 3128 (proxy), 3129 (AI and key list) | `outbound`, `gateway`, `keyadmin` as `egress-admin`, every instance network as `egress` |
+| `agentruntime-gateway` (optional) | 8080, published on `127.0.0.1:8090` | `gateway` only |
 | `ar-i-<id>` | 8799 | `ar-n-<id>` only |
 
 - Instance network: `--internal`, `com.docker.network.bridge.gateway_mode_ipv4=isolated`, IPv6 off, explicit `/29`.
@@ -152,7 +154,7 @@ On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name onl
 
 | Call | Does |
 |---|---|
-| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. |
+| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. |
 | `POST /_agentruntime/assign` `{"instance", "key"}` | Assigns a key, `default` or `none`. Answers `{"reopen"}`: whether a running instance must be stopped and opened again. |
 
 ## Admin page
@@ -174,6 +176,20 @@ Stop, backup, delete and the restarts after disabling or removing someone run in
 
 The commands and the page share `internal/store` and `internal/actions`. The audit log names the acting admin; commands are `command line`.
 
+### AI gateway
+
+A key of provider `gateway` holds a virtual key of the gateway (Bifrost) and `use`: `anthropic`, `openai`, `google`, or `<gateway provider>/<model>`. `egress` sends it to the one fixed address `http://agentruntime-gateway:8080`, on the passthrough routes only, which forward the bytes unchanged. That address is private, so the proxy on port 3128 refuses it.
+
+| Path after `/gateway` | Goes to the gateway |
+|---|---|
+| `/anthropic/v1/messages`, `…/count_tokens` | `/anthropic_passthrough/v1/messages…` |
+| `/openai/chat/completions`, `/openai/responses`, `…/compact` | `/openai_passthrough/v1/…` |
+| `/google/models/<model>:generateContent`, `streamGenerateContent`, `countTokens` | `/genai_passthrough/v1beta/models/…` |
+
+Everything else is 404, as are WebSockets. `x-bf-*` headers from an instance are removed. This allowlist matters: by default the gateway's passthrough would forward any provider path, admin ones too, with the real key.
+
+`models.json` gets one entry for each of `anthropic`, `openai`, `google` (Pi Roam's own providers, so its whole model list), and one `gw-<name>` entry per other gateway provider, with the named models and the header `x-model-provider: <name>`.
+
 ## Admin commands
 
 Run with `docker compose exec edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
@@ -191,5 +207,6 @@ In the egress container, `docker exec -it agentruntime-egress agentruntime …`:
 
 ```text
 key add <name> [--provider opencode|opencode-go|anthropic] | remove <name> | list
+key add <name> --gateway --use anthropic|openai|google|<gateway provider>/<model> [--use …]
 key assign <instance> <name>|default|none
 ```
