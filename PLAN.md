@@ -180,7 +180,7 @@ No department outside IT goes live before the `guarded` profile works.
 
 - **Agent:** Pi's own agent. There is no separate coding program to install.
 - **First provider: OpenCode**, which Pi Roam supports directly as OpenCode Zen (`opencode`) and OpenCode Go (`opencode-go`).
-- **Two ways to pay:** a company key for everyone, or an instance's own OpenCode plan, signed in to inside Pi Roam. The company key is optional.
+- **Who pays:** each instance uses one key. That is the default key, a named key for one or several teams, or the instance's own OpenCode plan, signed in to inside Pi Roam.
 - **How the company key is wired:** `/etc/pi/models.json` points the provider at `egress` and reads the instance token from a file. `egress` replaces the token with the real key and forwards the request unchanged, including streaming.
 - **More providers later** (Anthropic, OpenAI and others): one entry in `models.json` plus one route in `egress`.
 - **Claude Code or Codex as programs** are not part of this plan. They would need their own Pi Roam plugin.
@@ -237,7 +237,7 @@ We have no measurements yet. Pi Roam's own target is at most 55 MiB per running 
 | Agent reaches company systems or cloud metadata | No direct route; `egress` filters by resolved address |
 | AI key leaks | Key exists only in `egress` |
 | Malicious plugin | Only the platform admin adds plugins; damage limited to one instance |
-| Former member keeps access | Refused at `edge` at once, open connections closed. Programs they left running inside go on until the instance stops. |
+| Former member keeps access | Refused at `edge` at once, open connections closed. The instance restarts, which ends programs they left running. Changes they made to its files stay. |
 
 Remaining risks:
 

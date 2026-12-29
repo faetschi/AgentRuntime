@@ -17,6 +17,7 @@ import (
 
 	"github.com/moby/moby/client"
 
+	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/keys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 )
@@ -28,8 +29,7 @@ type config struct {
 	image        string
 	backupVolume string
 	edge, egress string // container names
-	companyAI    bool
-	plan         string
+	aiKeys       aikeys.Store
 	maxRunning   int
 	memory       int64
 	nanoCPUs     int64
@@ -59,8 +59,8 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		backupVolume: get("AGENTRUNTIME_BACKUP_VOLUME", "agentruntime-backups"),
 		edge:         managerapi.EdgeContainer,
 		egress:       managerapi.EgressContainer,
-		companyAI:    getenv("AGENTRUNTIME_COMPANY_AI") == "1",
-		plan:         get("AGENTRUNTIME_OPENCODE_PLAN", "zen"),
+		aiKeys: aikeys.Store{Dir: aikeys.Dir, Default: aikeys.Key{
+			Plan: get("AGENTRUNTIME_OPENCODE_PLAN", aikeys.Zen), Secret: getenv("AGENTRUNTIME_COMPANY_AI")}},
 	}
 	var errs []error
 	number := func(name string, def int64) int64 {
@@ -82,7 +82,7 @@ func configFromEnv(getenv func(string) string) (config, error) {
 	if err != nil || !c.pool.Addr().Is4() || c.pool.Bits() > 29 || c.pool.Bits() < 8 {
 		errs = append(errs, errors.New("AGENTRUNTIME_SUBNET_POOL must be an IPv4 network between /8 and /29"))
 	}
-	if c.plan != "zen" && c.plan != "go" {
+	if p := c.aiKeys.Default.Plan; p != aikeys.Zen && p != aikeys.Go {
 		errs = append(errs, errors.New("AGENTRUNTIME_OPENCODE_PLAN must be zen or go"))
 	}
 	return c, errors.Join(errs...)

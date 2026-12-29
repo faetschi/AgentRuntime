@@ -2,6 +2,7 @@
 package egress
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/keys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 )
@@ -30,7 +32,7 @@ const (
 
 type egress struct {
 	secret   keys.Secret
-	key      string
+	keys     aikeys.Store
 	upstream *url.URL
 	idle     time.Duration
 	lookup   lookupFunc // the internet and Docker's DNS
@@ -39,9 +41,9 @@ type egress struct {
 	aiDial   dialFunc
 }
 
-func newEgress(secret keys.Secret, key, upstreamOverride string, lookup lookupFunc, dial dialFunc) (*egress, error) {
+func newEgress(secret keys.Secret, aiKeys aikeys.Store, upstreamOverride string, lookup lookupFunc, dial dialFunc) (*egress, error) {
 	e := &egress{
-		secret: secret, key: key, idle: tunnelIdle,
+		secret: secret, keys: aiKeys, idle: tunnelIdle,
 		lookup: lookup, reverse: net.DefaultResolver.LookupAddr,
 		dial: publicDialer(lookup, dial),
 	}
@@ -65,7 +67,8 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	d := &net.Dialer{Timeout: 10 * time.Second}
-	e, err := newEgress(secret, os.Getenv("OPENCODE_API_KEY"), os.Getenv("AGENTRUNTIME_OPENCODE_URL"), lookupDNS, d.DialContext)
+	company := aikeys.Key{Plan: cmp.Or(os.Getenv("AGENTRUNTIME_OPENCODE_PLAN"), aikeys.Zen), Secret: os.Getenv("OPENCODE_API_KEY")}
+	e, err := newEgress(secret, aikeys.Store{Dir: aikeys.Dir, Default: company}, os.Getenv("AGENTRUNTIME_OPENCODE_URL"), lookupDNS, d.DialContext)
 	if err != nil {
 		return err
 	}
@@ -74,7 +77,7 @@ func Run(ctx context.Context) error {
 	for _, s := range servers {
 		go func() { failed <- s.ListenAndServe() }()
 	}
-	slog.Info("egress listening", "proxy", proxyAddr, "ai", aiAddr, "companyKey", e.key != "")
+	slog.Info("egress listening", "proxy", proxyAddr, "ai", aiAddr, "companyKey", company.Secret != "")
 	select {
 	case err = <-failed:
 	case <-ctx.Done():
@@ -237,28 +240,28 @@ func (e *egress) instanceAt(r *http.Request) string {
 
 var googlePath = regexp.MustCompile(`^/models/[^/:]+:[A-Za-z]+$`)
 
-// route maps a request path to the path below the upstream base.
-func route(path string) (string, bool) {
-	prefix, goPlan := "/opencode", ""
+// route maps a request path to the path below the upstream base and the plan it belongs to.
+func route(path string) (target, plan string, ok bool) {
+	prefix, goPlan, plan := "/opencode", "", aikeys.Zen
 	if strings.HasPrefix(path, "/opencode-go/") {
-		prefix, goPlan = "/opencode-go", "/go"
+		prefix, goPlan, plan = "/opencode-go", "/go", aikeys.Go
 	}
 	rest, ok := strings.CutPrefix(path, prefix)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	under := func(p string) bool { return rest == p || strings.HasPrefix(rest, p+"/") }
 	switch {
 	case under("/v1/messages"):
-		return goPlan + "/anthropic" + rest, true
+		return goPlan + "/anthropic" + rest, plan, true
 	case rest == "/chat/completions" || under("/responses"):
-		return goPlan + "/openai/v1" + rest, true
+		return goPlan + "/openai/v1" + rest, plan, true
 	case rest == "/systemone": // classifier models
-		return goPlan + "/systemone/v1" + rest, true
+		return goPlan + "/systemone/v1" + rest, plan, true
 	case googlePath.MatchString(rest):
-		return goPlan + "/google/v1beta" + rest, true
+		return goPlan + "/google/v1beta" + rest, plan, true
 	}
-	return "", false
+	return "", "", false
 }
 
 // safePath refuses everything an upstream could read as leaving the allowed prefix.
@@ -330,10 +333,10 @@ func (e *egress) ai() http.Handler {
 			log.Warn("refused", "allowed", false, "reason", reason)
 			http.Error(w, "egress: "+reason, status)
 		}
-		var target string
+		var target, plan string
 		var known bool
 		if safePath(r.URL.EscapedPath()) {
-			target, known = route(r.URL.Path)
+			target, plan, known = route(r.URL.Path)
 		}
 		if !known || r.Method == http.MethodConnect || r.URL.IsAbs() {
 			deny(http.StatusNotFound, "no such AI route")
@@ -353,10 +356,20 @@ func (e *egress) ai() http.Handler {
 			deny(http.StatusBadRequest, "a key in the query is not accepted, send it in a header")
 			return
 		}
-		if e.key == "" {
-			deny(http.StatusServiceUnavailable, "no company AI key is configured (OPENCODE_API_KEY)")
+		name, key, ok, err := e.keys.For(instance)
+		switch {
+		case err != nil:
+			log.Error("reading the AI keys", "error", err)
+			deny(http.StatusServiceUnavailable, "the AI keys cannot be read")
+			return
+		case !ok:
+			deny(http.StatusServiceUnavailable, "this instance has no company AI key")
+			return
+		case key.Plan != plan:
+			deny(http.StatusServiceUnavailable, "this instance's AI key changed to another OpenCode plan: stop and open the instance again")
 			return
 		}
+		log = log.With("key", name)
 		forward := &httputil.ReverseProxy{
 			Transport:     tr,
 			FlushInterval: -1,
@@ -372,9 +385,9 @@ func (e *egress) ai() http.Handler {
 						delete(out.Header, name)
 					}
 				}
-				value := e.key
+				value := key.Secret
 				if header == "Authorization" {
-					value = "Bearer " + e.key
+					value = "Bearer " + key.Secret
 				}
 				out.Header.Set(header, value)
 			},

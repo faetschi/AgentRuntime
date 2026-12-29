@@ -394,6 +394,39 @@ func TestStack(t *testing.T) {
 		}
 	})
 
+	t.Run("a key per team", func(t *testing.T) {
+		key := func(stdin string, args ...string) {
+			t.Helper()
+			if out, err := docker(stdin, append([]string{"exec", "-i", "agentruntime-egress", "agentruntime", "key"}, args...)...); err != nil {
+				t.Fatal(out)
+			}
+		}
+		used := func(id, want string) {
+			t.Helper()
+			if out, err := inside(id, "curl -sfN -m 10 -H \"Authorization: Bearer $(cat /run/agentruntime/llm-token)\" -d '{}' http://egress:3129/opencode/chat/completions"); (err == nil) != (want != "") {
+				t.Fatalf("%s: %v %.200s", id, err, out)
+			}
+			if log, _ := docker("", "logs", "--tail", "1", "agentruntime-egress"); want != "" && !strings.Contains(log, "instance="+id+" key="+want) {
+				t.Fatalf("%s should have used %s: %s", id, want, log)
+			}
+		}
+		used("it", "default")
+		key("real-team-key\n", "add", "team")
+		key("", "assign", "it", "team")
+		key("", "assign", "alice", "none")
+		used("it", "team")
+		used("alice", "")
+		key("", "assign", "alice", "team") // one key for several
+		used("alice", "team")
+		// The manager can read it too, as it must know the plan.
+		if out, err := docker("", "exec", "agentruntime-manager", "cat", "/keys/ai-keys.json"); err != nil {
+			t.Error(out)
+		}
+		if out, _ := docker("", "logs", "agentruntime-egress"); strings.Contains(out, "real-team-key") {
+			t.Error("the log shows a key")
+		}
+	})
+
 	t.Run("remove a member", func(t *testing.T) {
 		s, adaClosed, adaHangUp := ada.live("it", adaToken, itOrigin)
 		defer adaHangUp()
@@ -405,7 +438,7 @@ func TestStack(t *testing.T) {
 		if isClosed(adaClosed) || isClosed(bobClosed) {
 			t.Fatal("connections do not stay open")
 		}
-		admin(t, "", "member", "remove", "it", "bob")
+		admin(t, "", "member", "remove", "it", "bob", "--no-restart")
 		eventually(t, 3*time.Second, "bob is cut off", func() bool { return isClosed(bobClosed) })
 		if s, _, _ := bob.live("it", bobToken, itOrigin); s != 401 {
 			t.Errorf("bob again: %d", s)
@@ -413,6 +446,22 @@ func TestStack(t *testing.T) {
 		if isClosed(adaClosed) {
 			t.Error("ada was cut off too")
 		}
+	})
+
+	t.Run("nothing a removed member started goes on", func(t *testing.T) {
+		admin(t, "", "member", "add", "it", "bob")
+		if out, err := docker("", "exec", "-d", "ar-i-it", "sleep", "98765"); err != nil {
+			t.Fatal(out)
+		}
+		admin(t, "", "member", "remove", "it", "bob")
+		if out, err := inside("it", "pgrep -f 'sleep 9876[5]'"); err == nil {
+			t.Errorf("still running: %s", out)
+		}
+		eventually(t, 60*time.Second, "ada is connected again without doing anything", func() bool {
+			s, _, hangUp := ada.live("it", adaToken, itOrigin)
+			hangUp()
+			return s == 101
+		})
 	})
 
 	t.Run("services come back", func(t *testing.T) {

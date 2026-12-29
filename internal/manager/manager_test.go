@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 
+	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/keys"
 )
 
@@ -94,27 +96,43 @@ func TestParseWorkers(t *testing.T) {
 func TestSpecAndFiles(t *testing.T) {
 	cfg, _ := configFromEnv(env(map[string]string{"AGENTRUNTIME_COMPANY_AI": "1", "AGENTRUNTIME_OPENCODE_PLAN": "go"}))
 	m := &manager{config: cfg, secret: keys.Secret("0123456789012345678901234567890123")}
+	m.aiKeys.Dir = t.TempDir()
+	files := func(id string) []file {
+		t.Helper()
+		f, err := m.files(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
 	s := m.spec("it", "sha256:a", "n1")
 	h := s.HostConfig
 	if s.Name != "ar-i-it" || s.Config.User != "1000:1000" || h.CapDrop[0] != "ALL" || h.SecurityOpt[0] != "no-new-privileges" ||
 		!*h.Init || h.Memory != h.MemorySwap || *h.PidsLimit != 1024 || h.Privileged || h.PortBindings != nil {
 		t.Errorf("hardening: %+v %+v", s.Config, h)
 	}
-	before := configHash(s, m.files("it"))
-	if before != configHash(m.spec("it", "sha256:a", "n1"), m.files("it")) {
+	before := configHash(s, files("it"))
+	if before != configHash(m.spec("it", "sha256:a", "n1"), files("it")) {
 		t.Error("hash is not stable")
 	}
 	for _, other := range []string{
-		configHash(m.spec("it", "sha256:b", "n1"), m.files("it")),
-		configHash(m.spec("it", "sha256:a", "n2"), m.files("it")),
-		configHash(s, m.files("legal")),
+		configHash(m.spec("it", "sha256:b", "n1"), files("it")),
+		configHash(m.spec("it", "sha256:a", "n2"), files("it")),
+		configHash(s, files("legal")),
 	} {
 		if other == before {
 			t.Error("hash missed a change")
 		}
 	}
 
-	r, err := archive(m.files("it"))
+	if err := m.aiKeys.Assign("legal", aikeys.None); err != nil {
+		t.Fatal(err)
+	}
+	if len(files("legal")) != 2 || len(files("it")) != 3 || !strings.Contains(files("it")[2].content, "egress:3129/opencode-go") {
+		t.Error("models.json does not follow the instance's AI key")
+	}
+
+	r, err := archive(files("it"))
 	if err != nil {
 		t.Fatal(err)
 	}

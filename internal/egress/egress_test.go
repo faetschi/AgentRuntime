@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/keys"
 )
 
@@ -182,7 +183,7 @@ func setup(t *testing.T, key, override string, upstream http.HandlerFunc) (*egre
 	if override == "test" {
 		override = up.URL + "/inference"
 	}
-	e, err := newEgress(secret, key, override, f.lookup, f.dial)
+	e, err := newEgress(secret, aikeys.Store{Dir: t.TempDir(), Default: aikeys.Key{Plan: aikeys.Zen, Secret: key}}, override, f.lookup, f.dial)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,6 +374,10 @@ func TestAIRoutes(t *testing.T) {
 		"/opencode-go/responses":                                        "/go/openai/v1/responses",
 		"/opencode-go/models/g:countTokens":                             "/go/google/v1beta/models/g:countTokens",
 	} {
+		e.keys.Default.Plan = aikeys.Zen
+		if strings.HasPrefix(path, "/opencode-go/") {
+			e.keys.Default.Plan = aikeys.Go
+		}
 		for _, header := range []string{"Authorization", "x-api-key", "x-goog-api-key"} {
 			value, wantValue := token, realKey
 			if header == "Authorization" {
@@ -467,8 +472,44 @@ func TestAIWithoutKey(t *testing.T) {
 	captureLogs(t)
 	e, f := setup(t, "", "test", nil)
 	status, answer := send(t, aiServer(t, e), "POST", "/opencode/responses", "x-api-key", secret.LLMToken("it"))
-	if status != 503 || !strings.Contains(answer, "OPENCODE_API_KEY") || len(f.dialed) != 0 {
+	if status != 503 || !strings.Contains(answer, "no company AI key") || len(f.dialed) != 0 {
 		t.Fatal(status, answer)
+	}
+}
+
+func TestAIKeyPerInstance(t *testing.T) {
+	logs := captureLogs(t)
+	var got string
+	e, _ := setup(t, realKey, "test", func(w http.ResponseWriter, r *http.Request) { got = r.Header.Get("Authorization") })
+	base := aiServer(t, e)
+	ask := func(path string, want int, key string) {
+		t.Helper()
+		got = ""
+		status, answer := send(t, base, "POST", path, "Authorization", "Bearer "+secret.LLMToken("it"))
+		if status != want || got != key {
+			t.Fatalf("%s: %d %q %s", path, status, got, answer)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(e.keys.Set("team", aikeys.Key{Plan: aikeys.Zen, Secret: "team-secret"}))
+	must(e.keys.Set("lab", aikeys.Key{Plan: aikeys.Go, Secret: "lab-secret"}))
+	must(e.keys.Assign("legal", "lab"))
+	ask("/opencode/responses", 200, "Bearer "+realKey)
+	must(e.keys.Assign("it", "team"))
+	ask("/opencode/responses", 200, "Bearer team-secret")
+	ask("/opencode-go/responses", 503, "")
+	must(e.keys.Assign("it", "lab"))
+	ask("/opencode-go/responses", 200, "Bearer lab-secret")
+	ask("/opencode/responses", 503, "")
+	must(e.keys.Assign("it", aikeys.None))
+	ask("/opencode/responses", 503, "")
+	if l := logs.String(); !strings.Contains(l, "key=team") || strings.Contains(l, "-secret") {
+		t.Error(l)
 	}
 }
 

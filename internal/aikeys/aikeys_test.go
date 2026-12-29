@@ -1,0 +1,77 @@
+package aikeys
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestKeys(t *testing.T) {
+	s := Store{Dir: t.TempDir(), Default: Key{Zen, "company"}}
+	want := func(instance, name, secret string) {
+		t.Helper()
+		n, k, ok, err := s.For(instance)
+		if err != nil || n != name || k.Secret != secret || ok != (secret != "") {
+			t.Fatalf("%s: %q %+v %v %v", instance, n, k, ok, err)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("accepted")
+		}
+		if strings.Contains(err.Error(), "secret-") {
+			t.Fatal("the error shows a key")
+		}
+	}
+	want("it", Default, "company")
+
+	// One key for several instances, several keys, and one of its own.
+	must(s.Set("office", Key{Zen, "secret-1"}))
+	must(s.Set("lab", Key{Go, "secret-2"}))
+	must(s.Assign("legal", "office"))
+	must(s.Assign("marketing", "office"))
+	must(s.Assign("it", "lab"))
+	must(s.Assign("alice", None))
+	want("legal", "office", "secret-1")
+	want("marketing", "office", "secret-1")
+	want("it", "lab", "secret-2")
+	want("alice", None, "")
+	want("bob", Default, "company")
+
+	refused(s.Remove("office"))
+	refused(s.Remove("nope"))
+	refused(s.Assign("it", "nope"))
+	refused(s.Assign("Not valid", "lab"))
+	for _, name := range []string{"", Default, None, "a b", "-a"} {
+		refused(s.Set(name, Key{Zen, "secret-3"}))
+	}
+	refused(s.Set("x", Key{"pro", "secret-3"}))
+	refused(s.Set("x", Key{Zen, "secret-3\n"}))
+	refused(s.Set("x", Key{Zen, ""}))
+
+	must(s.Set("office", Key{Zen, "secret-new"})) // replaced for all its instances
+	want("marketing", "office", "secret-new")
+	must(s.Assign("it", Default))
+	want("it", Default, "company")
+	must(s.Remove("lab"))
+
+	list, err := s.List()
+	must(err)
+	if len(list) != 2 || list[0].Name != "office" || len(list[0].Instances) != 2 || list[1].Name != None {
+		t.Fatalf("%+v", list)
+	}
+
+	must(os.WriteFile(s.path(), []byte(`{"keys": secret-1`), 0o600))
+	_, _, ok, err := s.For("legal")
+	if ok {
+		t.Fatal("a damaged file fell back to another key")
+	}
+	refused(err)
+}

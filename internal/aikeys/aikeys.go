@@ -1,0 +1,181 @@
+// Package aikeys keeps the company's AI keys and says which one an instance uses. An instance has one key at most;
+// a key may serve many. Only egress and its admin commands use the keys; the manager reads just the plan.
+package aikeys
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+
+	"github.com/faetschi/agentruntime/internal/keys"
+)
+
+// Plans of OpenCode.
+const (
+	Zen = "zen"
+	Go  = "go"
+)
+
+const (
+	// Default is what an unassigned instance uses: OPENCODE_API_KEY, if set.
+	Default = "default"
+	// None means no company key: people sign in to a plan of their own inside the instance.
+	None = "none"
+)
+
+// Dir is where the file is, in egress and the manager.
+const Dir = "/keys"
+
+type Key struct {
+	Plan   string `json:"plan"`
+	Secret string `json:"secret"`
+}
+
+type file struct {
+	Keys      map[string]Key    `json:"keys"`
+	Instances map[string]string `json:"instances"` // instance -> key name or None
+}
+
+// Store is the key file in Dir, and the default key. The manager's default has a plan and a stand-in secret.
+type Store struct {
+	Dir     string
+	Default Key
+}
+
+func (s Store) path() string { return filepath.Join(s.Dir, "ai-keys.json") }
+
+func (s Store) read() (file, error) {
+	f := file{Keys: map[string]Key{}, Instances: map[string]string{}}
+	raw, err := os.ReadFile(s.path())
+	if errors.Is(err, fs.ErrNotExist) {
+		return f, nil
+	}
+	if err != nil {
+		return f, err
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return f, errors.New("the AI key file is damaged") // the error could quote a key
+	}
+	return f, nil
+}
+
+// shortcut: two admin commands at the same moment could lose one change, add a lock when something automates them.
+func (s Store) change(edit func(*file) error) error {
+	f, err := s.read()
+	if err != nil {
+		return err
+	}
+	if err := edit(&f); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	tmp := s.path() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o640); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path())
+}
+
+// For returns the key an instance uses and its name. ok is false when it has none.
+func (s Store) For(instance string) (name string, k Key, ok bool, err error) {
+	f, err := s.read()
+	if err != nil {
+		return "", k, false, err
+	}
+	name, assigned := f.Instances[instance]
+	if !assigned {
+		return Default, s.Default, s.Default.Secret != "", nil
+	}
+	k, ok = f.Keys[name] // None is never a key's name
+	return name, k, ok, nil
+}
+
+var validName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
+
+// Set adds a key or replaces it for every instance that uses it.
+func (s Store) Set(name string, k Key) error {
+	if !validName.MatchString(name) || name == Default || name == None {
+		return errors.New("a key name has 1 to 40 of a-z 0-9 -, starts and ends with a letter or digit, and is not default or none")
+	}
+	if k.Plan != Zen && k.Plan != Go {
+		return errors.New("the plan is zen or go")
+	}
+	if k.Secret == "" || regexp.MustCompile(`[^!-~]`).MatchString(k.Secret) {
+		return errors.New("that is not an API key")
+	}
+	return s.change(func(f *file) error { f.Keys[name] = k; return nil })
+}
+
+// Remove deletes a key nobody uses.
+func (s Store) Remove(name string) error {
+	return s.change(func(f *file) error {
+		if _, ok := f.Keys[name]; !ok {
+			return fmt.Errorf("no key %q", name)
+		}
+		if users := f.users(name); len(users) > 0 {
+			return fmt.Errorf("key %q is still used by %v, assign them another one first", name, users)
+		}
+		delete(f.Keys, name)
+		return nil
+	})
+}
+
+// Assign gives an instance a key, Default or None.
+func (s Store) Assign(instance, name string) error {
+	if !keys.ValidInstanceID(instance) {
+		return fmt.Errorf("%q is not an instance ID", instance)
+	}
+	return s.change(func(f *file) error {
+		if name == Default {
+			delete(f.Instances, instance)
+			return nil
+		}
+		if _, ok := f.Keys[name]; !ok && name != None {
+			return fmt.Errorf("no key %q", name)
+		}
+		f.Instances[instance] = name
+		return nil
+	})
+}
+
+func (f file) users(name string) []string {
+	var users []string
+	for instance, n := range f.Instances {
+		if n == name {
+			users = append(users, instance)
+		}
+	}
+	slices.Sort(users)
+	return users
+}
+
+// Entry is one line of List. It never holds the key itself.
+type Entry struct {
+	Name, Plan string
+	Instances  []string
+}
+
+// List returns the keys, and instances with None.
+func (s Store) List() ([]Entry, error) {
+	f, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	var out []Entry
+	for _, name := range slices.Sorted(maps.Keys(f.Keys)) {
+		out = append(out, Entry{name, f.Keys[name].Plan, f.users(name)})
+	}
+	if own := f.users(None); len(own) > 0 {
+		out = append(out, Entry{None, "", own})
+	}
+	return out, nil
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
+	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 )
 
@@ -45,21 +46,25 @@ r.on('error',()=>Date.now()>end?process.exit(1):setTimeout(t,250))})()`
 
 type file struct{ path, content string }
 
-func (m *manager) files(id string) []file {
+func (m *manager) files(id string) ([]file, error) {
 	files := []file{
 		{"run/agentruntime/bridge-key", m.secret.Bridge(id)},
 		{"run/agentruntime/llm-token", m.secret.LLMToken(id)},
 	}
-	if m.companyAI {
+	_, key, ok, err := m.aiKeys.For(id)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
 		provider := "opencode"
-		if m.plan == "go" {
+		if key.Plan == aikeys.Go {
 			provider = "opencode-go"
 		}
 		files = append(files, file{"etc/pi/models.json", fmt.Sprintf(
 			`{ "providers": { %q: { "baseUrl": "http://egress:3129/%s", "apiKey": "!cat /run/agentruntime/llm-token" } } }`+"\n",
 			provider, provider)})
 	}
-	return files
+	return files, nil
 }
 
 func archive(files []file) (io.Reader, error) {
@@ -178,7 +183,11 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 		return none, err
 	}
 
-	spec, files := m.spec(id, image.ID, networkID), m.files(id)
+	files, err := m.files(id)
+	if err != nil {
+		return none, err
+	}
+	spec := m.spec(id, image.ID, networkID)
 	hash := configHash(spec, files)
 	name := spec.Name
 	c, err := m.instance(ctx, id)

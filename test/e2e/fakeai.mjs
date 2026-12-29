@@ -6,7 +6,7 @@ http
 		let body = "";
 		req.on("data", (d) => (body += d));
 		req.on("end", () => {
-			if (req.url !== "/openai/v1/chat/completions" || req.headers.authorization !== "Bearer real-company-key") {
+			if (req.url !== "/openai/v1/chat/completions" || !["Bearer real-company-key", "Bearer real-team-key"].includes(req.headers.authorization)) {
 				console.log("refused", req.method, req.url);
 				return res.writeHead(401).end();
 			}
