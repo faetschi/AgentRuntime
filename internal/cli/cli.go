@@ -123,13 +123,16 @@ func Run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(table, "NAME\tDISPLAY\tSTATE\tID")
+		fmt.Fprintln(table, "NAME\tDISPLAY\tLOGIN\tSTATE\tID")
 		for _, u := range users {
-			state := "enabled"
+			login, state := "local", "enabled"
+			if u.Company {
+				login = "company"
+			}
 			if u.Disabled {
 				state = "disabled"
 			}
-			fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", u.Name, u.Display, state, u.ID)
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", u.Name, u.Display, login, state, u.ID)
 		}
 	case "member add":
 		return db.AddMember(pos[0], pos[1], admin)

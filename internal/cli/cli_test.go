@@ -24,6 +24,15 @@ func TestCommands(t *testing.T) {
 	t.Setenv("AGENTRUNTIME_MANAGER_URL", manager.URL)
 	t.Setenv("AGENTRUNTIME_SECRET", strings.Repeat("s", 32))
 
+	seed, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := seed.CompanyLogin(store.Identity{Issuer: "https://id.test", Subject: "1", Names: []string{"cy"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	seed.Close()
+
 	for _, c := range []struct {
 		args, in, out string
 		ok            bool
@@ -36,6 +45,14 @@ func TestCommands(t *testing.T) {
 		{"user passwd ann", "another password\r\n", "", true},
 		{"user disable ann", "", "", true},
 		{"user list", "", "disabled", true},
+		{"user list", "", "company  enabled", true},
+		{"user list", "", "local  ", true},
+		{"user passwd cy", "another password", "", false},
+		{"user disable cy", "", "", true},
+		{"user enable cy", "", "", true},
+		{"instance create cys", "", "", true},
+		{"member add cys cy", "", "", true},
+		{"member remove cys cy --no-restart", "", "", true},
 		{"user enable ann", "", "", true},
 		{"instance create it --name IT", "", "", true},
 		{"instance create it", "", "", false},

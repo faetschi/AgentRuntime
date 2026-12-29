@@ -34,12 +34,17 @@ type config struct {
 	store   *store.Store
 	manager manager
 	backend func(id string) string // base URL of an instance
+
+	company      companySettings
+	localOff     bool          // no password logins
+	recheckEvery time.Duration // how often company sessions are checked; only tests change it
 }
 
 type edge struct {
 	config
 	portal http.Handler
 	client *http.Client // for sync
+	sso    *company     // nil without company login
 
 	mu        sync.Mutex // guards instances and each instance's conns and active
 	instances map[string]*instance
@@ -63,14 +68,23 @@ func Run(ctx context.Context) error {
 	if err != nil || idle <= 0 {
 		return errors.New("AGENTRUNTIME_IDLE_TIMEOUT must be a positive duration such as 15m")
 	}
+	settings, localOff, err := loginSettings(os.Getenv)
+	if err != nil {
+		return err
+	}
 	db, err := store.Open(cmp.Or(os.Getenv("AGENTRUNTIME_DB"), "/data/agentruntime.db"))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	// Sessions that these settings no longer allow, or whose tokens belong to another provider, end now.
+	if err := db.EndStaleSessions(settings.issuer, localOff); err != nil {
+		return err
+	}
 
 	e := newEdge(config{
 		secret: secret, host: host, idle: idle, store: db,
+		company: settings, localOff: localOff, recheckEvery: 15 * time.Minute,
 		manager: &managerapi.Client{
 			BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
 			Token:   secret.Manager(),
@@ -82,8 +96,16 @@ func Run(ctx context.Context) error {
 	// No read or write timeouts: uploads and streams run as long as they need.
 	server := &http.Server{Addr: ":8080", Handler: e, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	background, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go e.watch(background, 500*time.Millisecond)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		e.watch(background, 500*time.Millisecond)
+	}()
+	// Before the database closes: a check in progress has a token to save.
+	defer func() {
+		cancel()
+		<-watched
+	}()
 
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
@@ -103,6 +125,38 @@ func Run(ctx context.Context) error {
 	return err
 }
 
+// loginSettings reads how people log in.
+func loginSettings(env func(string) string) (c companySettings, localOff bool, err error) {
+	onOff := func(name string, def bool) (bool, error) {
+		switch v := env(name); v {
+		case "":
+			return def, nil
+		case "on", "off":
+			return v == "on", nil
+		default:
+			return false, fmt.Errorf("%s must be on or off, not %q", name, v)
+		}
+	}
+	c = companySettings{issuer: env("AGENTRUNTIME_OIDC_ISSUER"), clientID: env("AGENTRUNTIME_OIDC_CLIENT_ID"), clientSecret: env("AGENTRUNTIME_OIDC_CLIENT_SECRET")}
+	if set := c.issuer != ""; set != (c.clientID != "") || set != (c.clientSecret != "") {
+		return c, false, errors.New("set all of AGENTRUNTIME_OIDC_ISSUER, AGENTRUNTIME_OIDC_CLIENT_ID and AGENTRUNTIME_OIDC_CLIENT_SECRET, or none of them")
+	}
+	if c.issuer != "" && !strings.HasPrefix(c.issuer, "https://") {
+		return c, false, errors.New("AGENTRUNTIME_OIDC_ISSUER must start with https://")
+	}
+	if c.personal, err = onOff("AGENTRUNTIME_PERSONAL_INSTANCES", false); err != nil {
+		return c, false, err
+	}
+	local, err := onOff("AGENTRUNTIME_LOCAL_LOGIN", true)
+	if err != nil {
+		return c, false, err
+	}
+	if c.issuer == "" && (!local || c.personal) {
+		return c, false, errors.New("AGENTRUNTIME_LOCAL_LOGIN=off and AGENTRUNTIME_PERSONAL_INSTANCES=on need company login: set the AGENTRUNTIME_OIDC_ settings")
+	}
+	return c, !local, nil
+}
+
 func newEdge(c config) *edge {
 	e := &edge{
 		config:    c,
@@ -114,6 +168,9 @@ func newEdge(c config) *edge {
 			Timeout:       30 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+	}
+	if c.company.issuer != "" {
+		e.sso = newCompany(c.secret.RefreshTokens())
 	}
 	e.portal = e.portalHandler()
 	return e

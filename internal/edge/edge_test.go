@@ -97,7 +97,7 @@ type env struct {
 	syncFail bool
 }
 
-func setup(t *testing.T) *env {
+func setup(t *testing.T, change ...func(*config)) *env {
 	t.Helper()
 	db, err := store.Open(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
@@ -108,10 +108,14 @@ func setup(t *testing.T) *env {
 
 	backend := httptest.NewServer(http.HandlerFunc(v.backend))
 	t.Cleanup(backend.Close)
-	v.e = newEdge(config{
+	c := config{
 		secret: keys.Secret(strings.Repeat("s", 32)), host: host, idle: time.Hour, store: db,
 		manager: v.manager, backend: func(string) string { return backend.URL },
-	})
+	}
+	for _, f := range change {
+		f(&c)
+	}
+	v.e = newEdge(c)
 	front := httptest.NewServer(v.e)
 	t.Cleanup(front.Close)
 	v.url = front.URL

@@ -42,6 +42,13 @@ func (s Secret) Manager() string { return s.derive("manager") }
 // Bridge signs the notes for one instance's bridge plugin. An instance knows its own key and no other.
 func (s Secret) Bridge(instance string) string { return s.derive("bridge:" + instance) }
 
+// RefreshTokens is the 32 byte key that encrypts the identity provider's refresh tokens in the database.
+func (s Secret) RefreshTokens() []byte {
+	mac := hmac.New(sha256.New, s)
+	mac.Write([]byte("refresh-tokens"))
+	return mac.Sum(nil)
+}
+
 // LLMToken is what an instance sends to egress in place of a real AI key.
 func (s Secret) LLMToken(instance string) string {
 	return "ar_" + instance + "_" + s.derive("llm:"+instance)

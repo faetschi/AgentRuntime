@@ -12,6 +12,9 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `AGENTRUNTIME_DB` | edge, admin commands | SQLite file, default `/data/agentruntime.db` |
 | `AGENTRUNTIME_MANAGER_URL` | edge, admin commands | Default `http://manager:8081` |
 | `AGENTRUNTIME_IDLE_TIMEOUT` | edge | Go duration, default `15m` |
+| `AGENTRUNTIME_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | edge | Company login. All or none; the issuer starts with `https://`. |
+| `AGENTRUNTIME_PERSONAL_INSTANCES` | edge | `on` or `off` (default): a first company login makes a personal instance. Needs company login. |
+| `AGENTRUNTIME_LOCAL_LOGIN` | edge | `on` (default) or `off`: password logins. `off` needs company login. |
 | `AGENTRUNTIME_INSTANCE_IMAGE` | manager | Default `agentruntime-instance:dev` |
 | `AGENTRUNTIME_MAX_RUNNING` | manager | Default `20` |
 | `AGENTRUNTIME_INSTANCE_MEMORY_MB`, `_CPUS`, `_PIDS` | manager | Defaults `4096`, `2`, `1024` |
@@ -90,6 +93,21 @@ Under `/_pi-roam/sign-in/agentruntime/`. Notes come from `internal/note`, live 6
 `sub` is the AgentRuntime user ID, never the user name, so a reused name is a different person.
 
 `edge` calls `sync` after every start before letting anyone in, and whenever the members or their roles changed while running.
+
+## Company login
+
+OpenID Connect authorization code flow with PKCE, on the portal host only. `edge` needs to reach the provider.
+
+| Route | Does |
+|---|---|
+| `GET /oidc/login` | Starts a login: `state`, `nonce` and PKCE verifier kept in memory for 10 minutes, bound to the cookie `__Host-agentruntime-login`. A link, not a form: Chrome applies `form-action` to redirects after a form post. |
+| `GET /oidc/callback` | Uses up the `state`, exchanges the code, checks the ID token, starts a portal session |
+
+- A person is the pair of issuer and subject (table `identities`). Name and email never link them to an existing user. Their user has no password.
+- The first login creates the user and, if set, the personal instance, in one transaction.
+- A refresh token is stored per portal session (`refresh_tokens`), AES-GCM with `Secret.RefreshTokens()`, bound to the user ID. `edge` uses each at most every 15 minutes. `invalid_grant` ends all of that user's sessions. Any other failure leaves the session to run out (12 hours).
+- At start, `edge` ends the sessions that the settings no longer allow: company users of another issuer, and local users when local login is off.
+- The database's `PRAGMA user_version` counts the schema migrations in `internal/store`.
 
 ### Opening an instance
 
