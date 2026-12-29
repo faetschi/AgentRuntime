@@ -121,9 +121,11 @@ services:
   egress:
     <<: *control
     container_name: agentruntime-egress
+    mem_limit: 1g # holds AI requests while it checks them
     command: [egress]
     environment:
-      <<: [*secret, *memory, *proxy]
+      <<: [*secret, *proxy]
+      GOMEMLIMIT: 800MiB
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
       AGENTRUNTIME_OPENCODE_PLAN: ${AGENTRUNTIME_OPENCODE_PLAN:-zen}
     volumes: [keys:/keys]

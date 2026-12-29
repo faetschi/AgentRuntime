@@ -756,3 +756,17 @@ func TestDeletedWhileWaiting(t *testing.T) {
 		t.Errorf("a deleted instance was started: %v", err)
 	}
 }
+
+func TestDeletedWhileStarting(t *testing.T) {
+	v := setup(t)
+	hold := make(chan struct{})
+	v.manager.set(func() { v.manager.startHold = hold })
+	done := make(chan error)
+	go func() { done <- v.e.admit(t.Context(), "it", true) }()
+	eventually(t, func() bool { return v.manager.count(&v.manager.asked) > 0 })
+	v.must(v.db.DeleteInstance("it"))
+	close(hold)
+	if err := <-done; err == nil || v.manager.count(&v.manager.removes) != 1 {
+		t.Errorf("a deleted instance was left running: %v", err)
+	}
+}

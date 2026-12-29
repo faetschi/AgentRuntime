@@ -360,10 +360,15 @@ func (s *Store) WasDeleted(id string) (bool, error) {
 func (s *Store) HasInstance(id string) error {
 	err := s.db.QueryRow(`SELECT id FROM instances WHERE id = ?`, id).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("no instance %q", id)
+		return NoInstance(id)
 	}
 	return err
 }
+
+// NoInstance is the ID of an instance that does not exist.
+type NoInstance string
+
+func (n NoInstance) Error() string { return fmt.Sprintf("no instance %q", string(n)) }
 
 // DeleteInstance forgets the instance, its members and their sessions there.
 func (s *Store) DeleteInstance(id string) error {

@@ -243,3 +243,67 @@ func TestLimitListener(t *testing.T) {
 		t.Fatal("not given back")
 	}
 }
+
+func TestBodyMemory(t *testing.T) {
+	captureLogs(t)
+	var got string
+	e, _ := setup(t, realKey, "test", func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+	})
+	base, token := aiServer(t, e), secret.LLMToken("it")
+	post := func(body io.Reader) int {
+		t.Helper()
+		req, _ := http.NewRequest("POST", base+"/opencode/responses", body)
+		req.Header.Set("x-api-key", token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	held := func() int64 { e.held.mu.Lock(); defer e.held.mu.Unlock(); return e.held.used[""] }
+	chunked := func(s string) io.Reader { return io.MultiReader(strings.NewReader(s)) } // of unknown length
+
+	for _, size := range []int{10, 64 << 10, 1 << 20} {
+		body := `{"input":"` + strings.Repeat("a", size) + `"}`
+		if status := post(chunked(body)); status != 200 || got != body {
+			t.Error("chunked", size, status, len(got))
+		}
+	}
+	fits := `{"input":"` + strings.Repeat("a", maxBody-12) + `"}`
+	if status := post(chunked(fits)); status != 200 || len(got) != maxBody {
+		t.Error("exactly the most", status, len(got))
+	}
+	if status := post(chunked(fits + " ")); status != 413 {
+		t.Error("one byte more", status)
+	}
+
+	// Announcing much and sending little claims little.
+	in, out := io.Pipe()
+	done := make(chan int)
+	go func() { done <- post(in) }()
+	io.WriteString(out, `{"input":`)
+	for deadline := time.Now().Add(5 * time.Second); held() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the slow request did not arrive")
+		}
+	}
+	if n := held(); n > 64<<10 {
+		t.Error("claimed", n)
+	}
+	// All instances share one limit.
+	e.held.max = 100 << 10
+	if status := post(strings.NewReader(`{"input":"b"}`)); status != 429 {
+		t.Error("beyond the common limit", status)
+	}
+	io.WriteString(out, `"c"}`)
+	out.Close()
+	if status := <-done; status != 200 {
+		t.Error("the slow one", status)
+	}
+	if status := post(strings.NewReader(`{"input":"b"}`)); status != 200 || held() != 0 {
+		t.Error("not given back", status, held())
+	}
+}

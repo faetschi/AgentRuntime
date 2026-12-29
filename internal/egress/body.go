@@ -9,11 +9,15 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
 )
 
-const maxBody = 32 << 20 // of a checked request; room for long conversations with images
+const (
+	maxBody  = 32 << 20 // of a checked request; room for long conversations with images
+	bodyTime = time.Minute
+)
 
 // checkBody looks into the requests where the path alone does not say enough: all to the gateway but Google's, whose
 // model is in the path, and every OpenAI Responses request. An accepted body is forwarded byte for byte. When ok, call
@@ -51,34 +55,42 @@ func (e *egress) checkBody(w http.ResponseWriter, r *http.Request, log *slog.Log
 	if enc := r.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
 		return refuse(http.StatusUnsupportedMediaType, "", "send the request uncompressed")
 	}
-	size := r.ContentLength
-	if size < 0 {
-		size = maxBody
-	}
-	if size > maxBody {
+	if r.ContentLength > maxBody {
 		return refuse(http.StatusRequestEntityTooLarge, "", "the request is larger than 32 MB")
 	}
-	if !e.buffered.take(instance, size) {
-		return refuse(http.StatusTooManyRequests, "", "too much data in AI requests at once")
+	var size int64
+	done = func() {
+		e.buffered.give(instance, size)
+		e.held.give("", size)
 	}
-	done = func() { e.buffered.give(instance, size) }
 	release := done
 	defer func() {
 		if !ok {
 			release()
 		}
 	}()
-	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
-	_, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, size))
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	body, err := e.readBody(w, r, func(more int64) bool {
+		if !e.buffered.take(instance, more) {
+			return false
+		}
+		if !e.held.take("", more) {
+			e.buffered.give(instance, more)
+			return false
+		}
+		size += more
+		return true
+	})
+	switch {
+	case errors.Is(err, errTooMuch):
+		return refuse(http.StatusTooManyRequests, "", "too much data in AI requests at once")
+	case errors.Is(err, errTooLarge):
 		return refuse(http.StatusRequestEntityTooLarge, "", "the request is larger than 32 MB")
-	}
-	if err != nil {
+	case err != nil:
 		return refuse(http.StatusBadRequest, "", "the request body could not be read")
 	}
-	body := buf.Bytes()
+	e.parsing.Lock()
 	top, err := object(body)
+	e.parsing.Unlock()
 	if err != nil {
 		return refuse(http.StatusBadRequest, "", "the request body must be one JSON object without repeated names")
 	}
@@ -113,6 +125,47 @@ func (e *egress) checkBody(w http.ResponseWriter, r *http.Request, log *slog.Log
 	}
 	r.Body, r.ContentLength, r.TransferEncoding, r.Trailer = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil, nil
 	return done, true
+}
+
+var (
+	errTooMuch  = errors.New("no memory left for the body")
+	errTooLarge = errors.New("body too large")
+)
+
+// readBody asks take for memory only as data arrives, so a caller can't claim it by announcing a large body.
+func (e *egress) readBody(w http.ResponseWriter, r *http.Request, take func(int64) bool) ([]byte, error) {
+	// Nor hold it by sending slowly.
+	conn := http.NewResponseController(w)
+	_ = conn.SetReadDeadline(time.Now().Add(bodyTime))
+	defer conn.SetReadDeadline(time.Time{})
+	var body []byte
+	for {
+		if len(body) == cap(body) {
+			if len(body) == maxBody {
+				if n, err := io.ReadFull(r.Body, make([]byte, 1)); n > 0 {
+					return nil, errTooLarge
+				} else if err != io.EOF {
+					return nil, err
+				}
+				return body, nil
+			}
+			next := min(max(2*cap(body), 64<<10), maxBody)
+			if !take(int64(next - cap(body))) {
+				return nil, errTooMuch
+			}
+			grown := make([]byte, len(body), next)
+			copy(grown, body)
+			body = grown
+		}
+		n, err := r.Body.Read(body[len(body):cap(body)])
+		body = body[:len(body)+n]
+		if err == io.EOF {
+			return body, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }
 
 // object reads exactly one JSON object. It refuses what parsers disagree about: repeated names, also in another case

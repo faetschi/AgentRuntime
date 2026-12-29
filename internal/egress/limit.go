@@ -6,10 +6,11 @@ import (
 )
 
 const (
-	maxTunnels  = 256      // tunnels and proxied requests of one address; npm and pip open some dozens
-	maxRequests = 64       // AI requests of one instance
-	maxBuffered = 64 << 20 // bytes of AI request bodies of one instance held for checking
-	maxConns    = 1024     // open connections of one address, also those that never send a request
+	maxTunnels  = 256       // tunnels and proxied requests of one address; npm and pip open some dozens
+	maxRequests = 64        // AI requests of one instance
+	maxBuffered = 64 << 20  // bytes of AI request bodies of one instance held for checking
+	maxHeld     = 256 << 20 // the same of all instances together; compose gives egress the memory for it
+	maxConns    = 1024      // open connections of one address, also those that never send a request
 )
 
 // limiter counts what each holder has and refuses more than max.

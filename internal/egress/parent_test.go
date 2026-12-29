@@ -94,12 +94,17 @@ func TestThroughCompanyProxy(t *testing.T) {
 	// The filter still holds: none of these may even reach the company proxy.
 	before := len(seen())
 	for _, host := range []string{"private.example", "ar-i-legal", "169.254.169.254", "10.0.0.1", "[::1]", "[::ffff:a00:1]",
-		"intranet", "intranet.", "127.1", "2130706433", "0x7f.1", "10.0.0.1.", "1.2.3.0x4"} {
-		if _, _, status := connect(t, proxy, host+":443", ""); status != http.StatusForbidden {
+		"intranet", "intranet.", "some.test.", "example.com.", "foo.localhost", "db.LOCAL", "metadata.google.internal", "nas.home.arpa", "127.1", "2130706433", "0x7f.1", "10.0.0.1.", "1.2.3.0x4"} {
+		if _, _, status := connect(t, proxy, host+":443", ""); status != http.StatusForbidden && status != http.StatusBadRequest {
 			t.Errorf("CONNECT %s: %d", host, status)
 		}
 		if status, _ := get("http://" + host + "/"); status != http.StatusForbidden {
 			t.Errorf("GET %s: %d", host, status)
+		}
+	}
+	for _, host := range []string{"some。test", "x.example．com"} { // raw, as Go's client would rewrite them
+		if _, _, status := connect(t, proxy, host+":443", ""); status == http.StatusOK {
+			t.Errorf("CONNECT %s", host)
 		}
 	}
 	if _, _, status := connect(t, proxy, "some.test:22", ""); status != http.StatusForbidden {

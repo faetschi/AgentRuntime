@@ -47,6 +47,8 @@ type egress struct {
 
 	// What one instance may have at a time, so that it can't take the service from the others.
 	tunnels, requests, buffered limiter
+	held                        limiter    // buffered, of all together under one name
+	parsing                     sync.Mutex // one body at a time, as this copies it
 
 	namesMu sync.Mutex
 	names   map[netip.Addr]name
@@ -66,6 +68,7 @@ func newEgress(secret keys.Secret, aiKeys aikeys.Store, upstreamOverride string,
 		tunnels:  limiter{max: maxTunnels},
 		requests: limiter{max: maxRequests},
 		buffered: limiter{max: maxBuffered},
+		held:     limiter{max: maxHeld},
 	}
 	e.aiDial = e.dial
 	raw := defaultUpstream

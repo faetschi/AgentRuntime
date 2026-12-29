@@ -45,7 +45,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 - Everything the manager makes carries the label `agentruntime.instance=<id>`.
 - The manager attaches `edge` and `egress` to every running instance's network, repairs that when either was recreated, and detaches them when the instance stops.
 - Instances can reach `edge:8080`. `edge` answers the portal host only to the address that the name `caddy` resolves to, and only from there believes `X-Forwarded-For`. Everyone else gets 404 there. Instance hosts need their session cookie from anywhere.
-- With a company proxy, `egress` still refuses other ports, private addresses, names that resolve to one here, single-label names and numeric spellings of addresses. A name that does not resolve here goes to the proxy, which then decides. Names in `NO_PROXY` are connected directly and must resolve to public addresses.
+- With a company proxy, `egress` still refuses other ports, private addresses, names that resolve to one here, single-label names, internal endings such as `.local` and `.internal`, a dot at the end, characters outside plain ASCII and numeric spellings of addresses. A name that does not resolve here goes to the proxy, which then decides. Names in `NO_PROXY` are connected directly and must resolve to public addresses.
 - **The manager is as powerful as root on the server,** because it has the Docker socket. It also mounts the key volume read-only, to learn each instance's provider, so it can read every named AI key. Treat it as trusted with everything.
 
 ## Manager API

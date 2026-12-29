@@ -132,6 +132,13 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 		if err != nil {
 			return err
 		}
+		// Deleted while it started: the deletion found nothing to remove then.
+		var gone store.NoInstance
+		if err := e.store.HasInstance(id); errors.As(err, &gone) {
+			return errors.Join(err, e.manager.Remove(ctx, id))
+		} else if err != nil {
+			return err
+		}
 		if !wasRunning {
 			slog.Info("instance started", "instance", id)
 			if err := e.store.Audit("edge", "start", id); err != nil {
@@ -362,6 +369,17 @@ func (e *edge) stopUnused(ctx context.Context, i *instance, id, why string) bool
 	return true
 }
 
+func (e *edge) unused(i *instance) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.unusedLocked(i)
+}
+
+// unusedLocked is called with e.mu held.
+func (e *edge) unusedLocked(i *instance) bool {
+	return len(i.conns) == 0 && time.Since(i.active) >= min(e.idle, roomAfter)
+}
+
 // makeRoom stops the instance that was unused for longest, before its idle timeout: someone is waiting for its place.
 // Nobody is connected to it and nothing runs in it.
 func (e *edge) makeRoom(ctx context.Context) bool {
@@ -387,7 +405,7 @@ func (e *edge) makeRoom(ctx context.Context) bool {
 		}
 		i := e.instance(in.ID)
 		e.mu.Lock()
-		if len(i.conns) == 0 && time.Since(i.active) >= min(e.idle, roomAfter) {
+		if e.unusedLocked(i) {
 			unused = append(unused, candidate{in.ID, i, i.active})
 		}
 		e.mu.Unlock()
@@ -399,7 +417,7 @@ func (e *edge) makeRoom(ctx context.Context) bool {
 			continue
 		}
 		status, err := e.manager.StatusWithWorkers(ctx, c.id)
-		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && e.open(c.i) == 0 &&
+		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && e.unused(c.i) &&
 			e.stopUnused(ctx, c.i, c.id, "to make room")
 		c.i.mu.Unlock()
 		if stopped {

@@ -534,7 +534,7 @@ AGENTRUNTIME_NO_PROXY=.company.com,10.0.0.0/8          # your own domains and ne
 ```
 
 - It is used for company login, AI providers, everything instances do on the internet, and the downloads while building images. Instances never see the proxy's password.
-- **List your own domains in `AGENTRUNTIME_NO_PROXY`.** `egress` keeps instances away from the company network. If this server can't look a name up, it leaves that name to the proxy, and most proxies can reach internal systems. Names on the list stay blocked for instances. Better still, have the proxy refuse internal targets for this server.
+- **List your own domains in `AGENTRUNTIME_NO_PROXY`.** `egress` keeps instances away from the company network. If this server can't look a name up, it leaves that name to the proxy, and most proxies can reach internal systems. Names on the list stay blocked for instances. So do endings like `.local`, `.internal`, `.lan` and `.corp`, always. Better still, have the proxy refuse internal targets for this server.
 - The proxy must allow `CONNECT` to port 443. If only certain sites are allowed, start with the AI provider and the company login. Agents also want GitHub, npm, PyPI and the like.
 - Passwords work as "Basic". For a proxy that wants a Windows login (NTLM, Kerberos), have this server let through by its address, or run a small relay such as `cntlm`.
 - **AI gateway:** at each provider, set the proxy type to **Environment** (Edit Provider Config → Proxy). It accepts a provider address of your own only if this server can look the name up; if not, add it under `extra_hosts` in a Compose file of your own. Its price list is loaded without the proxy unless you also set it under Config → Proxy. We have not tested that page.
@@ -573,6 +573,7 @@ docker compose -f deploy/docker-compose.yml --env-file .env up -d --no-build --w
 
 - The server still needs this repository, at the same version, for the Compose file and settings.
 - **Run `pull` first, every time.** The manager starts instances only from images that are already on the server.
+- **With the AI gateway, copy the files of `deploy/ca` to the server too.** The gateway's image is not ours, so it reads them from there. Then `docker restart agentruntime-gateway`.
 - Caddy and the AI gateway still come from Docker Hub. To take them from your registry too, copy them there and set `AGENTRUNTIME_CADDY_IMAGE` and `AGENTRUNTIME_GATEWAY_IMAGE`. The pinned versions are in `deploy/docker-compose.yml`.
 - The images hold your company's certificates but no secrets. Keep the project in the registry private anyway.
 
@@ -595,7 +596,7 @@ docker restart agentruntime-gateway      # only if you use the AI gateway
 | `egress` | The connection to the AI provider |
 | AI gateway | The AI providers and your own AI server |
 | Instances | curl, Git, Node, npm, Python, pip, Go. Each instance has it after its next stop and start. |
-| Building the images | The downloads during the build |
+| Building the images | The npm and Go downloads. Debian's own packages come over plain HTTP and are checked by signature. |
 
 - It is added to the public authorities, not instead of them. Git ignores the files in the folder.
 - A Windows export is often not PEM. The build then stops and shows the command to convert it. It also stops if a private key is in the folder.

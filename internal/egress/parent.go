@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -34,19 +35,30 @@ func fromEnvironment(getenv func(string) string) (parentFunc, error) {
 // this server can't resolve is passed on, as many company networks resolve public names only there. A name that
 // resolves here must be public here too.
 func checkName(ctx context.Context, lookup lookupFunc, hostport string) error {
+	host, _, _ := net.SplitHostPort(hostport)
+	// Another spelling of a name in NO_PROXY, which does not match it there: intranet.company.com. with a dot, or with
+	// characters that a proxy turns into plain ones.
+	plain := func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.:", r)
+	}
+	if strings.HasSuffix(host, ".") || strings.ContainsFunc(host, func(r rune) bool { return !plain(r) }) {
+		return refused("write the name in plain letters and without a dot at the end")
+	}
 	_, err := publicAddrs(ctx, lookup, hostport)
 	if !errors.Is(err, unresolved) {
 		return err
 	}
-	host, _, _ := net.SplitHostPort(hostport)
-	labels := strings.Split(strings.TrimSuffix(host, "."), ".")
+	labels := strings.Split(strings.ToLower(host), ".")
 	last := labels[len(labels)-1]
 	// One label is a name of the company network. A number at the end is an address in an unusual spelling, like 127.1.
-	if len(labels) < 2 || last == "" || last[0] >= '0' && last[0] <= '9' {
+	if len(labels) < 2 || last == "" || last[0] >= '0' && last[0] <= '9' || slices.Contains(internalNames, last) {
 		return err
 	}
 	return nil
 }
+
+// Endings that never belong to a public name.
+var internalNames = []string{"localhost", "localdomain", "local", "internal", "arpa", "intranet", "private", "corp", "home", "lan"}
 
 // roundTripper sends each request directly or through the company proxy. check is nil for an address the
 // administrator set.
@@ -149,5 +161,8 @@ type tunnelConn struct {
 func (c *tunnelConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
 func (c *tunnelConn) CloseWrite() error {
-	return c.Conn.(interface{ CloseWrite() error }).CloseWrite()
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return c.Close()
 }
