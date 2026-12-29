@@ -30,6 +30,7 @@ const (
 	labelInstance = "agentruntime.instance"
 	labelConfig   = "agentruntime.config" // hash of what the container was made from; only instance containers have it
 	labelHelper   = "agentruntime.helper"
+	labelFile     = "agentruntime.file"
 
 	gatewayMode  = "com.docker.network.bridge.gateway_mode_ipv4"
 	stopSeconds  = 90
@@ -45,21 +46,21 @@ r.on('error',()=>Date.now()>end?process.exit(1):setTimeout(t,250))})()`
 
 type file struct{ path, content string }
 
-func (m *manager) files(id string) []file {
+func (m *manager) files(id string) ([]file, error) {
 	files := []file{
 		{"run/agentruntime/bridge-key", m.secret.Bridge(id)},
 		{"run/agentruntime/llm-token", m.secret.LLMToken(id)},
 	}
-	if m.companyAI {
-		provider := "opencode"
-		if m.plan == "go" {
-			provider = "opencode-go"
-		}
+	_, key, ok, err := m.aiKeys.For(id)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
 		files = append(files, file{"etc/pi/models.json", fmt.Sprintf(
 			`{ "providers": { %q: { "baseUrl": "http://egress:3129/%s", "apiKey": "!cat /run/agentruntime/llm-token" } } }`+"\n",
-			provider, provider)})
+			key.Provider, key.Provider)})
 	}
-	return files
+	return files, nil
 }
 
 func archive(files []file) (io.Reader, error) {
@@ -178,7 +179,11 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 		return none, err
 	}
 
-	spec, files := m.spec(id, image.ID, networkID), m.files(id)
+	files, err := m.files(id)
+	if err != nil {
+		return none, err
+	}
+	spec := m.spec(id, image.ID, networkID)
 	hash := configHash(spec, files)
 	name := spec.Name
 	c, err := m.instance(ctx, id)

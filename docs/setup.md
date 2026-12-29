@@ -48,19 +48,39 @@ Opening a stopped instance takes about 20 seconds.
 
 ## 3. Connect the AI
 
-Either way uses OpenCode:
+Each instance uses **one** AI key, for OpenCode or Anthropic. A key can serve one instance or many.
 
-- **Company key for everyone:** set `OPENCODE_API_KEY` in `.env` (and `AGENTRUNTIME_OPENCODE_PLAN=go` for the Go plan), run the start command again, then stop and reopen running instances. The key stays in `egress`.
-- **An instance's own plan:** leave the key empty. An instance admin adds it inside Pi Roam under **Models → Add provider**. That key is stored in the instance, where its members' agents could read it.
+| You want | Do this |
+|---|---|
+| One key for everyone | Set `OPENCODE_API_KEY` in `.env` and run the start command again |
+| A key for one team, or shared by some teams | Add a named key and assign it, see below |
+| An instance with its own plan | `ark assign <instance> none`. An instance admin adds the plan in Pi Roam under **Models → Add provider**. |
 
-Check first that your OpenCode plan allows several people to use one key.
+```bash
+alias ark="docker exec -it agentruntime-egress agentruntime key"
+
+ark add research                # asks for the key; for others add --provider opencode-go or anthropic
+ark assign it research
+ark assign legal research       # the same key for a second team
+ark assign legal default        # back to OPENCODE_API_KEY
+ark list
+```
+
+- Running `ark add` again with the same name replaces the key for everyone who uses it, at once.
+- After switching to another provider or to no key, stop the instance and open it again.
+- Check the instance ID: a typo is accepted, and the real instance keeps its old key. `ark list` shows who uses what.
+- The keys stay in `egress`, in the Docker volume `agentruntime_keys`. The one exception is an instance's own plan: that key is stored in the instance, where its members' agents could read it.
+- If that volume is lost, every instance falls back to `OPENCODE_API_KEY`. Back it up.
+- The egress log shows which key each request used, never the key itself.
+
+For several people, OpenCode has team workspaces with monthly budgets per member. That's the clean way to share one plan.
 
 ## Everyday commands
 
 | To | Run |
 |---|---|
-| Remove someone from an instance, at once | `ar member remove it bob`. If you don't trust them any more, stop the instance too: programs they left running in it go on until then. |
-| Lock someone out everywhere | `ar user disable bob` |
+| Remove someone from an instance, at once | `ar member remove it bob`. The instance restarts, so nothing they left running goes on. The others are back after about 20 seconds, but running agent tasks are interrupted. Add `--no-restart` if someone just changes teams. |
+| Lock someone out everywhere | `ar user disable bob`. Restarts their running instances too, unless you add `--no-restart`. |
 | Set a new password | `ar user passwd bob` |
 | Keep an instance running (it also starts again after a stop or crash) | `ar instance keep-running it on` |
 | Stop an instance | `ar instance stop it` |
@@ -73,11 +93,11 @@ Backups are in the Docker volume `agentruntime-backups`. They contain everything
 docker run --rm -v agentruntime-backups:/b -v "$PWD":/out alpine cp /b/<file> /out/
 ```
 
-On Windows, run that in PowerShell; Git Bash changes the paths.
+On Windows, run that in PowerShell; Git Bash changes the paths. On Linux the copy belongs to root: use `sudo chown $USER <file>`.
 
 A restore needs free space for a second copy of the instance.
 
-The user and instance list is in the volume `agentruntime_data`. Back that up too, together with `.env`: without it, people added again count as new people in Pi Roam. Stop `agentruntime-edge` while copying it.
+The user and instance list is in the volume `agentruntime_data`. Back that up too, together with `.env` and the volume `agentruntime_keys`: without it, people added again count as new people in Pi Roam. Stop `agentruntime-edge` while copying it.
 
 ## Update
 
@@ -86,6 +106,20 @@ The user and instance list is in the volume `agentruntime_data`. Back that up to
 3. Stop each running instance. It uses the new version when it's opened next.
 
 Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code and restore the backups.
+
+## How big a server?
+
+Only running instances use memory, and they stop when idle. So count the people who work **at the same time**, not all employees.
+
+| Server memory | Instances running at once |
+|---|---|
+| 16 GB | about 12 |
+| 32 GB | about 28 |
+| 64 GB | about 60 |
+
+This plans 1 GB per instance for real work. Measured on 2026-12-29: 20 running instances with 60 people used 5 GB when quiet and 9 GB with light test tasks. The 32 and 64 GB rows are calculated, not measured. Big builds need more, up to the limit of 4 GB per instance.
+
+`AGENTRUNTIME_MAX_RUNNING` is 20 by default. Set it to fit your server: at the limit, further instances don't open until one stops.
 
 ## A real server
 
@@ -113,7 +147,7 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 | "The instance is not available right now" | See the manager's log. Often the instance image wasn't built. |
 | "Too many instances are running" | Raise `AGENTRUNTIME_MAX_RUNNING` or stop one |
 | A tool inside can't reach the internet | It ignores the proxy settings, or isn't using port 80 or 443. Git works over HTTPS, not SSH. |
-| Models are listed but answers fail | The OpenCode key is missing or wrong: see the egress log |
+| Models are listed but answers fail | The OpenCode key is wrong, out of credit, or was changed to another provider: see the egress log |
 
 ## Tests
 

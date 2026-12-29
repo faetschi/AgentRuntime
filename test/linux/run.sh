@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# A native Docker Engine in one privileged container stands in for a Linux server. It shares the host's kernel;
+# networks and firewall rules are its own. Everything AgentRuntime makes lives inside it.
+#   test/linux/run.sh                        everything on HEAD, then clean up
+#   test/linux/run.sh -v <commit> up setup   that version, only these steps; the server stays
+# Steps: up copy integration e2e setup isolation perms nftables restart kill down
+set -euo pipefail
+export MSYS_NO_PATHCONV=1 # Git Bash would rewrite the paths inside the server
+cd "$(dirname "$0")/../.."
+rev=${AR_VERSION:-HEAD}
+if [ "${1:-}" = -v ]; then
+	rev=$2
+	shift 2
+fi
+
+image=docker:29.9.2-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977
+server=${AR_SERVER:-ar-linux-server}
+volume=$server-data
+
+inside() { docker exec -i "$server" sh "/src/test/linux/$1.sh" "${@:2}"; }
+
+wait_for_docker() {
+	for _ in $(seq 60); do
+		docker exec "$server" docker info >/dev/null 2>&1 && return
+		sleep 1
+	done
+	docker logs --tail 40 "$server"
+	return 1
+}
+
+# The product as committed in $rev, and these test folders as they are now.
+copy() {
+	docker exec "$server" sh -c 'rm -rf /src && mkdir /src'
+	git -c core.autocrlf=false archive "$rev" | docker exec -i "$server" tar -xf - -C /src
+	harness
+}
+harness() { tar -cf - test/linux test/load | docker exec -i "$server" tar -xf - -C /src; }
+
+up() {
+	if ! docker container inspect "$server" >/dev/null 2>&1; then
+		docker volume create "$volume" >/dev/null
+		docker run -d --privileged --name "$server" --hostname "$server" --restart no \
+			--memory 20g --memory-swap 20g --cpus 12 -e DOCKER_TLS_CERTDIR= \
+			-v "$volume:/var/lib/docker" "$image" >/dev/null
+	fi
+	wait_for_docker
+	docker exec "$server" apk add --no-cache -q curl python3 nftables
+	copy
+}
+
+# A reboot: everything in the server ends, cleanly (restart) or like a power cut (kill).
+reboot_server() {
+	if [ "$1" = clean ]; then docker restart -t 120 "$server" >/dev/null; else
+		docker kill "$server" >/dev/null
+		docker start "$server" >/dev/null
+	fi
+	wait_for_docker
+}
+
+restart() {
+	for how in clean power-cut; do
+		inside restart before
+		reboot_server "$how"
+		inside restart after "$how"
+		inside isolation "after $how reboot"
+	done
+}
+
+# Docker 29's other firewall backend: the same isolation checks with nftables, then back to iptables.
+nftables() {
+	docker exec "$server" sh -c 'mkdir -p /etc/docker && echo "{\"firewall-backend\":\"nftables\"}" > /etc/docker/daemon.json'
+	# with nftables, Docker no longer switches forwarding on by itself
+	docker restart -t 120 "$server" >/dev/null
+	if wait_for_docker >/dev/null 2>&1; then
+		docker exec "$server" sysctl -q -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+		inside nftables-up && inside isolation || failed=1
+	else
+		echo "SKIP  dockerd does not start with nftables on this kernel: $(docker logs --tail 40 "$server" 2>&1 | grep -m1 -o 'Error: Could not process rule.*')"
+	fi
+	# a stopped server takes no exec: copy an empty config over it
+	tmp=$(mktemp -d)
+	(cd "$tmp" && echo '{}' >daemon.json && docker cp daemon.json "$server:/etc/docker/daemon.json")
+	rm -r "$tmp"
+	docker restart -t 120 "$server" >/dev/null && wait_for_docker
+}
+
+down() {
+	docker rm -f "$server" >/dev/null 2>&1 || true
+	docker volume rm "$volume" >/dev/null 2>&1 || true
+}
+
+steps=("$@")
+if [ ${#steps[@]} = 0 ]; then
+	steps=(up integration e2e setup isolation perms restart kill nftables down)
+	trap down EXIT
+fi
+failed=0
+for step in "${steps[@]}"; do
+	echo "=== $step"
+	case $step in
+	up | down | restart | nftables | copy | harness) "$step" ;;
+	integration | e2e) inside gotests "$step" || failed=1 ;;
+	*) inside "$step" || failed=1 ;;
+	esac
+done
+exit $failed

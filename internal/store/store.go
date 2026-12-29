@@ -278,6 +278,18 @@ func (s *Store) InstancesOf(user string) ([]Instance, error) {
 		JOIN members m ON m.instance = i.id WHERE m.user = ? ORDER BY i.name`, user)
 }
 
+// InstancesOfUser is InstancesOf by user name.
+func (s *Store) InstancesOfUser(name string) ([]Instance, error) {
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM users WHERE name = ?`, strings.ToLower(name)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("no user %q", name)
+	} else if err != nil {
+		return nil, err
+	}
+	return s.InstancesOf(id)
+}
+
 func scanInstance(r *sql.Rows, i *Instance) error { return r.Scan(&i.ID, &i.Name, &i.KeepRunning) }
 
 // WasDeleted reports whether an instance with this ID was ever deleted.

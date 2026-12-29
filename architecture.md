@@ -1,0 +1,92 @@
+# AgentRuntime architecture
+
+One AI key per instance. A key can serve one team or several.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    U["People<br/>Chrome, Firefox, Safari"] -->|HTTPS| C
+
+    subgraph HOST["One Linux server with Docker, started with Docker Compose"]
+        C["<b>Caddy 2</b><br/>HTTPS certificates"]
+
+        subgraph CP["AgentRuntime: one Go program, three containers"]
+            E["<b>edge</b><br/>login, instance list, member check,<br/>routing, waking, idle stop"]
+            M["<b>manager</b><br/>containers, networks, limits, backups<br/>only part with Docker access"]
+            G["<b>egress</b><br/>address filter, adds the real AI key"]
+            DB[("<b>SQLite</b><br/>users, instances,<br/>members, audit log")]
+        end
+
+        subgraph INST["One container, network and volume per instance"]
+            A["<b>Alice, personal</b><br/>Pi Roam 1.12 on Node 26<br/>bridge plugin, policy file<br/>Git, Python, Go, build tools"]
+            T["<b>IT, shared by 5 people</b><br/>same image, own data"]
+        end
+
+        VA[("Volume Alice")]
+        VT[("Volume IT")]
+        B[("Backup volume")]
+        K[("AI keys<br/>one per team or shared")]
+    end
+
+    C --> E
+    E --- DB
+    E -->|"start, stop, status"| M
+    E -->|"members only"| A
+    E -->|"members only"| T
+    M -.->|Docker API| INST
+    M -.-> B
+    G --- K
+    A --- VA
+    T --- VT
+    A -->|"instance token"| G
+    T -->|"instance token"| G
+    G -->|"real key"| O["OpenCode or Anthropic<br/>AI models"]
+    G -->|"ports 80 and 443"| W["Internet<br/>Git, npm, PyPI"]
+    G -. "blocked" .-x X["Server, company network,<br/>cloud metadata"]
+```
+
+## Tech stack
+
+```mermaid
+flowchart LR
+    subgraph L1["What people use"]
+        P1["Pi Roam 1.12<br/>unmodified"]
+        P2["Portal<br/>plain HTML from Go"]
+    end
+    subgraph L2["What we wrote"]
+        G1["Go 1.27<br/>edge, manager, egress, admin commands"]
+        G2["TypeScript<br/>bridge plugin for sign-in and roles"]
+    end
+    subgraph L3["What it runs on"]
+        D1["Docker Engine 28+<br/>and Compose"]
+        D2["Caddy 2"]
+        D3["SQLite<br/>built into the Go program"]
+    end
+    subgraph L4["Outside"]
+        O1["OpenCode or Anthropic"]
+    end
+    L1 --> L2 --> L3
+    G1 --> O1
+```
+
+## When Alice sends a task
+
+```mermaid
+sequenceDiagram
+    participant A as Alice's browser
+    participant E as edge
+    participant P as Pi Roam (instance)
+    participant G as egress
+    participant O as AI provider
+    A->>E: message
+    E->>E: still logged in and a member?
+    E->>P: pass on
+    P->>G: AI request + instance token
+    G->>G: token valid, and from this instance?
+    G->>O: same request + this team's real key
+    O-->>G: answer, streamed
+    G-->>P: passed on unchanged
+    P->>P: agent runs commands in the instance
+    P-->>A: result, live
+```

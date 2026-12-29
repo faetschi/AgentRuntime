@@ -21,10 +21,13 @@ import (
 )
 
 const usage = `usage:
-  agentruntime user add <name> [--display <text>] | passwd <name> | disable <name> | enable <name> | list
+  agentruntime user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | list
   agentruntime instance create <id> [--name <text>] [--reuse] | list | stop <id> | delete <id> | keep-running <id> on|off
   agentruntime instance backup <id> | restore <id> <file>
-  agentruntime member add <instance> <user> [--admin] | remove <instance> <user> | list <instance>`
+  agentruntime member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
+in the egress container:
+  agentruntime key add <name> [--provider opencode|opencode-go|anthropic] | remove <name> | list
+  agentruntime key assign <instance> <name>|default|none`
 
 var (
 	stdin  io.Reader = os.Stdin
@@ -37,10 +40,13 @@ func Run(ctx context.Context, args []string) error {
 	if len(args) < 2 {
 		return Usage()
 	}
+	if args[0] == "key" {
+		return key(args[1], args[2:])
+	}
 	cmd, args := args[0]+" "+args[1], args[2:]
 
 	var display, name string
-	var admin, reuse bool
+	var admin, reuse, noRestart bool
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	want := 1
@@ -53,11 +59,16 @@ func Run(ctx context.Context, args []string) error {
 	case "member add":
 		flags.BoolVar(&admin, "admin", false, "")
 		want = 2
-	case "instance keep-running", "instance restore", "member remove":
+	case "member remove":
+		flags.BoolVar(&noRestart, "no-restart", false, "")
+		want = 2
+	case "user disable":
+		flags.BoolVar(&noRestart, "no-restart", false, "")
+	case "instance keep-running", "instance restore":
 		want = 2
 	case "user list", "instance list":
 		want = 0
-	case "user passwd", "user disable", "user enable", "instance stop", "instance delete", "instance backup", "member list":
+	case "user passwd", "user enable", "instance stop", "instance delete", "instance backup", "member list":
 	default:
 		return Usage()
 	}
@@ -85,19 +96,26 @@ func Run(ctx context.Context, args []string) error {
 
 	switch cmd {
 	case "user add":
-		password, err := readPassword()
+		password, err := readSecret("Password: ", "Again: ")
 		if err != nil {
 			return err
 		}
 		return db.AddUser(pos[0], display, password)
 	case "user passwd":
-		password, err := readPassword()
+		password, err := readSecret("Password: ", "Again: ")
 		if err != nil {
 			return err
 		}
 		return db.SetPassword(pos[0], password)
 	case "user disable":
-		return db.SetDisabled(pos[0], true)
+		shared, err := db.InstancesOfUser(pos[0])
+		if err != nil {
+			return err
+		}
+		if err := db.SetDisabled(pos[0], true); err != nil || noRestart {
+			return err
+		}
+		return restart(ctx, db, table, shared)
 	case "user enable":
 		return db.SetDisabled(pos[0], false)
 	case "user list":
@@ -116,7 +134,10 @@ func Run(ctx context.Context, args []string) error {
 	case "member add":
 		return db.AddMember(pos[0], pos[1], admin)
 	case "member remove":
-		return db.RemoveMember(pos[0], pos[1])
+		if err := db.RemoveMember(pos[0], pos[1]); err != nil || noRestart {
+			return err
+		}
+		return restart(ctx, db, table, []store.Instance{{ID: pos[0]}})
 	case "member list":
 		if err := db.HasInstance(pos[0]); err != nil {
 			return err
@@ -159,13 +180,9 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 			}
 		}
 	}
-	secret, err := keys.FromEnv()
+	manager, err := managerClient()
 	if err != nil {
 		return err
-	}
-	manager := &managerapi.Client{
-		BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
-		Token:   secret.Manager(),
 	}
 	switch cmd {
 	case "instance list":
@@ -216,11 +233,58 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 	return nil
 }
 
-// readPassword asks twice on a terminal, and otherwise takes the first line of standard input.
-func readPassword() (string, error) {
+func managerClient() (*managerapi.Client, error) {
+	secret, err := keys.FromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return &managerapi.Client{
+		BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
+		Token:   secret.Manager(),
+	}, nil
+}
+
+// restart ends every program in the running ones of these instances: someone who just lost access may have left some.
+func restart(ctx context.Context, db *store.Store, out io.Writer, instances []store.Instance) error {
+	manager, err := managerClient()
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, i := range instances {
+		err := func() error {
+			status, err := manager.Status(ctx, i.ID)
+			if err != nil || status.State != managerapi.Running {
+				return err
+			}
+			if _, err := manager.Stop(ctx, i.ID); err != nil {
+				return err
+			}
+			if err := db.Audit("admin", "instance restart", i.ID); err != nil {
+				return err
+			}
+			// With nobody left it stays stopped.
+			if members, _, err := db.Allowed(i.ID); err != nil || len(members) == 0 {
+				return err
+			}
+			if _, err := manager.Ensure(ctx, i.ID); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Restarted %s, so nothing they left running goes on.\n", i.ID)
+			return nil
+		}()
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("access has ended, but %s was not restarted, so programs they left there may still run. Run this to end them: instance stop %[1]s. Cause: %[2]w", i.ID, err))
+		}
+	}
+	return failed
+}
+
+// readSecret asks each prompt on a terminal and wants the same answer, and otherwise takes the first line of standard input.
+func readSecret(prompts ...string) (string, error) {
 	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		var typed [2]string
-		for i, prompt := range []string{"Password: ", "Again: "} {
+		typed := make([]string, len(prompts))
+		for i, prompt := range prompts {
 			fmt.Fprint(os.Stderr, prompt)
 			b, err := term.ReadPassword(int(f.Fd()))
 			fmt.Fprintln(os.Stderr)
@@ -229,8 +293,8 @@ func readPassword() (string, error) {
 			}
 			typed[i] = string(b)
 		}
-		if typed[0] != typed[1] {
-			return "", errors.New("the passwords differ")
+		if typed[0] != typed[len(typed)-1] {
+			return "", errors.New("the two entries differ")
 		}
 		return typed[0], nil
 	}

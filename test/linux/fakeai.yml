@@ -1,0 +1,11 @@
+# Added to deploy/docker-compose.yml: a fake AI instead of OpenCode.
+services:
+  egress:
+    environment:
+      AGENTRUNTIME_OPENCODE_URL: http://fakeai:8000
+  fakeai:
+    image: node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
+    restart: unless-stopped
+    command: [node, /fakeai.mjs]
+    volumes: [../test/load/fakeai.mjs:/fakeai.mjs:ro]
+    networks: [outbound]

@@ -44,7 +44,7 @@ People in one instance share its files, plugins and agents, so they need to trus
 | Part | Choice |
 |---|---|
 | Workspace and agent | Pi Roam with Pi's own agent |
-| AI models | OpenCode first, other providers later |
+| AI models | OpenCode or Anthropic, one key per team or shared |
 | Control plane | One Go program, run as three containers |
 | Pi Roam connection | One small TypeScript plugin |
 | Data | SQLite |
@@ -54,15 +54,15 @@ People in one instance share its files, plugins and agents, so they need to trus
 
 **Goals:** install with one `docker compose` command, use little RAM when idle, and stay easy to extend.
 
-**Where it's at:** the first working version for IT. Local login, personal and shared instances, start on demand, stop when idle, blocked internal networks, protected AI key, backup and restore. Tested on Docker Desktop with a fake AI server, not yet with a real OpenCode key or on a Linux server.
+**Where it's at:** the first working version for IT. Local login, personal and shared instances, start on demand, stop when idle, blocked internal networks, protected AI key, backup and restore. Tested on Docker Desktop, with real tasks on an Anthropic model. Not yet tested with a paid OpenCode key.
 
 **Try it:** [setup guide](docs/setup.md)
 
 **What's left**
-- **Prove it in use:** a real OpenCode key, a Linux server, and a few IT people doing real work.
+- **Prove it in use:** a paid OpenCode key, a real Linux server, and a few IT people doing real work.
 - **Phase 2:** other departments, admin approvals, company login and spending limits.
 
-**More:** [full plan](PLAN.md) · [technical overview](agent-runtime.md) · [diagrams](architecture-diagrams.html) · [M0 checks](docs/m0-verification-spike.md) · [contracts between the parts](docs/contracts.md)
+**More:** [full plan](PLAN.md) · [technical overview](agent-runtime.md) · [architecture](architecture.md) · [diagrams](architecture-diagrams.html) · [M0 checks](docs/m0-verification-spike.md) · [contracts between the parts](docs/contracts.md)
 
 ## Philosophy
 

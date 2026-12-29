@@ -69,7 +69,7 @@ flowchart TB
     M -.->|"creates and stops"| I
     P --> G["egress<br/>only way out, adds the real AI key"]
     S --> G
-    G --> O["OpenCode"]
+    G --> O["OpenCode or Anthropic"]
     G --> W["Git and package registries"]
 ```
 
@@ -156,10 +156,12 @@ A member's role is stored in AgentRuntime and passed to Pi Roam at sign-in. Pi R
 
 ### The approval gate (4-eyes)
 
+> **Update, 2026-12-29:** a prototype showed that approvals can control what agents do, but **do not protect members from each other**: terminals, the file browser and add-on tool servers never ask. The recommended replacement for `guarded` is in [docs/proposals/shared-instances.md](docs/proposals/shared-instances.md). Decided: personal instances for now, department instances later. Nothing we build until then may assume that an instance has only one member. The rest of this section is the earlier idea.
+
 Pi Roam lets a plugin pause an agent's action, ask a person, and continue or refuse based on the answer. It ships a working example (`rc-approvals`). Ours follows these rules:
 
 - **Allowlist, not blocklist.** Known harmless tools pass. Everything else waits, including tools from new plugins.
-- **Only instance admins can approve.** Requests are raised at instance level, because whoever starts a session is automatically Admin of that session and could otherwise approve their own.
+- **Only instance admins can approve.** Whoever starts a session is automatically Admin of that session and could otherwise approve their own. Pi Roam refuses requests from an agent at instance level, so this needs a rule of our own that counts only instance admins.
 - **An approval covers one exact command.** A changed command needs a new approval.
 - **File tools stay in the workspace.** Reading, writing or editing anywhere else is refused, since Pi Roam's own data belongs to the same OS user.
 - **Requests appear in the Pi Roam inbox,** showing the person, the command and the reason.
@@ -179,8 +181,8 @@ No department outside IT goes live before the `guarded` profile works.
 ## 6. AI models and keys
 
 - **Agent:** Pi's own agent. There is no separate coding program to install.
-- **First provider: OpenCode**, which Pi Roam supports directly as OpenCode Zen (`opencode`) and OpenCode Go (`opencode-go`).
-- **Two ways to pay:** a company key for everyone, or an instance's own OpenCode plan, signed in to inside Pi Roam. The company key is optional.
+- **Providers:** OpenCode Zen (`opencode`), OpenCode Go (`opencode-go`) and Anthropic (`anthropic`), all built into Pi Roam.
+- **Who pays:** each instance uses one key. That is the default key, a named key for one or several teams, or the instance's own OpenCode plan, signed in to inside Pi Roam.
 - **How the company key is wired:** `/etc/pi/models.json` points the provider at `egress` and reads the instance token from a file. `egress` replaces the token with the real key and forwards the request unchanged, including streaming.
 - **More providers later** (Anthropic, OpenAI and others): one entry in `models.json` plus one route in `egress`.
 - **Claude Code or Codex as programs** are not part of this plan. They would need their own Pi Roam plugin.
@@ -237,7 +239,7 @@ We have no measurements yet. Pi Roam's own target is at most 55 MiB per running 
 | Agent reaches company systems or cloud metadata | No direct route; `egress` filters by resolved address |
 | AI key leaks | Key exists only in `egress` |
 | Malicious plugin | Only the platform admin adds plugins; damage limited to one instance |
-| Former member keeps access | Refused at `edge` at once, open connections closed. Programs they left running inside go on until the instance stops. |
+| Former member keeps access | Refused at `edge` at once, open connections closed. The instance restarts, which ends programs they left running. Changes they made to its files stay. |
 
 Remaining risks:
 
@@ -266,7 +268,7 @@ Then: start, stop, backup and restore, and RAM measurements. The approval gate i
 - One personal and one shared instance, both `trusted`
 - Start on demand, stop when idle, remove access immediately
 - Blocked internal network, protected AI key
-- OpenCode as the only provider
+- OpenCode and Anthropic, one key per team or shared
 - Backup and restore commands
 - Automated end-to-end test with two users and two instances
 

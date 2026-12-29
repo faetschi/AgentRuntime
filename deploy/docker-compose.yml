@@ -68,7 +68,7 @@ services:
     container_name: agentruntime-manager
     command: [manager]
     stop_grace_period: 2m # let a running backup or start finish
-    user: "0:0"
+    user: "0:10001"
     environment:
       <<: *secret
       AGENTRUNTIME_INSTANCE_IMAGE: ${AGENTRUNTIME_INSTANCE_IMAGE:-agentruntime-instance:dev}
@@ -80,7 +80,7 @@ services:
       AGENTRUNTIME_BACKUP_VOLUME: ${AGENTRUNTIME_BACKUP_VOLUME:-agentruntime-backups}
       AGENTRUNTIME_COMPANY_AI: ${OPENCODE_API_KEY:+1}
       AGENTRUNTIME_OPENCODE_PLAN: ${AGENTRUNTIME_OPENCODE_PLAN:-zen}
-    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    volumes: [/var/run/docker.sock:/var/run/docker.sock, keys:/keys:ro]
     networks: [control]
     healthcheck:
       <<: *health
@@ -93,6 +93,8 @@ services:
     environment:
       <<: *secret
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+      AGENTRUNTIME_OPENCODE_PLAN: ${AGENTRUNTIME_OPENCODE_PLAN:-zen}
+    volumes: [keys:/keys]
     networks: [outbound]
     healthcheck:
       <<: *health
@@ -115,6 +117,7 @@ networks:
 
 volumes:
   data:
+  keys:
   caddy-data:
   caddy-config:
   caddy-certs:

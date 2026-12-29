@@ -15,11 +15,12 @@ func TestCommands(t *testing.T) {
 	var calls []string
 	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
-		w.Write([]byte(`{"state":"stopped","file":"it-x.tar.gz"}`))
+		w.Write([]byte(`{"state":"running","file":"it-x.tar.gz"}`))
 	}))
 	defer manager.Close()
 	db := filepath.Join(t.TempDir(), "db")
 	t.Setenv("AGENTRUNTIME_DB", db)
+	t.Setenv("AGENTRUNTIME_KEYS", t.TempDir())
 	t.Setenv("AGENTRUNTIME_MANAGER_URL", manager.URL)
 	t.Setenv("AGENTRUNTIME_SECRET", strings.Repeat("s", 32))
 
@@ -45,13 +46,27 @@ func TestCommands(t *testing.T) {
 		{"member list nope", "", "", false},
 		{"instance keep-running it on", "", "", true},
 		{"instance keep-running it maybe", "", "", false},
-		{"instance list", "", "stopped", true},
+		{"instance list", "", "running", true},
 		{"instance stop it", "", "", true},
 		{"instance backup it", "", "it-x.tar.gz", true},
 		{"instance restore it it-x.tar.gz", "", "", true},
 		{"instance restore it", "", "", false},
 		{"instance stop nope", "", "", false},
-		{"member remove it ann", "", "", true},
+		{"user add bea", "a long password", "", true},
+		{"member add it bea", "", "", true},
+		{"user disable bea", "", "Restarted it", true},
+		{"user enable bea", "", "", true},
+		{"member remove it bea --no-restart", "", "", true},
+		{"member remove it ann", "", "", true}, // nobody left: stopped, not restarted
+		{"key add team --provider opencode-go", "team-secret\n", "", true},
+		{"key add team --provider other", "team-secret\n", "", false},
+		{"key add", "", "", false},
+		{"key assign it team", "", "stop it", true},
+		{"key assign it nope", "", "", false},
+		{"key list", "", "team     opencode-go  it", true},
+		{"key remove team", "", "", false},
+		{"key assign it none", "", "", true},
+		{"key remove team", "", "", true},
 		{"member remove it ann", "", "", false},
 		{"instance delete it", "", "docker volume rm ar-v-it", true},
 		{"instance delete it", "", "Deleted", true}, // finishes an interrupted one
@@ -68,7 +83,8 @@ func TestCommands(t *testing.T) {
 			t.Errorf("%s: err %v, output %q", c.args, err, out.String())
 		}
 	}
-	if got := strings.Join(calls, ","); !strings.Contains(got, "DELETE /v1/instances/it") {
+	got := strings.Join(calls, ",")
+	if !strings.Contains(got, "DELETE /v1/instances/it") || strings.Count(got, "/ensure") != 1 || strings.Count(got, "/stop") != 3 {
 		t.Error(got)
 	}
 

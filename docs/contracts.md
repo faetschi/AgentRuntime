@@ -17,9 +17,9 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `AGENTRUNTIME_INSTANCE_MEMORY_MB`, `_CPUS`, `_PIDS` | manager | Defaults `4096`, `2`, `1024` |
 | `AGENTRUNTIME_SUBNET_POOL` | manager | Default `10.200.0.0/16`, cut into `/29` networks |
 | `AGENTRUNTIME_BACKUP_VOLUME` | manager | Docker volume for backups, default `agentruntime-backups` |
-| `AGENTRUNTIME_COMPANY_AI` | manager | `1` when a company AI key is set. The manager never sees the key. |
-| `AGENTRUNTIME_OPENCODE_PLAN` | manager | `zen` (default) or `go` |
-| `OPENCODE_API_KEY` | egress | Company key. Optional: without it, people sign in to their own plan inside the instance. |
+| `AGENTRUNTIME_COMPANY_AI` | manager | `1` when `OPENCODE_API_KEY` is set. The manager doesn't get the key itself. |
+| `AGENTRUNTIME_OPENCODE_PLAN` | manager, egress | Plan of `OPENCODE_API_KEY`: `zen` (default) or `go` |
+| `OPENCODE_API_KEY` | egress | Default key, for instances without an assigned one. Optional: without it, people sign in to their own plan inside the instance. |
 
 ## Containers, ports, networks
 
@@ -60,7 +60,7 @@ Written into the container before it starts, owned by root, readable by all, not
 |---|---|
 | `/run/agentruntime/bridge-key` | `Secret.Bridge(id)` |
 | `/run/agentruntime/llm-token` | `Secret.LLMToken(id)` |
-| `/etc/pi/models.json` | Only with `AGENTRUNTIME_COMPANY_AI=1`, see below |
+| `/etc/pi/models.json` | Only if the instance has a company AI key, see below |
 
 Environment: `AGENTRUNTIME_INSTANCE=<id>`, `HTTP_PROXY` and `HTTPS_PROXY` (and lower case) `=http://egress:3128`, `NO_PROXY=localhost,127.0.0.1,egress`, `NODE_USE_ENV_PROXY=1`.
 
@@ -121,15 +121,28 @@ Pi Roam takes one address per provider, but OpenCode has one per API style. `egr
 | `/models/<model>:<method>` | `/google/v1beta/models/…` |
 | `/systemone` | `/systemone/v1/systemone` |
 
-With the Go plan the provider is `opencode-go`, the path `/opencode-go`, and the target `https://opencode.ai/inference/go`.
+### AI keys
+
+An instance uses one key at most, and a key may serve many instances (`internal/aikeys`). Keys and assignments are in `/keys/ai-keys.json`, on a volume that `egress` can write and the manager can only read, to learn the provider. The file is read for every request, so a change works at once. An unassigned instance uses `OPENCODE_API_KEY`. If the file can't be read, requests are refused and never use another key.
+
+The provider in `models.json` is also the first part of the path. `opencode-go` goes to `https://opencode.ai/inference/go` in the same way. `anthropic` goes to `https://api.anthropic.com`, for `/v1/messages…` only.
 
 ## Admin commands
 
 Run with `docker compose exec edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
 
 ```text
-user add <name> [--display <text>] | passwd <name> | disable <name> | enable <name> | list
+user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | list
 instance create <id> [--name <text>] [--reuse] | list | stop <id> | delete <id> | keep-running <id> on|off
 instance backup <id> | restore <id> <file>
-member add <instance> <user> [--admin] | remove <instance> <user> | list <instance>
+member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
+```
+
+Removing a member and disabling a user restart the running instances concerned, so that programs the person left there end. With nobody left, an instance stays stopped, unless it is set to keep running.
+
+In the egress container, `docker exec -it agentruntime-egress agentruntime …`:
+
+```text
+key add <name> [--provider opencode|opencode-go|anthropic] | remove <name> | list
+key assign <instance> <name>|default|none
 ```
