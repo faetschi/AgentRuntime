@@ -70,6 +70,7 @@ ark list
 - After switching to another provider or to no key, stop the instance and open it again.
 - Check the instance ID: a typo is accepted, and the real instance keeps its old key. `ark list` shows who uses what.
 - The keys stay in `egress`, in the Docker volume `agentruntime_keys`. The one exception is an instance's own plan: that key is stored in the instance, where its members' agents could read it.
+- If that volume is lost, every instance falls back to `OPENCODE_API_KEY`. Back it up.
 - The egress log shows which key each request used, never the key itself.
 
 For several people, OpenCode has team workspaces with monthly budgets per member. That's the clean way to share one plan.
@@ -169,7 +170,7 @@ Backups are in the Docker volume `agentruntime-backups`. They contain everything
 docker run --rm -v agentruntime-backups:/b -v "$PWD":/out alpine cp /b/<file> /out/
 ```
 
-On Windows, run that in PowerShell; Git Bash changes the paths.
+On Windows, run that in PowerShell; Git Bash changes the paths. On Linux the copy belongs to root: use `sudo chown $USER <file>`.
 
 A restore needs free space for a second copy of the instance.
 
@@ -182,6 +183,20 @@ The user and instance list is in the volume `agentruntime_data`. Back that up to
 3. Stop each running instance. It uses the new version when it's opened next.
 
 Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code and restore the backups.
+
+## How big a server?
+
+Only running instances use memory, and they stop when idle. So count the people who work **at the same time**, not all employees.
+
+| Server memory | Instances running at once |
+|---|---|
+| 16 GB | about 12 |
+| 32 GB | about 28 |
+| 64 GB | about 60 |
+
+This plans 1 GB per instance for real work. Measured on 2026-12-29: 20 running instances with 60 people used 5 GB when quiet and 9 GB with light test tasks. The 32 and 64 GB rows are calculated, not measured. Big builds need more, up to the limit of 4 GB per instance.
+
+`AGENTRUNTIME_MAX_RUNNING` is 20 by default. Set it to fit your server: at the limit, further instances don't open until one stops.
 
 ## A real server
 

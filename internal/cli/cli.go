@@ -277,7 +277,7 @@ func restart(ctx context.Context, db *store.Store, out io.Writer, instances []st
 			return nil
 		}()
 		if err != nil {
-			failed = errors.Join(failed, fmt.Errorf("access has ended, but %s was not restarted, so programs they left there may still run: %w", i.ID, err))
+			failed = errors.Join(failed, fmt.Errorf("access has ended, but %s was not restarted, so programs they left there may still run. Run this to end them: instance stop %[1]s. Cause: %[2]w", i.ID, err))
 		}
 	}
 	return failed

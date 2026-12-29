@@ -90,11 +90,16 @@ func (s Store) change(edit func(*file) error) error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path() + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o640); err != nil {
+	tmp, err := os.CreateTemp(s.Dir, "ai-keys-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path())
+	defer os.Remove(tmp.Name()) // gone already when all went well
+	_, err = tmp.Write(raw)
+	if err := errors.Join(err, tmp.Chmod(0o640), tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), s.path())
 }
 
 // For returns the key an instance uses and its name. ok is false when it has none.

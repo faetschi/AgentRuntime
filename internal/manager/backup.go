@@ -32,19 +32,36 @@ tar -C /data --exclude='./.agentruntime-*' -czf "/backup/$1.tmp" .
 mv "/backup/$1.tmp" "/backup/$1"
 sync`
 
-	// Unpacked beside the current data and then swapped by renames, so running out of space or being
-	// interrupted while unpacking leaves the current data as it was.
+	// Unpacked beside the current data and then swapped by renames. Running out of space or being interrupted while
+	// unpacking leaves the current data as it was. The state file says how far the swap got, so resumeScript can finish it.
 	restoreScript = `set -e
 cd /data
 new=.agentruntime-new old=.agentruntime-old
 tar -tzf "/backup/$1" >/dev/null || exit 3
-rm -rf $new $old
+rm -rf .agentruntime-state $new $old
 mkdir $new $old
 tar -C $new -xzpf "/backup/$1" && sync || { rm -rf $new $old; exit 4; }
-find . -mindepth 1 -maxdepth 1 ! -name $new ! -name $old -exec mv -t $old {} +
-find $new -mindepth 1 -maxdepth 1 -exec mv -t . {} +
-chown --reference=$new . && chmod --reference=$new .
+echo clearing > .agentruntime-tmp && mv .agentruntime-tmp .agentruntime-state && sync
+` + swapScript
+
+	resumeScript = `set -e
+cd /data
+new=.agentruntime-new old=.agentruntime-old
+[ -e .agentruntime-state ] || { rm -rf $new $old .agentruntime-tmp; exit 0; }
+` + swapScript
+
+	// Each step can be repeated.
+	swapScript = `if [ "$(cat .agentruntime-state)" = clearing ]; then
+	find . -mindepth 1 -maxdepth 1 ! -name '.agentruntime-*' -exec mv -t $old {} +
+	echo placing > .agentruntime-tmp && mv .agentruntime-tmp .agentruntime-state && sync
+fi
+if [ -d $new ]; then
+	find $new -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+	chown --reference=$new . && chmod --reference=$new .
+fi
+sync
 rm -rf $new $old
+rm -f .agentruntime-state
 sync`
 )
 
@@ -71,7 +88,7 @@ func (m *manager) backup(ctx context.Context, id string) (managerapi.BackupFile,
 		return none, err
 	}
 	file := id + "-" + time.Now().UTC().Format(backupTime) + ".tar.gz"
-	err = m.helper(ctx, id, true, backupScript, file)
+	err = m.helper(ctx, id, saving, backupScript, file)
 	if running(c) {
 		// A finished backup counts even if the instance does not come back; the next open starts it.
 		if _, startErr := m.ensure(ctx, id); startErr != nil {
@@ -94,7 +111,7 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 	if err := m.createVolume(ctx, id); err != nil {
 		return err
 	}
-	err := m.helper(ctx, id, false, restoreScript, file)
+	err := m.helper(ctx, id, restoring, restoreScript, file)
 	var exit exitError
 	if errors.As(err, &exit) && exit.code == unreadable {
 		slog.Warn("unreadable backup", "instance", id, "error", err)
@@ -104,8 +121,17 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 		slog.Warn("restore failed", "instance", id, "error", err)
 		return invalid("the backup could not be unpacked, probably for lack of disk space; nothing was changed")
 	}
-	return err
+	if err != nil {
+		return errors.Join(err, m.helper(ctx, id, restoring, resumeScript, file))
+	}
+	return nil
 }
+
+// What a helper does, as its label.
+const (
+	saving    = "backup"
+	restoring = "restore"
+)
 
 type exitError struct {
 	code   int64
@@ -115,7 +141,7 @@ type exitError struct {
 func (e exitError) Error() string { return fmt.Sprintf("exit %d: %s", e.code, e.output) }
 
 // helper runs a script as root, without network, over the instance volume (/data) and the backups (/backup).
-func (m *manager) helper(ctx context.Context, id string, saving bool, script, file string) error {
+func (m *manager) helper(ctx context.Context, id, task, script, file string) error {
 	// Created if missing; an existing one is left as it is.
 	if _, err := m.docker.VolumeCreate(ctx, client.VolumeCreateOptions{Name: m.backupVolume}); err != nil {
 		return err
@@ -138,7 +164,7 @@ func (m *manager) helper(ctx context.Context, id string, saving bool, script, fi
 			User:            "0:0",
 			Entrypoint:      []string{"sh", "-c", script, "sh"},
 			Cmd:             []string{file},
-			Labels:          map[string]string{labelInstance: id, labelHelper: "1"},
+			Labels:          map[string]string{labelInstance: id, labelHelper: task, labelFile: file},
 			NetworkDisabled: true,
 		},
 		HostConfig: &container.HostConfig{
@@ -148,8 +174,8 @@ func (m *manager) helper(ctx context.Context, id string, saving bool, script, fi
 			CapAdd:      []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"},
 			SecurityOpt: []string{"no-new-privileges"},
 			Mounts: []mount.Mount{
-				{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/data", ReadOnly: saving},
-				{Type: mount.TypeVolume, Source: m.backupVolume, Target: "/backup", ReadOnly: !saving},
+				{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/data", ReadOnly: task == saving},
+				{Type: mount.TypeVolume, Source: m.backupVolume, Target: "/backup", ReadOnly: task != saving},
 			},
 		},
 	})
@@ -181,15 +207,27 @@ func (m *manager) helper(ctx context.Context, id string, saving bool, script, fi
 	}
 }
 
-// removeHelpers ends helpers a previous manager left behind, before anything else touches their volumes.
+// removeHelpers ends helpers a previous manager left behind, before anything else touches their volumes. A restore that
+// was already swapping is finished, and an unfinished backup is deleted.
 func (m *manager) removeHelpers(ctx context.Context) error {
 	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelHelper)})
 	if err != nil {
 		return err
 	}
 	for _, c := range list.Items {
-		if _, err := m.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+		id, file := c.Labels[labelInstance], c.Labels[labelFile]
+		slog.Warn("cleaning up after an interruption", "instance", id, "task", c.Labels[labelHelper])
+		// Stopped first, but removed only by the next helper, which has the same name: another interruption here
+		// still leaves its label to find.
+		if _, err := m.docker.ContainerKill(ctx, c.ID, client.ContainerKillOptions{}); err != nil && !errdefs.IsConflict(err) && !errdefs.IsNotFound(err) {
 			return err
+		}
+		script := resumeScript
+		if c.Labels[labelHelper] == saving {
+			script = `rm -f "/backup/$1.tmp"`
+		}
+		if err := m.helper(ctx, id, c.Labels[labelHelper], script, file); err != nil {
+			return fmt.Errorf("finish the interrupted %s of %s: %w", c.Labels[labelHelper], id, err)
 		}
 	}
 	return nil
