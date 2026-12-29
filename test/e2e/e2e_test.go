@@ -70,6 +70,13 @@ func TestMain(m *testing.M) {
 		fmt.Println("AgentRuntime containers already exist on this machine; not touching them")
 		os.Exit(1)
 	}
+	// A removed installation leaves its instances' data behind, and cleanup deletes the volumes with these names.
+	for _, id := range instances {
+		if _, err := docker("", "volume", "inspect", "ar-v-"+id); err == nil {
+			fmt.Printf("volume ar-v-%s already exists on this machine; not touching it\n", id)
+			os.Exit(1)
+		}
+	}
 	dir, err := os.MkdirTemp("", "ar-e2e")
 	if err != nil {
 		panic(err)

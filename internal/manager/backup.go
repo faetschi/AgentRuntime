@@ -30,7 +30,7 @@ const (
 	backupScript = `set -e
 umask 077
 trap 'rm -f "/backup/$1.tmp"' EXIT
-tar -C /data --sparse --anchored --exclude=./.agentruntime-new --exclude=./.agentruntime-old -czf "/backup/$1.tmp" .
+tar -C /data --sparse --anchored --exclude=./.agentruntime-new --exclude=./.agentruntime-old -czf "/backup/$1.tmp" . || exit 4
 mv "/backup/$1.tmp" "/backup/$1"
 sync`
 
@@ -101,6 +101,11 @@ func (m *manager) backup(ctx context.Context, id string) (managerapi.BackupFile,
 		if _, startErr := m.ensure(ctx, id); startErr != nil {
 			slog.Error("start after backup", "instance", id, "error", startErr)
 		}
+	}
+	var exit exitError
+	if errors.As(err, &exit) && exit.code == noSpace {
+		slog.Warn("backup failed", "instance", id, "error", err)
+		return none, invalid("the backup could not be written, probably for lack of disk space; earlier backups are unchanged")
 	}
 	if err != nil {
 		return none, fmt.Errorf("backup: %w", err)

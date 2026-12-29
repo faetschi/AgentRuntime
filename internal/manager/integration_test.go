@@ -371,7 +371,26 @@ func TestIntegration(t *testing.T) {
 	if s, _ := api.Status(ctx, a); s.State != managerapi.Running {
 		t.Errorf("not running again after backup: %+v", s)
 	}
-	sh(an, "rm -rf d link workers rootfile; echo new > added")
+	// a full backup volume: a clear refusal, nothing half-written, and the instance runs again
+	small := m.backupVolume + "-small"
+	if _, err := docker.VolumeCreate(ctx, client.VolumeCreateOptions{Name: small, Driver: "local",
+		DriverOpts: map[string]string{"type": "tmpfs", "device": "tmpfs", "o": "size=64k"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { docker.VolumeRemove(ctx, small, client.VolumeRemoveOptions{}) })
+	sh(an, "head -c 1000000 /dev/urandom > big")
+	normal := m.backupVolume
+	m.backupVolume = small
+	_, err = api.Backup(ctx, a)
+	m.backupVolume = normal
+	var refused *managerapi.Error
+	if !errors.As(err, &refused) || !strings.Contains(refused.Message, "disk space") {
+		t.Errorf("backup to a full volume: %v", err)
+	}
+	if s, _ := api.Status(ctx, a); s.State != managerapi.Running {
+		t.Errorf("not running again after a failed backup: %+v", s)
+	}
+	sh(an, "rm -rf big d link workers rootfile; echo new > added")
 	if err := api.Restore(ctx, a, saved.File); err != nil {
 		t.Fatal(err)
 	}

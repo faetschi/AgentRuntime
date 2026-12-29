@@ -4,7 +4,8 @@ For trying the MVP on one machine and for a first real server. Commands run in t
 
 ## You need
 
-- Git, and Docker Engine 28 or newer with Compose, or Docker Desktop. Tested only on Docker Desktop with Engine 29.
+- Git, and Docker Engine 28 or newer with Compose, installed as in [Docker's documentation](https://docs.docker.com/engine/install/), or Docker Desktop. On Linux, your user must be in the `docker` group.
+- Tested with Engine 29 on Docker Desktop, and on Ubuntu 24.04, Debian 12 and AlmaLinux 9 as simulated servers (containers), not yet on a real one.
 - About 5 GB of disk for the images, and memory for the instances: each may use up to 4 GB.
 - Chrome, Firefox 147 or Safari 26.2, or newer (Pi Roam's requirement).
 
@@ -34,7 +35,7 @@ alias ar="docker exec -it agentruntime-edge agentruntime"
 ```
 
 ```bash
-ar user add alice --display "Alice"     # asks for a password, at least 12 characters
+ar user add alice --display "Alice"     # asks for a password twice, at least 12 characters
 ar user add bob --display "Bob"
 
 ar instance create it --name "IT"       # shared
@@ -205,7 +206,7 @@ ChatGPT, Codex, Claude Pro or Max and Google AI Ultra are personal sign-ins, not
 
 ```bash
 docker stop agentruntime-gateway
-docker run --rm -v agentruntime_gateway-data:/d -v "$PWD":/out alpine tar czf /out/gateway.tar.gz -C /d .
+docker run --rm -v agentruntime_gateway-data:/d -v "$HOME":/out alpine sh -c 'umask 077; tar czf /out/gateway.tar.gz -C /d .'
 docker start agentruntime-gateway
 ```
 
@@ -265,7 +266,8 @@ AGENTRUNTIME_OIDC_CLIENT_SECRET=...
 - The login page now shows the company button first. Password login stays for administrators and as a fallback.
 - **Did people have local accounts before?** Those keep working next to the company account, also after someone leaves. Disable them: `ar user disable <name>`. Or turn off password login.
 - `AGENTRUNTIME_LOCAL_LOGIN=off` hides and refuses password login. If the provider is then down, nobody can log in. Admin commands still work on the server.
-- The issuer must be `https`, with a certificate the server trusts. The server must be able to reach it.
+- The issuer must be `https`, and the server must be able to reach it. A certificate from a public authority works as is.
+- **Certificate from your company's own authority?** Trusting it on the server is not enough, the container needs it too. Put the root certificate, as a `.pem` file, in a folder of its own, make it readable (`chmod 755` the folder, `chmod 644` the file), and set `AGENTRUNTIME_CA=/etc/ssl/agentruntime-ca` in `.env`. Otherwise the login page says the provider can't be reached, and the edge log says `certificate signed by unknown authority`. The AI gateway gets the same folder, for your own AI server; that part is not tested.
 - If the provider is down, AgentRuntime still starts. Company login works again when the provider does.
 
 ### First login
@@ -303,6 +305,7 @@ Disable or delete the account at the provider, as you would anyway. AgentRuntime
 | Stop an instance | `ar instance stop it` |
 | Delete an instance (its data stays) | `ar instance delete it`, then `ark assign it default`. The admin page does both. |
 | Back up (stops it briefly) | `ar instance backup it` |
+| Show the backup files | `docker run --rm -v agentruntime-backups:/b alpine ls /b` |
 | Restore | `ar instance restore it <file>` |
 
 ## What keeps an instance running
@@ -380,7 +383,7 @@ Look at the log now and then, and try a restore on a spare machine once. A backu
 To copy one instance backup out by hand:
 
 ```bash
-docker run --rm -v agentruntime-backups:/b -v "$PWD":/out alpine cp /b/<file> /out/
+docker run --rm -v agentruntime-backups:/b -v "$HOME":/out alpine cp /b/<file> /out/
 ```
 
 On Windows, run that in PowerShell; Git Bash changes the paths. On Linux the copy belongs to root: use `sudo chown $USER <file>`.
@@ -418,10 +421,10 @@ ar instance restore <id> <file>
 Before updating from an older version, make sure no restore is running.
 
 1. Run the backup script above. It saves the database, the keys and every instance. Without it, back up every instance and copy the database and keys as it does.
-2. `git pull`, then run the start command again.
+2. Note the current version with `git rev-parse HEAD`. Then `git pull` and run the start command again.
 3. Stop each running instance. It uses the new version when it's opened next.
 
-Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code, restore the database and keys, and restore the instance backups.
+Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code (`git checkout <the version you noted>`, then the start command), restore the database and keys, and restore the instance backups.
 
 ## How big a server?
 
@@ -444,7 +447,7 @@ This plans 1 GB per instance for real work. Measured on 2026-12-29: 20 running i
 - Set `AGENTRUNTIME_SUBNET_POOL` if your company network uses `10.200.0.0/16`.
 - Anyone who can use Docker on the server controls everything. Limit who can log in there.
 - The portal answers only requests that come through Caddy. Another proxy goes in front of Caddy, not in its place.
-- Run the test below on the server first: the network separation has only been tested on Docker Desktop.
+- Before you put data on the server, run the commands under [Tests](#tests) there: the network separation has not been tested on a real Linux server.
 
 ### Firewall
 
@@ -469,7 +472,14 @@ AGENTRUNTIME_CERTS=/etc/ssl/agentruntime
 AGENTRUNTIME_TLS="/certs/fullchain.pem /certs/key.pem"
 ```
 
-Copy the files into that folder. **Links don't work**, so don't point it at `/etc/letsencrypt/live`: those files are links to a folder the container can't see.
+Copy the files into that folder, and give the key to root, or Caddy can't read it and the whole site stays down:
+
+```bash
+sudo chown root:root /etc/ssl/agentruntime/key.pem
+sudo chmod 600 /etc/ssl/agentruntime/key.pem
+```
+
+**Links don't work**, so don't point it at `/etc/letsencrypt/live`: those files are links to a folder the container can't see.
 
 A wildcard certificate from Let's Encrypt needs the DNS challenge. Use the certbot plugin of your DNS provider, so it can renew by itself:
 
@@ -556,7 +566,7 @@ go test -tags integration ./internal/manager/               # needs Docker
 go test -tags e2e -count=1 -timeout 40m -v ./test/e2e       # whole system, about 6 minutes
 ```
 
-The last two refuse to run while AgentRuntime is running on the same machine, so run them one after the other.
+They need Go (Ubuntu 24.04's `golang-go` fetches the right version itself). The last two refuse to run while AgentRuntime is running on the same machine, so run them one after the other. **Never run them on a server that already holds data.**
 
 ## Remove everything
 
@@ -568,3 +578,5 @@ docker rm -f ar-i-it ar-i-alice
 docker network rm ar-n-it ar-n-alice
 docker volume rm ar-v-it ar-v-alice agentruntime-backups
 ```
+
+Do the same for every other instance that `docker volume ls` shows. With your own certificate or certificate authority, an empty `agentruntime_caddy-certs` or `agentruntime_company-ca` is left over; remove it the same way.

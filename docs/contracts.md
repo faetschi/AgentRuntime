@@ -12,6 +12,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `AGENTRUNTIME_DB` | edge, admin commands | SQLite file, default `/data/agentruntime.db` |
 | `AGENTRUNTIME_MANAGER_URL` | edge, admin commands | Default `http://manager:8081` |
 | `AGENTRUNTIME_IDLE_TIMEOUT` | edge | Go duration, default `15m` |
+| `AGENTRUNTIME_CA` | Compose | Folder with the company's own root certificate, mounted at `/ca` in edge and the gateway |
 | `AGENTRUNTIME_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | edge | Company login. All or none; the issuer starts with `https://`. |
 | `AGENTRUNTIME_PERSONAL_INSTANCES` | edge | `on` or `off` (default): a first company login makes a personal instance. Needs company login. |
 | `AGENTRUNTIME_LOCAL_LOGIN` | edge | `on` (default) or `off`: password logins. `off` needs company login. |

@@ -105,9 +105,9 @@ func testGateway(t *testing.T, ada *person) {
 	if out, err := docker("", "exec", "agentruntime-edge", "wget", "-T", "5", "-qO-", "http://agentruntime-gateway:8080/health"); err == nil {
 		t.Error("edge reaches the gateway:", out)
 	}
-	if logs := gatewayAPI(t, "GET", "/api/logs?limit=50", ""); !strings.Contains(logs, `"virtual_key_name":"team"`) {
-		t.Error("the request log doesn't name the team")
-	}
+	eventually(t, 30*time.Second, "the request log names the team", func() bool {
+		return strings.Contains(gatewayAPI(t, "GET", "/api/logs?limit=50", ""), `"virtual_key_name":"team"`)
+	})
 	if out, _ := docker("", "exec", "agentruntime-gateway", "sh", "-c", "grep -l -a -F 'Run the check command' /app/data/*"); out != "" {
 		t.Error("a prompt is stored:", out)
 	}
