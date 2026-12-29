@@ -25,10 +25,6 @@ x-health: &health
   start_period: 30s
   start_interval: 1s
 
-# The company's own certificate authority, trusted in addition to the public ones.
-x-ca: &ca
-  SSL_CERT_DIR: /ca
-
 x-secret: &secret
   AGENTRUNTIME_SECRET: ${AGENTRUNTIME_SECRET:?set AGENTRUNTIME_SECRET in .env (at least 32 characters)}
 
@@ -64,7 +60,7 @@ services:
     command: [edge]
     stop_grace_period: 20s # let a check with the identity provider save its new token
     environment:
-      <<: [*secret, *memory, *ca]
+      <<: [*secret, *memory]
       AGENTRUNTIME_DOMAIN: ${AGENTRUNTIME_DOMAIN:-agentruntime.localhost}
       AGENTRUNTIME_HTTPS_PORT: ${AGENTRUNTIME_HTTPS_PORT:-443}
       AGENTRUNTIME_IDLE_TIMEOUT: ${AGENTRUNTIME_IDLE_TIMEOUT:-15m}
@@ -73,9 +69,7 @@ services:
       AGENTRUNTIME_OIDC_CLIENT_SECRET: ${AGENTRUNTIME_OIDC_CLIENT_SECRET:-}
       AGENTRUNTIME_PERSONAL_INSTANCES: ${AGENTRUNTIME_PERSONAL_INSTANCES:-off}
       AGENTRUNTIME_LOCAL_LOGIN: ${AGENTRUNTIME_LOCAL_LOGIN:-on}
-    volumes:
-      - data:/data
-      - ${AGENTRUNTIME_CA:-company-ca}:/ca:ro
+    volumes: [data:/data]
     networks: [public, control, keyadmin]
     depends_on: [manager]
     healthcheck:
@@ -139,7 +133,7 @@ services:
         { echo "set AGENTRUNTIME_GATEWAY_PASSWORD (16+ characters) and AGENTRUNTIME_GATEWAY_KEY (32+) in .env"; exit 1; };
         exec /app/docker-entrypoint.sh /app/main
     environment:
-      <<: *ca
+      SSL_CERT_DIR: /ca # in addition to the public ones; our own images have them built in
       BIFROST_ADMIN_USERNAME: admin
       BIFROST_ADMIN_PASSWORD: ${AGENTRUNTIME_GATEWAY_PASSWORD:-}
       BIFROST_ENCRYPTION_KEY: ${AGENTRUNTIME_GATEWAY_KEY:-}
@@ -147,7 +141,7 @@ services:
     mem_limit: 1536m
     volumes:
       - gateway-data:/app/data
-      - ${AGENTRUNTIME_CA:-company-ca}:/ca:ro
+      - ./ca:/ca:ro
       - ./gateway/config.json:/app/data/config.json:ro
     ports:
       - "127.0.0.1:${AGENTRUNTIME_GATEWAY_PORT:-8090}:8080"
@@ -178,4 +172,3 @@ volumes:
   caddy-data:
   caddy-config:
   caddy-certs:
-  company-ca:

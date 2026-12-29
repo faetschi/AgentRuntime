@@ -1,10 +1,13 @@
 // A stand-in for the AI providers, in all four API styles: asks for one shell command, then reports what it printed.
-import http from "node:http";
+// Its certificate is from an authority only deploy/ca makes known.
+import https from "node:https";
 
 const keys = ["real-company-key", "real-team-key", "real-provider-key"];
 
-http
-	.createServer((req, res) => {
+const pem = (name) => Buffer.from(process.env[name], "base64");
+
+https
+	.createServer({ cert: pem("FAKEAI_CERT"), key: pem("FAKEAI_KEY") }, (req, res) => {
 		let raw = "";
 		req.on("data", (d) => (raw += d));
 		req.on("end", () => {

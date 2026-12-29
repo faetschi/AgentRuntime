@@ -7,11 +7,18 @@ package e2e
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -53,6 +60,7 @@ func compose(args ...string) (string, error) {
 var envFile string
 
 func cleanup() {
+	os.Remove(caFile)
 	// The services first, or they start a keep-running instance again.
 	compose("down", "-v", "--remove-orphans")
 	for _, id := range instances {
@@ -62,6 +70,56 @@ func cleanup() {
 	for _, id := range instances {
 		docker("", "network", "rm", "ar-n-"+id)
 		docker("", "volume", "rm", "ar-v-"+id)
+	}
+}
+
+const caFile = "../../deploy/ca/e2e-test.pem"
+
+// companyCA puts a certificate authority of its own where an administrator would, and returns the settings with which
+// the fake AI uses a certificate from it. Its key is thrown away.
+func companyCA() string {
+	must := func(err error) {
+		if err != nil {
+			panic(err)
+		}
+	}
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(err)
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "AgentRuntime e2e test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	raw, err := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
+	must(err)
+	must(os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}), 0o644))
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(err)
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), DNSNames: []string{"fakeai"}, NotBefore: ca.NotBefore, NotAfter: ca.NotAfter}
+	cert, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, caKey)
+	must(err)
+	secret, err := x509.MarshalPKCS8PrivateKey(key)
+	must(err)
+	encoded := func(kind string, raw []byte) string {
+		return base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: raw}))
+	}
+	return "FAKEAI_CERT=" + encoded("CERTIFICATE", cert) + "\nFAKEAI_KEY=" + encoded("PRIVATE KEY", secret) + "\n"
+}
+
+// testCompanyCA: the tools people and agents use in an instance accept a certificate from the company's authority.
+// Run beside the fake AI, because egress refuses private addresses to instances.
+func testCompanyCA(t *testing.T) {
+	for tool, script := range map[string]string{
+		"curl":     `curl -sS https://fakeai:8000/v1/models`,
+		"git":      `GIT_TERMINAL_PROMPT=0 git ls-remote https://fakeai:8000/x 2>&1 | tee /dev/stderr | grep -q Username`,
+		"node":     `node -e 'fetch("https://fakeai:8000/v1/models").catch((e) => { console.log(e.cause); process.exit(1) })'`,
+		"npm":      `npm view x --registry https://fakeai:8000 --fetch-retries 0 2>&1 | tee /dev/stderr | grep -q E401`,
+		"python":   `python3 -c 'import urllib.request as u; u.urlopen("https://fakeai:8000/v1/models")'`,
+		"requests": `python3 -m venv /tmp/v && /tmp/v/bin/python -c 'from pip._vendor import requests; requests.get("https://fakeai:8000/v1/models")'`,
+		"go":       `GOPROXY=https://fakeai:8000 GOSUMDB=off go mod download x.test/x@v1.0.0 2>&1 | tee /dev/stderr | grep -q 401`,
+	} {
+		if out, err := docker("", "run", "--rm", "--network", "agentruntime-e2e_outbound", "agentruntime-instance:dev", "bash", "-c", script); err != nil {
+			t.Errorf("%s: %v %s", tool, err, out)
+		}
 	}
 }
 
@@ -85,6 +143,7 @@ func TestMain(m *testing.M) {
 	env := "AGENTRUNTIME_SECRET=" + rand.Text() + rand.Text() + "\nAGENTRUNTIME_DOMAIN=" + domain +
 		"\nAGENTRUNTIME_HTTPS_PORT=" + port + "\nAGENTRUNTIME_HTTP_PORT=8088\nOPENCODE_API_KEY=real-company-key\nAGENTRUNTIME_BACKUP_VOLUME=agentruntime-e2e-backups\n" +
 		"COMPOSE_PROFILES=gateway\nAGENTRUNTIME_GATEWAY_PORT=" + gatewayPort + "\nAGENTRUNTIME_GATEWAY_PASSWORD=" + gatewayPassword + "\nAGENTRUNTIME_GATEWAY_KEY=" + rand.Text() + rand.Text() + "\n"
+	env += companyCA()
 	if err := os.WriteFile(envFile, []byte(env), 0o600); err != nil {
 		panic(err)
 	}
@@ -640,6 +699,7 @@ func TestStack(t *testing.T) {
 			t.Error("an instance sees the key admin network:", out)
 		}
 	})
+	t.Run("company certificate authority", testCompanyCA)
 	t.Run("AI gateway", func(t *testing.T) { testGateway(t, ada) })
 
 	t.Run("disable a user", func(t *testing.T) {

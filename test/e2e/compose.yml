@@ -5,9 +5,12 @@ services:
       AGENTRUNTIME_IDLE_TIMEOUT: 60s # longer than any pause between the test's steps
   egress:
     environment:
-      AGENTRUNTIME_OPENCODE_URL: http://fakeai:8000
+      AGENTRUNTIME_OPENCODE_URL: https://fakeai:8000
   fakeai:
     image: node:26-bookworm-slim
     command: [node, /fakeai.mjs]
     volumes: [../test/e2e/fakeai.mjs:/fakeai.mjs:ro]
+    environment:
+      FAKEAI_CERT: ${FAKEAI_CERT}
+      FAKEAI_KEY: ${FAKEAI_KEY}
     networks: [outbound, gateway]

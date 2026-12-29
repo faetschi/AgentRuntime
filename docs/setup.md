@@ -267,7 +267,7 @@ AGENTRUNTIME_OIDC_CLIENT_SECRET=...
 - **Did people have local accounts before?** Those keep working next to the company account, also after someone leaves. Disable them: `ar user disable <name>`. Or turn off password login.
 - `AGENTRUNTIME_LOCAL_LOGIN=off` hides and refuses password login. If the provider is then down, nobody can log in. Admin commands still work on the server.
 - The issuer must be `https`, and the server must be able to reach it. A certificate from a public authority works as is.
-- **Certificate from your company's own authority?** Trusting it on the server is not enough, the container needs it too. Put the root certificate, as a `.pem` file, in a folder of its own, make it readable (`chmod 755` the folder, `chmod 644` the file), and set `AGENTRUNTIME_CA=/etc/ssl/agentruntime-ca` in `.env`. Otherwise the login page says the provider can't be reached, and the edge log says `certificate signed by unknown authority`. The AI gateway gets the same folder, for your own AI server; that part is not tested.
+- **Certificate from your company's own authority?** Set up [the authority](#company-certificate-authority) first. Otherwise the login page says the provider can't be reached.
 - If the provider is down, AgentRuntime still starts. Company login works again when the provider does.
 
 ### First login
@@ -507,6 +507,34 @@ Caddy does not notice changed files. After every replacement, also of a company 
 docker exec agentruntime-caddy caddy reload --config /etc/caddy/Caddyfile --force
 ```
 
+### Company certificate authority
+
+Many companies sign internal certificates themselves, or open and re-sign all HTTPS traffic in their firewall. Whatever doesn't know that authority then fails with `certificate signed by unknown authority`. Trusting it on the server is not enough: containers have their own lists.
+
+Put the root certificate, and intermediate ones if you have them, into `deploy/ca` in PEM format, then run the start command again:
+
+```bash
+cp company-root.pem deploy/ca/
+chmod 644 deploy/ca/company-root.pem
+docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --wait
+docker restart agentruntime-gateway      # only if you use the AI gateway
+```
+
+| Part | What it is for |
+|---|---|
+| `edge` | Company login |
+| `egress` | The connection to the AI provider |
+| AI gateway | The AI providers and your own AI server |
+| Instances | curl, Git, Node, npm, Python, pip, Go. Each instance has it after its next stop and start. |
+| Building the images | The downloads during the build |
+
+- It is added to the public authorities, not instead of them. Git ignores the files in the folder.
+- A Windows export is often not PEM. The build then stops and shows the command to convert it. It also stops if a private key is in the folder.
+- To replace or remove one, change the folder and run the same commands.
+- **Two places are outside AgentRuntime.** Docker itself downloads the base images, so if the firewall re-signs that traffic, the server must trust the authority too. On Ubuntu and Debian: copy the file to `/usr/local/share/ca-certificates/` with the ending `.crt`, run `sudo update-ca-certificates`, then `sudo systemctl restart docker`. And people's browsers must trust the authority of the [certificate](#certificate) you use, which company computers normally do.
+- Programs with a fixed list of their own, such as Java or a browser inside an instance, need their own setting.
+- A company proxy that must be used for all internet access is not supported yet.
+
 ### Disk
 
 **There is no disk limit per instance.** One person can fill the disk, and a full disk breaks everyone's instance. So:
@@ -551,6 +579,7 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 
 | You see | Likely cause |
 |---|---|
+| `certificate signed by unknown authority`, `self-signed certificate in certificate chain` or `unable to get local issuer certificate` | Your company's authority is missing, see [Company certificate authority](#company-certificate-authority) |
 | "The instance is not available right now" | See the manager's log. Often the instance image wasn't built. |
 | "Too many instances are running" | Raise `AGENTRUNTIME_MAX_RUNNING` or stop one |
 | "The server's disk is almost full" | See [Disk](#disk) |
@@ -579,4 +608,4 @@ docker network rm ar-n-it ar-n-alice
 docker volume rm ar-v-it ar-v-alice agentruntime-backups
 ```
 
-Do the same for every other instance that `docker volume ls` shows. With your own certificate or certificate authority, an empty `agentruntime_caddy-certs` or `agentruntime_company-ca` is left over; remove it the same way.
+Do the same for every other instance that `docker volume ls` shows. With your own certificate, an empty `agentruntime_caddy-certs` is left over; remove it the same way.

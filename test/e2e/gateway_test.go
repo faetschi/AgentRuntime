@@ -45,7 +45,7 @@ func testGateway(t *testing.T, ada *person) {
 		if name == "office" { // an OpenAI-compatible server of one's own; closed until it says which routes
 			custom = `,"custom_provider_config":{"base_provider_type":"openai"},"passthrough":{"allowed_routes":[{"methods":["POST"],"path":"/v1/chat/completions"}]}`
 		}
-		gatewayAPI(t, "POST", "/api/providers", `{"provider":"`+name+`","network_config":{"base_url":"http://fakeai:8000`+path+`","allow_private_network":true}`+custom+`}`)
+		gatewayAPI(t, "POST", "/api/providers", `{"provider":"`+name+`","network_config":{"base_url":"https://fakeai:8000`+path+`","allow_private_network":true}`+custom+`}`)
 		gatewayAPI(t, "POST", "/api/providers/"+name+"/keys", `{"name":"e2e-`+name+`","value":"real-provider-key","models":["*"],"weight":1}`)
 	}
 	virtualKey := func(name, dollars string) string {

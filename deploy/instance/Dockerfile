@@ -11,9 +11,19 @@ RUN apt-get update \
 COPY --from=go /usr/local/go /usr/local/go
 RUN ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/
 
+# The system's certificates and the company's own. Most tools read the system's list; these have a list of their own:
+# Node and npm, Python's requests, pip in a virtual environment, and programs that bring their own OpenSSL.
+COPY deploy/trust-ca.sh /
+RUN --mount=type=bind,source=deploy/ca,target=/ca sh /trust-ca.sh
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
+	REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+	PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
+	SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+
 # From a lock file, so every build gets the same dependencies.
 COPY deploy/instance/pi-roam/package.json deploy/instance/pi-roam/package-lock.json /opt/pi-roam/
-RUN cd /opt/pi-roam && npm ci --no-audit --no-fund && npm cache clean --force 	&& ln -s /opt/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js /usr/local/bin/pi-roam
+RUN cd /opt/pi-roam && npm ci --no-audit --no-fund && npm cache clean --force \
+	&& ln -s /opt/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js /usr/local/bin/pi-roam
 
 # uid and gid 1000: the manager starts the container as 1000:1000.
 RUN userdel -r node && useradd --create-home --uid 1000 --user-group --shell /bin/bash pi
