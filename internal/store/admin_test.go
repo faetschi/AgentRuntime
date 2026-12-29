@@ -88,7 +88,7 @@ func TestUpgradeFromCompanyLogin(t *testing.T) {
 	must(t, s.db.QueryRow(`PRAGMA user_version`).Scan(&version))
 	users, err := s.Users()
 	must(t, err)
-	if version != 2 || len(users) != 1 || users[0].Admin || !users[0].Company {
+	if version != len(migrations) || len(users) != 1 || users[0].Admin || !users[0].Company {
 		t.Fatal(version, users)
 	}
 	must(t, s.SetPlatformAdmin("cy", true))

@@ -15,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
@@ -29,6 +30,7 @@ const (
 	anthropicURL    = "https://api.anthropic.com"
 	gatewayURL      = "http://agentruntime-gateway:8080" // the optional AI gateway, see deploy/docker-compose.yml
 	tunnelIdle      = 30 * time.Minute
+	nameFor         = time.Minute // how long a looked-up instance name is used for the log
 )
 
 type egress struct {
@@ -41,13 +43,27 @@ type egress struct {
 	dial     dialFunc // public addresses only
 	aiDial   dialFunc // for OpenCode, which tests replace
 	gateway  dialFunc // unchecked, as the gateway is private; only ever dials gatewayURL
+
+	// What one instance may have at a time, so that it can't take the service from the others.
+	tunnels, requests, buffered limiter
+
+	namesMu sync.Mutex
+	names   map[netip.Addr]name
+}
+
+type name struct {
+	instance string
+	until    time.Time
 }
 
 func newEgress(secret keys.Secret, aiKeys aikeys.Store, upstreamOverride string, lookup lookupFunc, dial dialFunc) (*egress, error) {
 	e := &egress{
 		secret: secret, keys: aiKeys, idle: tunnelIdle,
 		lookup: lookup, reverse: net.DefaultResolver.LookupAddr,
-		dial: publicDialer(lookup, dial), gateway: dial,
+		dial: publicDialer(lookup, dial), gateway: dial, names: map[netip.Addr]name{},
+		tunnels:  limiter{max: maxTunnels},
+		requests: limiter{max: maxRequests},
+		buffered: limiter{max: maxBuffered},
 	}
 	e.aiDial = e.dial
 	raw := defaultUpstream
@@ -81,7 +97,11 @@ func Run(ctx context.Context) error {
 	servers := []*http.Server{server(proxyAddr, e.proxy()), server(aiAddr, e.ai())}
 	failed := make(chan error, len(servers))
 	for _, s := range servers {
-		go func() { failed <- s.ListenAndServe() }()
+		l, err := net.Listen("tcp", s.Addr)
+		if err != nil {
+			return err
+		}
+		go func() { failed <- s.Serve(&limitListener{Listener: l, conns: limiter{max: maxConns}}) }()
 	}
 	slog.Info("egress listening", "proxy", proxyAddr, "ai", aiAddr, "companyKey", company.Secret != "")
 	select {
@@ -126,6 +146,9 @@ func fail(w http.ResponseWriter, log *slog.Logger, err error) {
 	var no refused
 	if errors.As(err, &no) {
 		log.Warn("refused", "allowed", false, "reason", string(no))
+		if no == unresolved || no == notPublic {
+			no = "the name does not lead to a public address"
+		}
 		http.Error(w, "egress: "+string(no), http.StatusForbidden)
 		return
 	}
@@ -158,6 +181,13 @@ func (e *egress) proxy() http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log := slog.With("instance", e.instanceAt(r), "client", clientIP(r).String(), "host", r.URL.Host)
+		from := clientIP(r).String()
+		if !e.tunnels.take(from, 1) {
+			log.Warn("refused", "allowed", false, "reason", "too many connections at once")
+			http.Error(w, "egress: too many connections at once", http.StatusTooManyRequests)
+			return
+		}
+		defer e.tunnels.give(from, 1)
 		if r.Method == http.MethodConnect {
 			e.tunnel(w, r, log)
 			return
@@ -230,9 +260,24 @@ func clientIP(r *http.Request) netip.Addr {
 
 // instanceAt names the calling instance for the log only; Docker answers reverse lookups with "<container>.<network>.".
 func (e *egress) instanceAt(r *http.Request) string {
+	addr := clientIP(r)
+	e.namesMu.Lock()
+	known, ok := e.names[addr]
+	e.namesMu.Unlock()
+	if ok && time.Now().Before(known.until) {
+		return known.instance
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 	defer cancel()
-	names, _ := e.reverse(ctx, clientIP(r).String())
+	instance := e.reverseName(ctx, addr)
+	e.namesMu.Lock()
+	e.names[addr] = name{instance, time.Now().Add(nameFor)}
+	e.namesMu.Unlock()
+	return instance
+}
+
+func (e *egress) reverseName(ctx context.Context, addr netip.Addr) string {
+	names, _ := e.reverse(ctx, addr.String())
 	for _, n := range names {
 		label, _, _ := strings.Cut(n, ".")
 		if id, ok := strings.CutPrefix(label, managerapi.ContainerName("")); ok && keys.ValidInstanceID(id) {
@@ -244,8 +289,9 @@ func (e *egress) instanceAt(r *http.Request) string {
 
 // AI, port 3129.
 
+// Exact paths only, and only POST: nothing lists, reads, cancels or deletes what others stored under the same key.
 var (
-	googlePath = regexp.MustCompile(`^/models/[^/:]+:[A-Za-z]+$`)
+	googlePath = regexp.MustCompile(`^/models/[^/:]+:(generateContent|streamGenerateContent|countTokens)$`)
 	// Through the gateway, only what it counts into budgets: no batches, no stored answers of other teams.
 	gatewayPath   = regexp.MustCompile(`^(anthropic/v1/messages(/count_tokens)?|openai/(chat/completions|responses(/compact)?)|google/models/[^/:]+:(generateContent|streamGenerateContent|countTokens))$`)
 	gatewayRoutes = map[string]string{"anthropic": "/anthropic_passthrough", "openai": "/openai_passthrough/v1", "google": "/genai_passthrough/v1beta"}
@@ -255,14 +301,14 @@ var (
 func route(path string) (provider, target string, ok bool) {
 	provider, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	rest = "/" + rest
-	under := func(p string) bool { return rest == p || strings.HasPrefix(rest, p+"/") }
+	messages := rest == "/v1/messages" || rest == "/v1/messages/count_tokens"
 	prefix := ""
 	switch provider {
 	case aikeys.Gateway:
 		api, below, _ := strings.Cut(rest[1:], "/")
 		return provider, gatewayRoutes[api] + "/" + below, gatewayPath.MatchString(rest[1:])
 	case aikeys.Anthropic:
-		return provider, rest, under("/v1/messages")
+		return provider, rest, messages
 	case aikeys.OpenCode:
 	case aikeys.OpenCodeGo:
 		prefix = "/go"
@@ -270,9 +316,9 @@ func route(path string) (provider, target string, ok bool) {
 		return "", "", false
 	}
 	switch {
-	case under("/v1/messages"):
+	case messages:
 		return provider, prefix + "/anthropic" + rest, true
-	case rest == "/chat/completions" || under("/responses"):
+	case rest == "/chat/completions" || rest == "/responses" || rest == "/responses/compact":
 		return provider, prefix + "/openai/v1" + rest, true
 	case rest == "/systemone": // classifier models
 		return provider, prefix + "/systemone/v1" + rest, true
@@ -282,7 +328,7 @@ func route(path string) (provider, target string, ok bool) {
 	return "", "", false
 }
 
-// safePath refuses everything an upstream could read as leaving the allowed prefix.
+// safePath refuses everything an upstream could read as leaving the allowed path.
 func safePath(escaped string) bool {
 	if strings.ContainsAny(escaped, `%\;`) {
 		return false
@@ -369,7 +415,7 @@ func (e *egress) ai() http.Handler {
 			provider, target, known = route(r.URL.Path)
 		}
 		// Over a WebSocket, requests would pass the gateway's budgets uncounted.
-		if !known || r.Method == http.MethodConnect || r.URL.IsAbs() || provider == aikeys.Gateway && r.Header.Get("Upgrade") != "" {
+		if !known || r.Method != http.MethodPost || r.URL.IsAbs() || provider == aikeys.Gateway && r.Header.Get("Upgrade") != "" {
 			deny(http.StatusNotFound, "no such AI route")
 			return
 		}
@@ -400,6 +446,16 @@ func (e *egress) ai() http.Handler {
 			deny(http.StatusServiceUnavailable, "this instance's AI key changed to another provider: stop and open the instance again")
 			return
 		}
+		if !e.requests.take(instance, 1) {
+			deny(http.StatusTooManyRequests, "too many AI requests at once")
+			return
+		}
+		defer e.requests.give(instance, 1)
+		done, ok := e.checkBody(w, r, log, instance, key)
+		if !ok {
+			return
+		}
+		defer done()
 		upstream, tr := e.upstream, openCode
 		switch provider {
 		case aikeys.Anthropic:

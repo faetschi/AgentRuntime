@@ -147,7 +147,12 @@ class Person {
 	// From the portal's button to a signed-in Pi Roam connection.
 	async open(id) {
 		const host = `${id}.${DOMAIN}`;
-		const page = await this.form(`/open/${id}`);
+		let page = await this.form(`/open/${id}`);
+		// A start that takes longer shows a page that reloads itself until the instance is ready.
+		for (const until = now() + 180_000; page.text.includes('http-equiv="refresh"') && now() < until; ) {
+			await sleep(2000);
+			page = await this.request("GET", DOMAIN, `/open/${id}`);
+		}
 		const form = page.text.match(/name="t" value="([A-Z0-9]+)"/);
 		if (!form) throw new Error(`open ${id}: ${page.status} ${page.text.match(/<h1>(.*?)<\/h1>/)?.[1]}`);
 		const entered = await this.form("/_agentruntime/enter", `t=${form[1]}`, host);

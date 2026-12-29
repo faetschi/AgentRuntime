@@ -10,10 +10,15 @@ x-hardened: &hardened
 
 x-control: &control
   <<: *hardened
+  mem_limit: 512m
   image: agentruntime:dev
   build:
     context: ..
     dockerfile: deploy/Dockerfile
+
+# Well above what they use with 60 people, so that a runaway one can't take the server down.
+x-memory: &memory
+  GOMEMLIMIT: 400MiB
 
 x-health: &health
   interval: 30s
@@ -28,6 +33,7 @@ services:
     <<: *hardened
     image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     container_name: agentruntime-caddy
+    mem_limit: 512m
     cap_add: [NET_BIND_SERVICE]
     ports:
       - "${AGENTRUNTIME_HTTPS_PORT:-443}:443"
@@ -36,6 +42,7 @@ services:
       AGENTRUNTIME_DOMAIN: ${AGENTRUNTIME_DOMAIN:-agentruntime.localhost}
       AGENTRUNTIME_HTTPS_PORT: ${AGENTRUNTIME_HTTPS_PORT:-443}
       AGENTRUNTIME_TLS: ${AGENTRUNTIME_TLS:-internal}
+      <<: *memory
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ${AGENTRUNTIME_CERTS:-caddy-certs}:/certs:ro
@@ -53,7 +60,7 @@ services:
     command: [edge]
     stop_grace_period: 20s # let a check with the identity provider save its new token
     environment:
-      <<: *secret
+      <<: [*secret, *memory]
       AGENTRUNTIME_DOMAIN: ${AGENTRUNTIME_DOMAIN:-agentruntime.localhost}
       AGENTRUNTIME_HTTPS_PORT: ${AGENTRUNTIME_HTTPS_PORT:-443}
       AGENTRUNTIME_IDLE_TIMEOUT: ${AGENTRUNTIME_IDLE_TIMEOUT:-15m}
@@ -76,7 +83,7 @@ services:
     stop_grace_period: 2m # let a running backup or start finish
     user: "0:10001"
     environment:
-      <<: *secret
+      <<: [*secret, *memory]
       AGENTRUNTIME_INSTANCE_IMAGE: ${AGENTRUNTIME_INSTANCE_IMAGE:-agentruntime-instance:dev}
       AGENTRUNTIME_MAX_RUNNING: ${AGENTRUNTIME_MAX_RUNNING:-20}
       AGENTRUNTIME_INSTANCE_MEMORY_MB: ${AGENTRUNTIME_INSTANCE_MEMORY_MB:-4096}
@@ -97,7 +104,7 @@ services:
     container_name: agentruntime-egress
     command: [egress]
     environment:
-      <<: *secret
+      <<: [*secret, *memory]
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
       AGENTRUNTIME_OPENCODE_PLAN: ${AGENTRUNTIME_OPENCODE_PLAN:-zen}
     volumes: [keys:/keys]

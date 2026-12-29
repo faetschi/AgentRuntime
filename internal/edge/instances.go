@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,13 +20,18 @@ import (
 
 var errStopped = errors.New("the instance is stopped")
 
+// After this many idle checks in a row that can't count the workers, an instance nobody is connected to is stopped.
+const unreadChecks = 3
+
 type instance struct {
-	// mu serialises start, sync and stop, and guards the next three.
+	// mu serialises start, sync and stop, and guards the next five.
 	mu      sync.Mutex
 	started string // StartedAt of the run that was last synced, "" when not known to be synced
 	synced  string // the member list that run was told
 	retryAt time.Time
 	kept    time.Time // when a keep-running instance is next checked
+	run     int64     // the store's Run when started was last confirmed
+	unread  int       // idle checks in a row that could not count the workers
 
 	// guarded by edge.mu
 	conns  map[*conn]struct{}
@@ -75,6 +81,7 @@ func (e *edge) admit(ctx context.Context, id string, wake bool) error {
 	defer i.mu.Unlock()
 	err := e.admitLocked(ctx, i, id, wake)
 	if err == nil {
+		i.unread = 0
 		e.touch(i)
 	}
 	return err
@@ -86,8 +93,14 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 		return err
 	}
 	list := strings.Join(members, ",") + "|" + strings.Join(admins, ",")
-	// A page visit asks the manager every time, so a restart behind our back is noticed.
-	if !wake && i.started != "" && i.synced == list {
+	// Read before asking the manager, so a restart that begins meanwhile is noticed next time.
+	run, err := e.store.Run(id)
+	if err != nil {
+		return err
+	}
+	// Waking asks the manager every time, so a restart behind our back is noticed. A restart by the admin page or a
+	// command, another process, shows in run, which is odd while it goes on.
+	if !wake && i.started != "" && i.synced == list && run == i.run && run%2 == 0 {
 		return nil
 	}
 	status, err := e.manager.Status(ctx, id)
@@ -112,13 +125,14 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 			}
 		}
 	} else if list == i.synced {
+		i.run = run
 		return nil
 	}
 	i.started = ""
 	if err := e.sync(ctx, id, members, admins); err != nil {
 		return fmt.Errorf("sync: %w", err)
 	}
-	i.started, i.synced = status.StartedAt, list
+	i.started, i.synced, i.run = status.StartedAt, list, run
 	return nil
 }
 
@@ -236,10 +250,32 @@ func (e *edge) maintain(ctx context.Context) {
 		}
 	}
 	e.mu.Unlock()
+	// One question for all that are due, so those known to be stopped are not asked about one by one.
+	var states map[string]managerapi.Status
+	var listErr error
+	asked := slices.ContainsFunc(all, func(in store.Instance) bool { return !in.KeepRunning && e.idleFor(e.instance(in.ID)) })
+	if asked {
+		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		states, listErr = e.manager.List(listCtx)
+		cancel()
+		if listErr != nil {
+			slog.Error("listing instance states", "error", listErr)
+		}
+	}
 	for _, in := range all {
 		// Every instance gets an entry, so ones left running by an earlier edge are stopped too.
 		i := e.instance(in.ID)
 		if !i.mu.TryLock() {
+			continue
+		}
+		// One that became due only after the question waits for the next tick.
+		idle := asked && !in.KeepRunning && e.idleFor(i)
+		if idle && (listErr != nil || states[in.ID].State != managerapi.Running) {
+			if listErr == nil {
+				i.started, i.unread = "", 0
+			}
+			e.touch(i)
+			i.mu.Unlock()
 			continue
 		}
 		go func() {
@@ -247,7 +283,7 @@ func (e *edge) maintain(ctx context.Context) {
 			// A hung manager must not keep the instance locked. A clean stop takes up to 90 s.
 			ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
-			if !in.KeepRunning && e.idleFor(i) {
+			if idle {
 				e.stopIdle(ctx, i, in.ID)
 				return
 			}
@@ -279,11 +315,23 @@ func (e *edge) stopIdle(ctx context.Context, i *instance, id string) {
 		i.started = ""
 		return
 	}
-	// -1 means unknown, which counts as busy. A request may have arrived and be waiting for i.mu.
-	if status.Workers != 0 || e.open(i) != 0 {
+	// A request may have arrived and be waiting for i.mu.
+	switch {
+	case e.open(i) != 0:
+		i.unread = 0
 		return
+	case status.Workers > 0:
+		i.unread = 0
+		slog.Info("instance kept running: busy", "instance", id, "workers", status.Workers)
+		return
+	case status.Workers < 0:
+		// Unknown counts as busy, but not for ever: that would hold a place among the running ones.
+		if i.unread++; i.unread < unreadChecks {
+			return
+		}
+		slog.Warn("stopping an instance nobody is connected to, as its workers can't be read", "instance", id)
 	}
-	i.started = ""
+	i.started, i.unread = "", 0
 	if _, err := e.manager.Stop(ctx, id); err != nil {
 		slog.Error("stopping idle instance", "instance", id, "error", err)
 		return

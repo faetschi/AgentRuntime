@@ -2,11 +2,13 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -30,6 +32,8 @@ type config struct {
 	backupVolume string
 	edge, egress string // container names
 	aiKeys       aikeys.Store
+	disk         func() (free, total int64, err error) // of Docker's data disk; nil when not watched
+	helperTime   time.Duration                         // 0 means helperTimeout
 	maxRunning   int
 	memory       int64
 	nanoCPUs     int64
@@ -42,7 +46,7 @@ type manager struct {
 	docker *client.Client
 	secret keys.Secret
 
-	locks     sync.Map // instance ID -> *sync.Mutex
+	locks     sync.Map // instance ID -> chan struct{} holding one
 	networkMu sync.Mutex
 	startMu   sync.Mutex
 }
@@ -100,6 +104,8 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	defer docker.Close()
+	// The keys folder is a Docker volume, so its filesystem is the one all instance data is on.
+	cfg.disk = func() (int64, int64, error) { return diskSpace(aikeys.Dir) }
 	m := &manager{config: cfg, docker: docker, secret: secret}
 	if err := m.removeHelpers(ctx); err != nil {
 		return fmt.Errorf("docker: %w", err)
@@ -138,13 +144,26 @@ func (m *manager) handler() http.Handler {
 				reply(w, http.StatusBadRequest, &managerapi.Error{Code: managerapi.CodeInvalid, Message: "invalid instance ID"})
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+			// Read before waiting for the lock: only then does the server notice that the caller has gone.
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+			if err != nil {
+				reply(w, http.StatusBadRequest, &managerapi.Error{Code: managerapi.CodeInvalid, Message: "invalid request"})
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), opTimeout)
 			defer cancel()
 			if r.Method != http.MethodGet || r.URL.Query().Has("workers") {
 				lock := m.lock(id)
-				lock.Lock()
-				defer lock.Unlock()
+				select {
+				case lock <- struct{}{}:
+				case <-r.Context().Done():
+					return
+				}
+				defer func() { <-lock }()
+				if r.Context().Err() != nil { // both were ready
+					return
+				}
 			}
 			out, err := op(ctx, id, r)
 			var refusal *managerapi.Error
@@ -186,8 +205,18 @@ func (m *manager) handler() http.Handler {
 		return struct{}{}, m.restore(ctx, id, in.File)
 	})
 
+	api.HandleFunc("GET /v1/instances", func(w http.ResponseWriter, r *http.Request) {
+		out, err := m.list(r.Context())
+		if err != nil {
+			slog.Error("failed", "call", r.Pattern, "error", err)
+			reply(w, http.StatusInternalServerError, &managerapi.Error{Code: managerapi.CodeInternal, Message: "internal error, see the manager log"})
+			return
+		}
+		reply(w, http.StatusOK, out)
+	})
 	api.HandleFunc("GET /v1/limits", func(w http.ResponseWriter, _ *http.Request) {
-		reply(w, http.StatusOK, managerapi.Limits{MaxRunning: m.maxRunning})
+		free, total := m.diskNow()
+		reply(w, http.StatusOK, managerapi.Limits{MaxRunning: m.maxRunning, DiskFree: free, DiskTotal: total})
 	})
 
 	want := []byte("Bearer " + m.secret.Manager())
@@ -203,9 +232,33 @@ func (m *manager) handler() http.Handler {
 	return root
 }
 
-func (m *manager) lock(id string) *sync.Mutex {
-	l, _ := m.locks.LoadOrStore(id, new(sync.Mutex))
-	return l.(*sync.Mutex)
+func (m *manager) lock(id string) chan struct{} {
+	l, _ := m.locks.LoadOrStore(id, make(chan struct{}, 1))
+	return l.(chan struct{})
+}
+
+// diskNow is 0, 0 when unknown.
+func (m *manager) diskNow() (free, total int64) {
+	if m.disk == nil {
+		return 0, 0
+	}
+	free, total, err := m.disk()
+	if err != nil {
+		slog.Warn("cannot read the free disk space", "error", err)
+		return 0, 0
+	}
+	return free, total
+}
+
+// diskFull refuses what would write much when the disk is nearly full: a full disk breaks everyone's instance.
+func (m *manager) diskFull() error {
+	free, total := m.diskNow()
+	need := min(total/20, 5<<30)
+	if total == 0 || free >= need {
+		return nil
+	}
+	return &managerapi.Error{Status: http.StatusServiceUnavailable, Code: managerapi.CodeDisk, Message: fmt.Sprintf(
+		"the server is nearly out of disk space (%.1f GB free, %.1f GB needed); tell an administrator", float64(free)/(1<<30), float64(need)/(1<<30))}
 }
 
 func reply(w http.ResponseWriter, status int, v any) {

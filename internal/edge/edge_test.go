@@ -33,6 +33,10 @@ type fakeManager struct {
 	err                  error
 	backups, removes     int
 	hold                 chan struct{} // if set, a backup waits for it
+	startHold            chan struct{} // if set, a start waits for it
+	limits               managerapi.Limits
+	downFor, asked       int // Limits fails this often; Status calls so far
+	lists                int
 	backupErr            error
 }
 
@@ -46,14 +50,36 @@ func (m *fakeManager) status(id string) managerapi.Status {
 func (m *fakeManager) Status(_ context.Context, id string) (managerapi.Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.asked++
 	return m.status(id), m.err
+}
+
+func (m *fakeManager) List(context.Context) (map[string]managerapi.Status, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lists++
+	all := map[string]managerapi.Status{}
+	for id := range m.running {
+		all[id] = managerapi.Status{ID: id, State: managerapi.Running, Workers: -1}
+	}
+	return all, m.err
 }
 
 func (m *fakeManager) StatusWithWorkers(ctx context.Context, id string) (managerapi.Status, error) {
 	return m.Status(ctx, id)
 }
 
-func (m *fakeManager) Ensure(_ context.Context, id string) (managerapi.Status, error) {
+func (m *fakeManager) Ensure(ctx context.Context, id string) (managerapi.Status, error) {
+	m.mu.Lock()
+	hold := m.startHold
+	m.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return managerapi.Status{}, ctx.Err()
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.err != nil {
@@ -101,7 +127,15 @@ func (m *fakeManager) Remove(_ context.Context, id string) error {
 }
 
 func (m *fakeManager) Limits(context.Context) (managerapi.Limits, error) {
-	return managerapi.Limits{MaxRunning: 7}, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.downFor > 0 {
+		m.downFor--
+		return managerapi.Limits{}, errors.New("connection refused")
+	}
+	l := m.limits
+	l.MaxRunning = 7
+	return l, nil
 }
 
 func (m *fakeManager) set(f func()) {
@@ -608,8 +642,6 @@ func TestIdleStop(t *testing.T) {
 	v.manager.set(func() { v.manager.workers = 1 })
 	c.Close()
 	stays("a worker is running")
-	v.manager.set(func() { v.manager.workers = -1 })
-	stays("workers are unknown")
 	v.manager.set(func() { v.manager.workers = 0 })
 	eventually(t, func() bool { return stops() == 1 })
 

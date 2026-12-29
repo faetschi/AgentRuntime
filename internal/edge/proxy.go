@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -20,6 +21,7 @@ const (
 	internalHost   = "pi.agentruntime.internal"
 	bridgePath     = "/_pi-roam/sign-in/agentruntime/"
 	enterPath      = "/_agentruntime/enter"
+	stylePath      = "/_agentruntime/style.css"
 	cookiePrefix   = "__Host-agentruntime"
 	portalCookie   = cookiePrefix
 	instanceCookie = cookiePrefix + "-instance"
@@ -60,6 +62,11 @@ func (e *edge) serveInstance(w http.ResponseWriter, r *http.Request, id string) 
 	// Posted by the portal's page only: a ticket in a link someone sent would sign the reader in as the sender.
 	if r.URL.Path == enterPath && r.Method == http.MethodPost && r.Header.Get("Origin") == "https://"+e.host {
 		e.enter(w, r, id)
+		return
+	}
+	// For the starting page, which is shown before the instance can serve anything.
+	if r.URL.Path == stylePath && r.Method == http.MethodGet {
+		serveStyle(w, r)
 		return
 	}
 	origin := "https://" + id + "." + e.host
@@ -105,7 +112,22 @@ func (e *edge) serveInstance(w http.ResponseWriter, r *http.Request, id string) 
 		e.touch(i)
 	}()
 
-	if err := e.admit(ctx, id, pageVisit(r)); err != nil {
+	if pageVisit(r) {
+		// A failed start is kept a while, so the page's refresh shows it instead of starting over.
+		s := e.startInstance(id, 10*time.Second)
+		if !e.await(ctx, s) {
+			h := w.Header()
+			h.Set("Content-Security-Policy", e.csp("'none'"))
+			h.Set("Cache-Control", "no-store")
+			render(w, http.StatusOK, "starting", "")
+			return
+		}
+		if s.err != nil {
+			e.unavailable(w, id, s.err)
+			return
+		}
+	}
+	if err := e.admit(ctx, id, false); err != nil {
 		e.unavailable(w, id, err)
 		return
 	}
@@ -128,8 +150,13 @@ func (e *edge) unavailable(w http.ResponseWriter, id string, err error) {
 
 func unavailableMessage(err error) string {
 	var refused *managerapi.Error
-	if errors.As(err, &refused) && refused.Code == managerapi.CodeCapacity {
-		return "Too many instances are running right now. Try again later."
+	if errors.As(err, &refused) {
+		switch refused.Code {
+		case managerapi.CodeCapacity:
+			return "Too many instances are running right now. Try again later."
+		case managerapi.CodeDisk:
+			return "The server's disk is almost full, so the instance can't start. Tell your administrator."
+		}
 	}
 	return "The instance is not available right now. Try again in a moment."
 }
@@ -164,7 +191,11 @@ func (e *edge) enter(w http.ResponseWriter, r *http.Request, id string) {
 	http.Redirect(w, r, bridgePath+"#"+note.Login(e.secret.Bridge(id), id, member.ID, member.Display, role), http.StatusSeeOther)
 }
 
-var transport = &http.Transport{DisableCompression: true, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 16}
+// The dial timeout: an instance that is gone must not hang a request. No proxy from the environment.
+var transport = &http.Transport{
+	DialContext:        (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	DisableCompression: true, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 16,
+}
 
 func (e *edge) proxy(id, origin string) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{

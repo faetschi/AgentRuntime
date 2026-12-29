@@ -66,6 +66,18 @@ func TestKeys(t *testing.T) {
 	want("marketing", "office", "secret-new")
 	must(s.Assign("it", Default))
 	want("it", Default, "company")
+	// a deleted instance's assignment goes too, and nothing is left that would stop the key's removal
+	must(s.Assign("gone", "lab"))
+	must(s.Unassign("gone"))
+	must(s.Unassign("gone"))
+	want("gone", Default, "company")
+	if reopen, err := s.Reassign("bob", None); err != nil || !reopen {
+		t.Fatal(reopen, err)
+	}
+	if reopen, err := s.Reassign("bob", None); err != nil || reopen {
+		t.Fatal("nothing changed:", reopen, err)
+	}
+	must(s.Unassign("bob"))
 	must(s.Remove("lab"))
 
 	list, err := s.List()

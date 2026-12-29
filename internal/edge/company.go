@@ -3,11 +3,13 @@ package edge
 // Company login with OpenID Connect, and the check that the people it let in still may be here.
 
 import (
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +17,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,10 +28,10 @@ import (
 )
 
 const (
-	loginCookie   = cookiePrefix + "-login" // binds a started login to the browser
-	loginLifetime = 10 * time.Minute
-	maxLogins     = 10000
-	googleIssuer  = "https://accounts.google.com"
+	loginCookie      = cookiePrefix + "-login-" // then the state: a started login, held by the browser alone
+	loginLifetime    = 10 * time.Minute
+	loginsPerBrowser = 5
+	googleIssuer     = "https://accounts.google.com"
 )
 
 type companySettings struct {
@@ -38,25 +41,23 @@ type companySettings struct {
 
 type company struct {
 	client *http.Client
-	seal   cipher.AEAD
+	seal   cipher.AEAD // refresh tokens in the database
+	logins cipher.AEAD // login cookies; its key lasts as long as the process
 
 	mu       sync.Mutex // guards the discovery result
 	oauth    *oauth2.Config
 	verifier *oidc.IDTokenVerifier
 	failed   time.Time
 	err      error
-
-	pmu     sync.Mutex
-	pending map[string]pendingLogin // by state
 }
 
+// pendingLogin is what edge needs when the provider's answer comes. It is in the browser's cookie, sealed.
 type pendingLogin struct {
-	browser         [sha256.Size]byte
-	nonce, verifier string
-	expires         time.Time
+	Nonce, Verifier string
+	Expires         int64 // Unix nanoseconds
 }
 
-func newCompany(key []byte) *company {
+func newAEAD(key []byte) cipher.AEAD {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		panic(err) // the key has 32 bytes
@@ -65,7 +66,60 @@ func newCompany(key []byte) *company {
 	if err != nil {
 		panic(err)
 	}
-	return &company{client: &http.Client{Timeout: 10 * time.Second}, seal: seal, pending: map[string]pendingLogin{}}
+	return seal
+}
+
+func newCompany(key []byte) *company {
+	own := make([]byte, 32)
+	rand.Read(own)
+	return &company{client: &http.Client{Timeout: 10 * time.Second}, seal: newAEAD(key), logins: newAEAD(own)}
+}
+
+// The state is bound in, so a cookie does not serve for another login.
+func (c *company) sealLogin(state string, l pendingLogin) string {
+	b, err := json.Marshal(l)
+	if err != nil {
+		panic(err) // strings and a number
+	}
+	return base64.RawURLEncoding.EncodeToString(c.logins.Seal(nil, nil, b, []byte(state)))
+}
+
+func (c *company) openLogin(state, value string) (l pendingLogin, ok bool) {
+	sealed, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return l, false
+	}
+	b, err := c.logins.Open(nil, nil, sealed, []byte(state))
+	if err != nil || json.Unmarshal(b, &l) != nil {
+		return l, false
+	}
+	return l, time.Now().UnixNano() < l.Expires
+}
+
+// dropLogins makes room for one more: a browser keeps its newest started logins, one per tab.
+func (c *company) dropLogins(w http.ResponseWriter, r *http.Request) {
+	type started struct {
+		name    string
+		expires int64
+	}
+	var live []started
+	for _, k := range r.Cookies() {
+		state, ok := strings.CutPrefix(k.Name, loginCookie)
+		if !ok {
+			continue
+		}
+		if l, ok := c.openLogin(state, k.Value); ok {
+			live = append(live, started{k.Name, l.Expires})
+		} else {
+			setCookie(w, k.Name, "", -1)
+		}
+	}
+	// A browser sends the older first, which settles two started within one tick of the clock.
+	slices.Reverse(live)
+	slices.SortStableFunc(live, func(a, b started) int { return cmp.Compare(b.expires, a.expires) })
+	for _, old := range live[min(len(live), loginsPerBrowser-1):] {
+		setCookie(w, old.name, "", -1)
+	}
 }
 
 // discover asks the provider for its endpoints once it is needed, so edge starts while the provider is down.
@@ -120,64 +174,17 @@ func (e *edge) startCompanyLogin(w http.ResponseWriter, r *http.Request) {
 		e.loginPage(w, http.StatusServiceUnavailable, unreachable)
 		return
 	}
-	// One value per browser, so logins started in two tabs both work.
-	var browser string
-	if c, err := r.Cookie(loginCookie); err == nil && len(c.Value) == 26 {
-		browser = c.Value
-	} else {
-		browser = rand.Text()
-	}
+	// Nothing is kept here, so whoever starts logins without end fills no memory and displaces nobody.
+	e.sso.dropLogins(w, r)
 	state := rand.Text()
-	login := pendingLogin{sha256.Sum256([]byte(browser)), rand.Text(), oauth2.GenerateVerifier(), time.Now().Add(loginLifetime)}
-	e.sso.add(state, login)
-	setCookie(w, loginCookie, browser, int(loginLifetime.Seconds()))
-	options := []oauth2.AuthCodeOption{oidc.Nonce(login.nonce), oauth2.S256ChallengeOption(login.verifier)}
+	login := pendingLogin{rand.Text(), oauth2.GenerateVerifier(), time.Now().Add(loginLifetime).UnixNano()}
+	setCookie(w, loginCookie+state, e.sso.sealLogin(state, login), int(loginLifetime.Seconds()))
+	options := []oauth2.AuthCodeOption{oidc.Nonce(login.Nonce), oauth2.S256ChallengeOption(login.Verifier)}
 	if e.company.issuer == googleIssuer {
 		// Google's way to a refresh token: it has no offline_access, and gives one only with consent.
 		options = append(options, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
 	}
 	http.Redirect(w, r, oauth.AuthCodeURL(state, options...), http.StatusSeeOther)
-}
-
-func (c *company) add(state string, login pendingLogin) {
-	c.pmu.Lock()
-	defer c.pmu.Unlock()
-	if len(c.pending) >= maxLogins {
-		now := time.Now()
-		for s, p := range c.pending {
-			if now.After(p.expires) {
-				delete(c.pending, s)
-			}
-		}
-	}
-	// shortcut: a flood of started logins pushes out real ones; limit per address if that ever happens.
-	for s := range c.pending {
-		if len(c.pending) < maxLogins {
-			break
-		}
-		delete(c.pending, s)
-	}
-	c.pending[state] = login
-}
-
-// take uses up the login with this state, if the browser is the one that started it.
-func (c *company) take(state, browser string) (pendingLogin, string) {
-	c.pmu.Lock()
-	defer c.pmu.Unlock()
-	p, ok := c.pending[state]
-	switch {
-	case browser == "":
-		return p, "no login cookie"
-	case !ok:
-		return p, "unknown or used state"
-	case p.browser != sha256.Sum256([]byte(browser)):
-		return p, "state of another browser"
-	}
-	delete(c.pending, state)
-	if time.Now().After(p.expires) {
-		return p, "login took too long"
-	}
-	return p, ""
 }
 
 var errorCode = regexp.MustCompile(`^[a-z_]{1,40}$`)
@@ -195,29 +202,30 @@ func quiet(err error) string {
 	return "unexpected answer from the token endpoint"
 }
 
-// refuse answers a failed company login and records why. reason must not contain anything secret.
-func (e *edge) refuse(w http.ResponseWriter, status int, actor, reason, message string) {
+// refuse answers a failed company login of someone not yet known. Only the service log hears of it: the audit
+// log can't be shortened, and anyone could fill the disk with these. reason must not contain anything secret.
+func (e *edge) refuse(w http.ResponseWriter, status int, reason, message string) {
 	slog.Warn("company login failed", "reason", reason)
-	if err := e.store.Audit(actor, "company login failed", reason); err != nil {
-		fail(w, err)
-		return
-	}
 	e.loginPage(w, status, message)
 }
 
+// companyCallback takes the provider's answer. It is used once without memory here: the answer deletes the login's
+// cookie, and the provider redeems a code once, bound to the cookie's PKCE verifier and nonce.
 func (e *edge) companyCallback(w http.ResponseWriter, r *http.Request) {
 	const again = "Company login failed. Try again."
-	refuse := func(reason string) { e.refuse(w, http.StatusUnauthorized, "?", reason, again) }
+	refuse := func(reason string) { e.refuse(w, http.StatusUnauthorized, reason, again) }
 	q := r.URL.Query()
-	var browser string
-	if c, err := r.Cookie(loginCookie); err == nil {
-		browser = c.Value
+	state := q.Get("state")
+	var login pendingLogin
+	var ok bool
+	// The cookie makes it this browser's login: another's answer, sent as a link, finds none.
+	c, err := r.Cookie(loginCookie + state)
+	if err == nil {
+		login, ok = e.sso.openLogin(state, c.Value)
+		setCookie(w, loginCookie+state, "", -1)
 	}
-	login, problem := e.sso.take(q.Get("state"), browser)
-	if problem != "" {
-		// Not in the audit log, which nobody can shorten: anyone could fill the disk with these.
-		slog.Warn("company login failed", "reason", problem)
-		e.loginPage(w, http.StatusUnauthorized, again)
+	if !ok {
+		refuse("no started login of this browser for this state, or it took too long")
 		return
 	}
 	if iss := q.Get("iss"); iss != "" && iss != e.company.issuer {
@@ -233,12 +241,12 @@ func (e *edge) companyCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	oauth, verifier, err := e.discover()
 	if err != nil {
-		e.refuse(w, http.StatusServiceUnavailable, "?", "provider unreachable", unreachable)
+		e.refuse(w, http.StatusServiceUnavailable, "provider unreachable", unreachable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(oidc.ClientContext(r.Context(), e.sso.client), 15*time.Second)
 	defer cancel()
-	token, err := oauth.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(login.verifier))
+	token, err := oauth.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(login.Verifier))
 	if err != nil {
 		refuse("code exchange: " + quiet(err))
 		return
@@ -250,7 +258,7 @@ func (e *edge) companyCallback(w http.ResponseWriter, r *http.Request) {
 		refuse("invalid ID token")
 		return
 	}
-	if id.Nonce != login.nonce {
+	if id.Nonce != login.Nonce {
 		refuse("wrong nonce")
 		return
 	}
@@ -272,7 +280,11 @@ func (e *edge) companyCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.Disabled {
-		e.refuse(w, http.StatusForbidden, user.Name, "user disabled", "Your account is disabled. Ask your administrator.")
+		if err := e.store.Audit(user.Name, "company login failed", "user disabled"); err != nil {
+			fail(w, err)
+			return
+		}
+		e.refuse(w, http.StatusForbidden, "user disabled", "Your account is disabled. Ask your administrator.")
 		return
 	}
 	session, err := e.startSession(w, r, user)
@@ -306,7 +318,6 @@ func (c *company) openToken(sealed []byte, user string) (string, error) {
 // checkCompany asks the provider about the sessions that are due. A refusal ends the person's sessions;
 // anything else, such as a provider that is down, leaves them to run out.
 func (e *edge) checkCompany(ctx context.Context) {
-	// First, as asking for the due sessions marks them checked.
 	oauth, _, err := e.discover()
 	if err != nil {
 		slog.Warn("the company login service can't be reached, its sessions stay until they run out", "error", err)
@@ -333,6 +344,10 @@ func (e *edge) checkCompany(ctx context.Context) {
 }
 
 func (e *edge) refresh(oauth *oauth2.Config, s store.Refresh) {
+	if err := e.store.Checked(s.Session); err != nil {
+		slog.Error("company sessions", "user", s.Name, "error", err)
+		return
+	}
 	old, err := e.sso.openToken(s.Token, s.User)
 	if err != nil {
 		slog.Error("can't decrypt a refresh token, was AGENTRUNTIME_SECRET changed?", "user", s.Name)

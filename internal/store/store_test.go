@@ -2,10 +2,12 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -150,16 +152,23 @@ CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 
 CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'audit log is append only'); END;
 `
 
+// From a database of every earlier version, with what it held.
 func TestUpgrade(t *testing.T) {
+	for from := range len(migrations) {
+		t.Run(fmt.Sprint("version ", from), func(t *testing.T) { upgradeFrom(t, from) })
+	}
+}
+
+func upgradeFrom(t *testing.T, from int) {
 	path := filepath.Join(t.TempDir(), "db")
 	old, err := sql.Open("sqlite", path)
 	must(t, err)
 	hash, err := bcrypt.GenerateFromPassword([]byte("a long password"), bcrypt.MinCost)
 	must(t, err)
-	_, err = old.Exec(firstSchema)
+	_, err = old.Exec(firstSchema + strings.Join(migrations[:from], "\n") + fmt.Sprintf("; PRAGMA user_version = %d;", from))
 	must(t, err)
-	_, err = old.Exec(`INSERT INTO users VALUES ('u_1', 'ann', 'Ann', ?, 0);
-		INSERT INTO instances VALUES ('it', 'IT', 1);
+	_, err = old.Exec(`INSERT INTO users (id, name, display, hash) VALUES ('u_1', 'ann', 'Ann', ?);
+		INSERT INTO instances (id, name, keep_running) VALUES ('it', 'IT', 1);
 		INSERT INTO members VALUES ('it', 'u_1', 1);
 		INSERT INTO sessions VALUES ('`+hashToken("tok")+`', 'u_1', '', NULL, 9999999999999);
 		INSERT INTO audit VALUES ('2026-01-01T00:00:00Z', 'admin', 'instance delete', 'gone')`, hash)
@@ -189,7 +198,68 @@ func TestUpgrade(t *testing.T) {
 			t.Fatal("audit log lost")
 		}
 		login(t, s, "1", true, "bea")
+		var plan string
+		var a, b, c int
+		must(t, s.db.QueryRow(`EXPLAIN QUERY PLAN SELECT count(*) FROM audit WHERE action = 'instance delete' AND target = 'x'`).Scan(&a, &b, &c, &plan))
+		if !strings.Contains(plan, "audit_target") {
+			t.Fatal("audit index not used:", plan)
+		}
 		must(t, s.SetPlatformAdmin("ann", true))
 		must(t, s.SetPlatformAdmin("ann", false))
+	}
+}
+
+func TestChangingAndChecked(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "db"))
+	must(t, s.CreateInstance("it", "IT", false))
+	run := func() int64 {
+		n, err := s.Run("it")
+		must(t, err)
+		return n
+	}
+	for range 2 {
+		before := run()
+		done, err := s.Changing("it")
+		must(t, err)
+		if run()%2 != 1 {
+			t.Fatal("not marked:", run())
+		}
+		done()
+		if run()%2 != 0 || run() <= before {
+			t.Fatal(before, run())
+		}
+	}
+	// A command killed midway leaves it marked, until the next change.
+	_, err := s.Changing("it")
+	must(t, err)
+	done, err := s.Changing("it")
+	must(t, err)
+	done()
+	if run()%2 != 0 {
+		t.Fatal("stays marked")
+	}
+	if n, err := s.Run("nope"); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+
+	// A session is checked when its check is made, not by being listed.
+	must(t, s.AddUser("ann", "", "a long password"))
+	users, err := s.Users()
+	must(t, err)
+	token, err := s.NewSession(users[0].ID)
+	must(t, err)
+	must(t, s.SetRefresh(token, []byte("sealed")))
+	s.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	due := func() []Refresh {
+		d, err := s.DueRefreshes(time.Minute)
+		must(t, err)
+		return d
+	}
+	if len(due()) != 1 || len(due()) != 1 {
+		t.Fatal("marked by listing")
+	}
+	must(t, s.Checked(due()[0].Session))
+	if len(due()) != 0 {
+		t.Fatal("still due")
 	}
 }

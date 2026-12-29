@@ -60,7 +60,7 @@ People in one instance share its files, plugins and agents, so they need to trus
 
 **What's left**
 - **Prove it in use:** a paid OpenCode key, a real Linux server, and a few IT people doing real work.
-- **Next:** spending limits, and later department instances where members are protected from each other.
+- **Next:** later department instances where members are protected from each other.
 
 **More:** [full plan](PLAN.md) · [technical overview](agent-runtime.md) · [architecture](architecture.md) · [diagrams](architecture-diagrams.html) · [M0 checks](docs/m0-verification-spike.md) · [contracts between the parts](docs/contracts.md)
 

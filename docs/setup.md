@@ -4,14 +4,17 @@ For trying the MVP on one machine and for a first real server. Commands run in t
 
 ## You need
 
-- Docker Engine 28 or newer with Compose, or Docker Desktop. Tested only on Docker Desktop with Engine 29.
+- Git, and Docker Engine 28 or newer with Compose, or Docker Desktop. Tested only on Docker Desktop with Engine 29.
 - About 5 GB of disk for the images, and memory for the instances: each may use up to 4 GB.
 - Chrome, Firefox 147 or Safari 26.2, or newer (Pi Roam's requirement).
 
 ## 1. Start
 
 ```bash
+git clone https://github.com/faetschi/AgentRuntime.git
+cd AgentRuntime
 cp .env.example .env
+chmod 600 .env
 ```
 
 Put a secret into `.env` as `AGENTRUNTIME_SECRET`: at least 32 random characters, for example from `openssl rand -hex 32`. Keep it: changing it later changes every internal key.
@@ -44,7 +47,7 @@ ar member add alice alice --admin
 
 Then open <https://agentruntime.localhost>. The browser warns about the certificate, once per instance address, because Caddy made it itself. That's expected for local testing.
 
-Opening a stopped instance takes about 20 seconds.
+Opening a stopped instance takes 15 to 20 seconds, and longer after an update. A page says that it is starting and goes on by itself.
 
 ## 3. Connect the AI
 
@@ -70,7 +73,9 @@ ark list
 - Running `ark add` again with the same name replaces the key for everyone who uses it, at once.
 - After switching to another provider or to no key, stop the instance and open it again.
 - Check the instance ID: a typo is accepted, and the real instance keeps its old key. `ark list` shows who uses what.
-- The keys stay in `egress`, in the Docker volume `agentruntime_keys`. The one exception is an instance's own plan: that key is stored in the instance, where its members' agents could read it.
+- `ark assign <instance> default` also clears the assignment of a deleted instance.
+- Teams that share one key are not fully separate: someone who learns the hard-to-guess ID of a file or conversation another team stored at the provider may reach it. Give teams that must be strictly separate their own keys.
+- The keys stay in `egress`, in the Docker volume `agentruntime_keys`. The `manager` can read that volume too; it controls Docker, which is as powerful as root on the server. The one exception is an instance's own plan: that key is stored in the instance, where its members' agents could read it.
 - If that volume is lost, every instance falls back to `OPENCODE_API_KEY`. Back it up.
 - The egress log shows which key each request used, never the key itself.
 
@@ -178,7 +183,7 @@ Pi Roam shows **its whole list** for `anthropic`, `openai` and `google`. Choosin
 - Costs are estimates from a price list the gateway downloads. **The provider's bill is what counts.**
 - A request is refused once the budget is used up. The one that crosses the line still runs, and so do others already running.
 - A model **without a price is not counted**, so no budget applies to it. That is the case for custom providers until you set prices.
-- A script that streams Chat Completions without asking for usage is not counted. Pi Roam always asks.
+- A client that streams Chat Completions through the gateway must send `"stream_options": {"include_usage": true}`, or it is refused: its use could not be counted. Pi Roam always does.
 
 ### What is stored about people
 
@@ -292,12 +297,87 @@ Disable or delete the account at the provider, as you would anyway. AgentRuntime
 | Remove someone from an instance, at once | `ar member remove it bob`. The instance restarts, so nothing they left running goes on. The others are back after about 20 seconds, but running agent tasks are interrupted. Add `--no-restart` if someone just changes teams. |
 | Lock someone out everywhere | `ar user disable bob`. Restarts their running instances too, unless you add `--no-restart`. |
 | Set a new password | `ar user passwd bob` |
+| Rename an instance (the ID and address stay) | `ar instance rename it "IT Department"` |
 | Keep an instance running (it also starts again after a stop or crash) | `ar instance keep-running it on` |
+| See which instances run | `ar instance list` |
 | Stop an instance | `ar instance stop it` |
+| Delete an instance (its data stays) | `ar instance delete it`, then `ark assign it default`. The admin page does both. |
 | Back up (stops it briefly) | `ar instance backup it` |
 | Restore | `ar instance restore it <file>` |
 
-Backups are in the Docker volume `agentruntime-backups`. They contain everything in the instance, including stored passwords and keys, and are on the same disk. Copy one out:
+## What keeps an instance running
+
+An instance stops after 15 minutes (`AGENTRUNTIME_IDLE_TIMEOUT`) without use. It stays running while:
+
+- someone has it open in a browser, also in a forgotten tab, or
+- a session or program in it is still running. Pi Roam reports these as session workers.
+
+A program that never ends therefore holds one of the `AGENTRUNTIME_MAX_RUNNING` places for good. To find and stop such instances:
+
+- **Admin → Instances** shows what runs. **Stop** is on the instance's page.
+- `docker logs agentruntime-edge 2>&1 | grep "kept running: busy"` shows the instances that nobody is connected to but that are busy.
+- `ar instance stop it` stops one. That ends every program in it.
+
+If the workers of an instance can't be read at all, it is stopped after three idle periods in a row with nobody connected.
+
+## Backups
+
+There are two kinds, and you need both:
+
+| What | Where it lives | Holds |
+|---|---|---|
+| Instance backups | Volume `agentruntime-backups` | One instance's files, sessions and stored passwords and keys |
+| Database, AI keys, `.env` | Volumes `agentruntime_data` and `agentruntime_keys`, the file `.env` | Users, members, audit log, key assignments, secrets |
+
+Without the database, people added again count as new people in Pi Roam. Both kinds contain secrets. Store them as carefully as passwords. All of them are on the server's own disk until you copy them away.
+
+### Every night
+
+Save this as `/usr/local/sbin/agentruntime-backup`, adjust the first path, and run `sudo chmod 700` on it. It stops `edge` for a few seconds, and each instance while it is saved, so running tasks are interrupted. The gateway's database has [its own commands](#network-backup-and-updates).
+
+```sh
+#!/bin/sh
+set -eu
+umask 077
+cd /opt/AgentRuntime
+to=/var/backups/agentruntime/$(date -u +%Y%m%d-%H%M%S)
+mkdir -p "$to"
+
+# The database with edge stopped, so that the copy is whole.
+trap 'docker start agentruntime-edge' EXIT
+docker stop agentruntime-edge
+docker run --rm -v agentruntime_data:/from:ro -v "$to":/to alpine tar czf /to/data.tar.gz -C /from .
+docker start agentruntime-edge
+trap - EXIT
+docker run --rm -v agentruntime_keys:/from:ro -v "$to":/to alpine tar czf /to/keys.tar.gz -C /from .
+cp .env "$to/env"
+
+# Every instance. One that was never opened has no data and is reported.
+docker exec agentruntime-edge agentruntime instance list | awk 'NR>1 {print $1}' | while read -r id; do
+  docker exec agentruntime-edge agentruntime instance backup "$id" || echo "no backup of $id" >&2
+done
+docker run --rm -v agentruntime-backups:/from:ro -v "$to":/to alpine find /from -name '*.tar.gz' -mtime -1 -exec cp {} /to/ \;
+
+# Keep two weeks, here and in the volume. This also removes the last backup of a deleted instance.
+find /var/backups/agentruntime -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} +
+docker run --rm -v agentruntime-backups:/b alpine find /b -name '*.tar.gz' -mtime +14 -delete
+```
+
+Run it at night with cron, in `/etc/cron.d/agentruntime`:
+
+```text
+30 2 * * * root /usr/local/sbin/agentruntime-backup >>/var/log/agentruntime-backup.log 2>&1
+```
+
+Then copy the backups to **another machine**, for example as a second cron line. Add no `--delete`, so that a broken server can't empty the copy, and delete old ones there too.
+
+```bash
+rsync -a /var/backups/agentruntime/ backup@other-server:agentruntime/
+```
+
+Look at the log now and then, and try a restore on a spare machine once. A backup nobody restored is a hope.
+
+To copy one instance backup out by hand:
 
 ```bash
 docker run --rm -v agentruntime-backups:/b -v "$PWD":/out alpine cp /b/<file> /out/
@@ -305,17 +385,43 @@ docker run --rm -v agentruntime-backups:/b -v "$PWD":/out alpine cp /b/<file> /o
 
 On Windows, run that in PowerShell; Git Bash changes the paths. On Linux the copy belongs to root: use `sudo chown $USER <file>`.
 
-A restore needs free space for a second copy of the instance.
+### Restore
 
-The user and instance list is in the volume `agentruntime_data`. Back that up too, together with `.env` and the volume `agentruntime_keys`: without it, people added again count as new people in Pi Roam. Stop `agentruntime-edge` while copying it.
+One instance, from a backup that is in the volume:
+
+```bash
+ar instance restore it <file>
+```
+
+It needs free space for a second copy of the instance, and leaves the instance stopped.
+
+The database and the AI keys, from one night's folder. This replaces what is there now. People you removed since then are members again: check after it.
+
+```bash
+from=/var/backups/agentruntime/<date>
+docker stop agentruntime-edge agentruntime-egress
+for v in data keys; do
+  docker run --rm -v agentruntime_$v:/to -v "$from":/from:ro alpine sh -c "find /to -mindepth 1 -delete && tar xzf /from/$v.tar.gz -C /to"
+done
+docker start agentruntime-egress agentruntime-edge
+```
+
+On a new server: clone the repository, copy that folder's `env` to `.env`, run the start command, restore the database and keys as above, then put each instance backup back into the volume and restore it:
+
+```bash
+docker run --rm -v agentruntime-backups:/b -v "$from":/from:ro alpine cp /from/<file> /b/
+ar instance restore <id> <file>
+```
 
 ## Update
 
-1. Back up every instance.
+Before updating from an older version, make sure no restore is running.
+
+1. Run the backup script above. It saves the database, the keys and every instance. Without it, back up every instance and copy the database and keys as it does.
 2. `git pull`, then run the start command again.
 3. Stop each running instance. It uses the new version when it's opened next.
 
-Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code and restore the backups.
+Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code, restore the database and keys, and restore the instance backups.
 
 ## How big a server?
 
@@ -335,10 +441,90 @@ This plans 1 GB per instance for real work. Measured on 2026-12-29: 20 running i
 
 - Point `ai.company.com` and `*.ai.company.com` at the server and set `AGENTRUNTIME_DOMAIN=ai.company.com`.
 - Use a domain where nothing else runs below `ai.company.com`. Pages inside an instance can set cookies for the names next to them.
-- Use a certificate that covers both names: `AGENTRUNTIME_CERTS` and `AGENTRUNTIME_TLS` in `.env`.
 - Set `AGENTRUNTIME_SUBNET_POOL` if your company network uses `10.200.0.0/16`.
 - Anyone who can use Docker on the server controls everything. Limit who can log in there.
+- The portal answers only requests that come through Caddy. Another proxy goes in front of Caddy, not in its place.
 - Run the test below on the server first: the network separation has only been tested on Docker Desktop.
+
+### Firewall
+
+**Docker's published ports bypass `ufw` and `firewalld`.** A rule there does not close port 80 or 443. AgentRuntime publishes those two, and the gateway's page on `127.0.0.1` only.
+
+To limit who can reach them, use the firewall of your network, or Docker's own chain. This lets only `10.0.0.0/8` in through the interface `eth0`:
+
+```bash
+for port in 80 443; do
+  sudo iptables -I DOCKER-USER -i eth0 -p tcp -m conntrack --ctdir ORIGINAL --ctorigdstport $port ! -s 10.0.0.0/8 -j DROP
+done
+```
+
+Put your own network and interface there. The rules are gone after a reboot unless you save them, for example with `iptables-persistent`. IPv6 is a separate path: if the server has a public IPv6 address, test from outside.
+
+### Certificate
+
+One certificate must cover both `ai.company.com` and `*.ai.company.com`. Put the two files in a folder of their own and name it in `.env`:
+
+```bash
+AGENTRUNTIME_CERTS=/etc/ssl/agentruntime
+AGENTRUNTIME_TLS="/certs/fullchain.pem /certs/key.pem"
+```
+
+Copy the files into that folder. **Links don't work**, so don't point it at `/etc/letsencrypt/live`: those files are links to a folder the container can't see.
+
+A wildcard certificate from Let's Encrypt needs the DNS challenge. Use the certbot plugin of your DNS provider, so it can renew by itself:
+
+```bash
+sudo certbot certonly --dns-<provider> -d ai.company.com -d '*.ai.company.com'
+```
+
+(`--manual --preferred-challenges dns` also works, but does not renew by itself.) Save this as `/etc/letsencrypt/renewal-hooks/deploy/agentruntime` and make it executable. certbot runs it after each renewal:
+
+```sh
+#!/bin/sh
+set -eu
+mkdir -p /etc/ssl/agentruntime
+cp -L /etc/letsencrypt/live/ai.company.com/fullchain.pem /etc/ssl/agentruntime/fullchain.pem
+cp -L /etc/letsencrypt/live/ai.company.com/privkey.pem /etc/ssl/agentruntime/key.pem
+chmod 600 /etc/ssl/agentruntime/key.pem
+docker exec agentruntime-caddy caddy reload --config /etc/caddy/Caddyfile --force || true
+```
+
+Run it once by hand for the first certificate, then start AgentRuntime.
+
+Caddy does not notice changed files. After every replacement, also of a company certificate, reload it:
+
+```bash
+docker exec agentruntime-caddy caddy reload --config /etc/caddy/Caddyfile --force
+```
+
+### Disk
+
+**There is no disk limit per instance.** One person can fill the disk, and a full disk breaks everyone's instance. So:
+
+- Put `/var/lib/docker` on a disk of its own, not on the system disk. Backups there grow too.
+- The admin overview warns when less than 10% (at most 10 GB) is free.
+- Below 5% (at most 5 GB), instances don't start and backups are refused. Running ones go on.
+- On Docker Desktop this is the free space of Docker's virtual disk, so the Windows disk can fill first.
+
+```bash
+df -h /var/lib/docker
+docker system df -v        # size of each volume
+```
+
+To free space: delete old backups, remove the volumes of deleted instances for good (`docker volume rm ar-v-<id>`), and remove old images after updates (`docker image prune`).
+
+### What to watch
+
+| How often | Look at |
+|---|---|
+| Daily, or with your monitoring | `docker compose ... ps`: all services healthy. `df -h /var/lib/docker`. The backup log. |
+| Weekly | Admin overview and audit log. Instances that are busy for days. |
+| Before they expire | The certificate, and the client secret of company login |
+
+```bash
+curl -fsS https://ai.company.com/healthz                     # through Caddy to edge
+echo | openssl s_client -connect ai.company.com:443 -servername ai.company.com 2>/dev/null | openssl x509 -noout -enddate
+```
 
 ## When something doesn't work
 
@@ -357,6 +543,8 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 |---|---|
 | "The instance is not available right now" | See the manager's log. Often the instance image wasn't built. |
 | "Too many instances are running" | Raise `AGENTRUNTIME_MAX_RUNNING` or stop one |
+| "The server's disk is almost full" | See [Disk](#disk) |
+| "Too many logins from your network" | Many logins at once from one address. Where Caddy sees one address for everyone (Docker Desktop), this counts all of them. |
 | A tool inside can't reach the internet | It ignores the proxy settings, or isn't using port 80 or 443. Git works over HTTPS, not SSH. |
 | Models are listed but answers fail | The OpenCode key is wrong, out of credit, or was changed to another provider: see the egress log |
 

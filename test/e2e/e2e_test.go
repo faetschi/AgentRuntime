@@ -178,6 +178,11 @@ func (p *person) login(name, password string) int {
 func (p *person) open(id string) (string, bool) {
 	p.t.Helper()
 	res, body := p.do("POST", origin(domain)+"/open/"+id, origin(domain), "application/x-www-form-urlencoded", "")
+	// A start that takes longer shows a page that reloads itself until the instance is ready.
+	for until := time.Now().Add(3 * time.Minute); strings.Contains(body, `http-equiv="refresh"`) && time.Now().Before(until); {
+		time.Sleep(2 * time.Second)
+		res, body = p.do("GET", origin(domain)+"/open/"+id, "", "", "")
+	}
 	form := enterForm.FindStringSubmatch(body)
 	if form == nil {
 		p.t.Logf("open %s: %d", id, res.StatusCode)

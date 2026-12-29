@@ -49,6 +49,9 @@ type Status struct {
 // Limits are the manager's settings that others may show.
 type Limits struct {
 	MaxRunning int `json:"maxRunning"`
+	// DiskFree and DiskTotal are bytes of the disk all data is on, both 0 when not known.
+	DiskFree  int64 `json:"diskFree"`
+	DiskTotal int64 `json:"diskTotal"`
 }
 
 // Error codes.
@@ -56,6 +59,7 @@ const (
 	CodeCapacity = "capacity" // too many running instances
 	CodeInvalid  = "invalid"
 	CodeInternal = "internal"
+	CodeDisk     = "disk" // too little free disk space to start or back up
 )
 
 // Error is a refusal from the manager.
@@ -92,6 +96,12 @@ func (c *Client) Status(ctx context.Context, id string) (Status, error) {
 // StatusWithWorkers also counts the session workers, which runs a command in the instance.
 func (c *Client) StatusWithWorkers(ctx context.Context, id string) (Status, error) {
 	return call[Status](ctx, c, http.MethodGet, "/v1/instances/"+id+"?workers=1", nil)
+}
+
+// List returns every instance that has a container, by ID, with one look at Docker; one that is missing is stopped.
+// StartedAt is always empty here and workers are not counted: use Status for those.
+func (c *Client) List(ctx context.Context) (map[string]Status, error) {
+	return call[map[string]Status](ctx, c, http.MethodGet, "/v1/instances", nil)
 }
 
 // Limits returns how many instances may run.

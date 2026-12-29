@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,7 @@ type manager interface {
 	Backup(ctx context.Context, id string) (managerapi.BackupFile, error)
 	Remove(ctx context.Context, id string) error
 	Limits(ctx context.Context) (managerapi.Limits, error)
+	List(ctx context.Context) (map[string]managerapi.Status, error)
 }
 
 type config struct {
@@ -39,6 +42,7 @@ type config struct {
 	manager  manager
 	keyStore keyAdmin
 	backend  func(id string) string // base URL of an instance
+	front    string                 // host name of the only client the portal answers; "" answers anyone
 
 	company      companySettings
 	localOff     bool          // no password logins
@@ -51,9 +55,13 @@ type edge struct {
 	client *http.Client // for sync
 	sso    *company     // nil without company login
 
-	mu        sync.Mutex // guards instances and each instance's conns and active
+	mu        sync.Mutex // guards instances, starts and each instance's conns and active
 	instances map[string]*instance
+	starts    map[string]*start
+	startWait time.Duration // how long a request waits for a start before it shows the starting page
+	retry     time.Duration // between asking for a manager that isn't there
 	throttle  throttle
+	clients   clients
 	hashing   chan struct{} // bounds concurrent password checks
 	jobs      jobs
 }
@@ -89,7 +97,7 @@ func Run(ctx context.Context) error {
 	}
 
 	e := newEdge(config{
-		secret: secret, host: host, idle: idle, store: db,
+		secret: secret, host: host, idle: idle, store: db, front: "caddy",
 		company: settings, localOff: localOff, recheckEvery: 15 * time.Minute,
 		manager: &managerapi.Client{
 			BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
@@ -140,6 +148,23 @@ func Run(ctx context.Context) error {
 	return err
 }
 
+// fromProxy reports whether the request comes from the reverse proxy, whose X-Forwarded-For can then be believed.
+// The name is looked up each time: the proxy's address changes when its container is recreated.
+func (e *edge) fromProxy(r *http.Request) bool {
+	if e.front == "" {
+		return true
+	}
+	from, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	all, err := net.DefaultResolver.LookupNetIP(r.Context(), "ip", e.front)
+	if err != nil {
+		slog.Error("looking up the reverse proxy", "name", e.front, "error", err)
+	}
+	return slices.ContainsFunc(all, func(a netip.Addr) bool { return a.Unmap() == from.Addr().Unmap() })
+}
+
 // loginSettings reads how people log in.
 func loginSettings(env func(string) string) (c companySettings, localOff bool, err error) {
 	onOff := func(name string, def bool) (bool, error) {
@@ -176,10 +201,13 @@ func newEdge(c config) *edge {
 	e := &edge{
 		config:    c,
 		instances: map[string]*instance{},
+		starts:    map[string]*start{},
+		startWait: time.Second,
+		retry:     2 * time.Second,
 		hashing:   make(chan struct{}, 4),
-		// Never through a proxy from the environment, and never following redirects.
+		// Never following redirects.
 		client: &http.Client{
-			Transport:     &http.Transport{},
+			Transport:     transport,
 			Timeout:       30 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
@@ -194,7 +222,8 @@ func newEdge(c config) *edge {
 }
 
 func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	host := strings.ToLower(r.Host)
+	// The default port may be named or left out. The portal's own host has a port only if it is another one.
+	host := strings.TrimSuffix(strings.ToLower(r.Host), ":443")
 	if label, rest, ok := strings.Cut(host, "."); ok && rest == e.host && keys.ValidInstanceID(label) {
 		e.serveInstance(w, r, label)
 		return
@@ -203,7 +232,8 @@ func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "ok")
 		return
 	}
-	if host != e.host {
+	// Instances reach edge too. They get no portal, so none can guess passwords or start logins.
+	if host != e.host || !e.fromProxy(r) {
 		http.NotFound(w, r)
 		return
 	}

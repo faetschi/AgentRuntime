@@ -282,6 +282,10 @@ func (m *manager) start(ctx context.Context, name string, files []file) error {
 		return fmt.Errorf("copy files: %w", err)
 	}
 
+	if err := m.diskFull(); err != nil {
+		return err
+	}
+
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{Filters: make(client.Filters).Add("label", labelConfig)})
@@ -304,10 +308,11 @@ func (m *manager) stop(ctx context.Context, id string) error {
 	}
 	timeout := stopSeconds
 	_, err = m.docker.ContainerStop(ctx, c.ID, client.ContainerStopOptions{Timeout: &timeout})
-	if errdefs.IsNotModified(err) || errdefs.IsNotFound(err) {
-		return nil
+	if err != nil && !errdefs.IsNotModified(err) && !errdefs.IsNotFound(err) {
+		return err
 	}
-	return err
+	m.detach(ctx, id)
+	return nil
 }
 
 func (m *manager) removeContainer(ctx context.Context, id string) error {
@@ -498,25 +503,70 @@ func (m *manager) attach(ctx context.Context, id string) error {
 	return nil
 }
 
-// repair reattaches edge and egress to running instances after either was recreated.
+// detach takes edge and egress off the instance's network, so a stopped instance costs them nothing.
+func (m *manager) detach(ctx context.Context, id string) {
+	for _, peer := range []string{m.edge, m.egress} {
+		// Fails when not attached. The repair loop tries again what failed for another reason.
+		_, _ = m.docker.NetworkDisconnect(ctx, managerapi.NetworkName(id), client.NetworkDisconnectOptions{Container: peer, Force: true})
+	}
+}
+
+func (m *manager) list(ctx context.Context) (map[string]managerapi.Status, error) {
+	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelConfig)})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]managerapi.Status, len(list.Items))
+	for _, c := range list.Items {
+		id := c.Labels[labelInstance]
+		s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1}
+		if c.State == container.StateRunning {
+			s.State = managerapi.Running
+		}
+		out[id] = s
+	}
+	return out, nil
+}
+
+// repair reattaches edge and egress to running instances after either was recreated, and takes them off instances that
+// stopped by themselves.
 func (m *manager) repair(ctx context.Context) {
-	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{Filters: make(client.Filters).Add("label", labelConfig)})
+	all, err := m.list(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("list instances", "error", err)
 		}
 		return
 	}
-	for _, c := range list.Items {
-		id := c.Labels[labelInstance]
-		lock := m.lock(id)
-		if !lock.TryLock() { // the running call attaches, or the next round does
+	joined := map[string]bool{} // networks edge or egress is on
+	for _, peer := range []string{m.edge, m.egress} {
+		if c, err := m.inspect(ctx, peer); err == nil && c != nil {
+			for name := range c.NetworkSettings.Networks {
+				joined[name] = true
+			}
+		}
+	}
+	for id, s := range all {
+		if s.State != managerapi.Running && !joined[managerapi.NetworkName(id)] {
 			continue
 		}
-		if err := m.attach(ctx, id); err != nil && ctx.Err() == nil {
+		lock := m.lock(id)
+		select {
+		case lock <- struct{}{}:
+		default: // the running call attaches, or the next round does
+			continue
+		}
+		// Looked at again: a call may have started or stopped it since the list.
+		c, err := m.instance(ctx, id)
+		if err == nil && running(c) {
+			err = m.attach(ctx, id)
+		} else if err == nil {
+			m.detach(ctx, id)
+		}
+		if err != nil && ctx.Err() == nil {
 			slog.Error("repair networks", "instance", id, "error", err)
 		}
-		lock.Unlock()
+		<-lock
 	}
 }
 
@@ -535,10 +585,7 @@ func (m *manager) remove(ctx context.Context, id string) error {
 	if res.Network.Labels[labelInstance] != id {
 		return fmt.Errorf("network %s is not ours", name)
 	}
-	for _, peer := range []string{m.edge, m.egress} {
-		// Fails when not attached; NetworkRemove reports what matters.
-		_, _ = m.docker.NetworkDisconnect(ctx, res.Network.ID, client.NetworkDisconnectOptions{Container: peer, Force: true})
-	}
+	m.detach(ctx, id) // NetworkRemove reports what matters
 	_, err = m.docker.NetworkRemove(ctx, res.Network.ID, client.NetworkRemoveOptions{})
 	return err
 }

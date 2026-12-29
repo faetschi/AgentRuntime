@@ -23,7 +23,7 @@ import (
 
 const usage = `usage:
   agentruntime user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | admin <name> on|off | list
-  agentruntime instance create <id> [--name <text>] [--reuse] | list | stop <id> | delete <id> | keep-running <id> on|off
+  agentruntime instance create <id> [--name <text>] [--reuse] | rename <id> <name> | list | stop <id> | delete <id> | keep-running <id> on|off
   agentruntime instance backup <id> | restore <id> <file>
   agentruntime member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 in the egress container:
@@ -66,7 +66,7 @@ func Run(ctx context.Context, args []string) error {
 		want = 2
 	case "user disable":
 		flags.BoolVar(&noRestart, "no-restart", false, "")
-	case "instance keep-running", "instance restore", "user admin":
+	case "instance keep-running", "instance restore", "instance rename", "user admin":
 		want = 2
 	case "user list", "instance list":
 		want = 0
@@ -174,6 +174,8 @@ func Run(ctx context.Context, args []string) error {
 			err = fmt.Errorf("%w. Choose another ID, or add --reuse", err)
 		}
 		return err
+	case "instance rename":
+		return db.RenameInstance(pos[0], pos[1])
 	case "instance keep-running":
 		if pos[1] != "on" && pos[1] != "off" {
 			return Usage()
@@ -203,13 +205,13 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 			return err
 		}
 		fmt.Fprintln(out, "ID\tNAME\tSTATE\tKEEP-RUNNING")
-		var failed error
+		all, failed := manager.List(ctx)
 		for _, i := range instances {
-			status, err := manager.Status(ctx, i.ID)
-			if err != nil {
-				status.State, failed = "unknown", err
+			state := cmp.Or(all[i.ID].State, managerapi.Stopped)
+			if failed != nil {
+				state = "unknown"
 			}
-			fmt.Fprintf(out, "%s\t%s\t%s\t%t\n", i.ID, i.Name, status.State, i.KeepRunning)
+			fmt.Fprintf(out, "%s\t%s\t%s\t%t\n", i.ID, i.Name, state, i.KeepRunning)
 		}
 		return failed
 	case "instance stop":
@@ -223,6 +225,9 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 		}
 		fmt.Fprintf(out, "Deleted %s. Its data was kept in the volume %s; delete it for good with: docker volume rm %[2]s\n",
 			pos[0], managerapi.VolumeName(pos[0]))
+		// Said, not done: the key file is in egress, out of edge's reach.
+		fmt.Fprintf(out, "If it had an AI key of its own, release it: docker exec -it %s agentruntime key assign %s default\n",
+			managerapi.EgressContainer, pos[0])
 	case "instance backup":
 		file, err := actions.Backup(ctx, db, manager, pos[0])
 		if file != "" {
@@ -230,10 +235,7 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 		}
 		return err
 	case "instance restore":
-		if err := manager.Restore(ctx, pos[0], pos[1]); err != nil {
-			return err
-		}
-		return db.Record("instance restore "+pos[1], pos[0])
+		return actions.Restore(ctx, db, manager, pos[0], pos[1])
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,35 +26,38 @@ const (
 	unreadable = 3
 	noSpace    = 4
 
+	// The instance user controls everything in /data. Only the two folders of a restore are ours there.
 	backupScript = `set -e
 umask 077
 trap 'rm -f "/backup/$1.tmp"' EXIT
-tar -C /data --exclude='./.agentruntime-*' -czf "/backup/$1.tmp" .
+tar -C /data --sparse --anchored --exclude=./.agentruntime-new --exclude=./.agentruntime-old -czf "/backup/$1.tmp" .
 mv "/backup/$1.tmp" "/backup/$1"
 sync`
 
 	// Unpacked beside the current data and then swapped by renames. Running out of space or being interrupted while
 	// unpacking leaves the current data as it was. The state file says how far the swap got, so resumeScript can finish it.
+	// It is on the backup volume, out of the user's reach.
 	restoreScript = `set -e
-cd /data
-new=.agentruntime-new old=.agentruntime-old
+` + restoreNames + `
 tar -tzf "/backup/$1" >/dev/null || exit 3
-rm -rf .agentruntime-state $new $old
+rm -rf $new $old
 mkdir $new $old
 tar -C $new -xzpf "/backup/$1" && sync || { rm -rf $new $old; exit 4; }
-echo clearing > .agentruntime-tmp && mv .agentruntime-tmp .agentruntime-state && sync
+echo clearing >"$state.tmp" && mv "$state.tmp" "$state" && sync || exit 5
 ` + swapScript
 
 	resumeScript = `set -e
-cd /data
-new=.agentruntime-new old=.agentruntime-old
-[ -e .agentruntime-state ] || { rm -rf $new $old .agentruntime-tmp; exit 0; }
+` + restoreNames + `
+[ -e "$state" ] || { rm -rf $new $old; exit 0; }
 ` + swapScript
 
+	restoreNames = `cd /data
+new=.agentruntime-new old=.agentruntime-old state="/backup/.restore-$2"`
+
 	// Each step can be repeated.
-	swapScript = `if [ "$(cat .agentruntime-state)" = clearing ]; then
-	find . -mindepth 1 -maxdepth 1 ! -name '.agentruntime-*' -exec mv -t $old {} +
-	echo placing > .agentruntime-tmp && mv .agentruntime-tmp .agentruntime-state && sync
+	swapScript = `if [ "$(cat "$state")" = clearing ]; then
+	find . -mindepth 1 -maxdepth 1 ! -name $new ! -name $old -exec mv -t $old {} +
+	echo placing >"$state.tmp" && mv "$state.tmp" "$state" && sync || exit 5
 fi
 if [ -d $new ]; then
 	find $new -mindepth 1 -maxdepth 1 -exec mv -t . {} +
@@ -61,7 +65,7 @@ if [ -d $new ]; then
 fi
 sync
 rm -rf $new $old
-rm -f .agentruntime-state
+rm -f "$state"
 sync`
 )
 
@@ -82,6 +86,9 @@ func (m *manager) backup(ctx context.Context, id string) (managerapi.BackupFile,
 	}
 	c, err := m.instance(ctx, id)
 	if err != nil {
+		return none, err
+	}
+	if err := m.diskFull(); err != nil {
 		return none, err
 	}
 	if err := m.stop(ctx, id); err != nil {
@@ -109,6 +116,10 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 		return err
 	}
 	if err := m.createVolume(ctx, id); err != nil {
+		return err
+	}
+	// Finishes an earlier restore that failed twice, before its folders are cleared away.
+	if err := m.helper(ctx, id, restoring, resumeScript, file); err != nil {
 		return err
 	}
 	err := m.helper(ctx, id, restoring, restoreScript, file)
@@ -140,8 +151,13 @@ type exitError struct {
 
 func (e exitError) Error() string { return fmt.Sprintf("exit %d: %s", e.code, e.output) }
 
+// helperTimeout ends a helper that hangs, within opTimeout.
+const helperTimeout = 5 * time.Hour
+
 // helper runs a script as root, without network, over the instance volume (/data) and the backups (/backup).
 func (m *manager) helper(ctx context.Context, id, task, script, file string) error {
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(m.helperTime, helperTimeout))
+	defer cancel()
 	// Created if missing; an existing one is left as it is.
 	if _, err := m.docker.VolumeCreate(ctx, client.VolumeCreateOptions{Name: m.backupVolume}); err != nil {
 		return err
@@ -163,7 +179,7 @@ func (m *manager) helper(ctx context.Context, id, task, script, file string) err
 			Image:           m.image,
 			User:            "0:0",
 			Entrypoint:      []string{"sh", "-c", script, "sh"},
-			Cmd:             []string{file},
+			Cmd:             []string{file, id},
 			Labels:          map[string]string{labelInstance: id, labelHelper: task, labelFile: file},
 			NetworkDisabled: true,
 		},
@@ -175,7 +191,7 @@ func (m *manager) helper(ctx context.Context, id, task, script, file string) err
 			SecurityOpt: []string{"no-new-privileges"},
 			Mounts: []mount.Mount{
 				{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/data", ReadOnly: task == saving},
-				{Type: mount.TypeVolume, Source: m.backupVolume, Target: "/backup", ReadOnly: task != saving},
+				{Type: mount.TypeVolume, Source: m.backupVolume, Target: "/backup"},
 			},
 		},
 	})

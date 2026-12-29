@@ -13,6 +13,12 @@ type refused string
 
 func (r refused) Error() string { return string(r) }
 
+// The log tells these apart; the caller must not, or it could ask which names exist inside the company.
+const (
+	unresolved = refused("name does not resolve")
+	notPublic  = refused("address is not public")
+)
+
 func prefixes(list ...string) (out []netip.Prefix) {
 	for _, p := range list {
 		out = append(out, netip.MustParsePrefix(p))
@@ -77,11 +83,11 @@ func publicDialer(lookup lookupFunc, dial dialFunc) dialFunc {
 		if a, err := netip.ParseAddr(host); err == nil {
 			addrs = []netip.Addr{a}
 		} else if addrs, err = lookup(ctx, host); err != nil || len(addrs) == 0 {
-			return nil, refused("name does not resolve")
+			return nil, unresolved
 		}
 		for _, a := range addrs {
 			if !public(a) {
-				return nil, refused("address is not public")
+				return nil, notPublic
 			}
 		}
 		for _, a := range addrs {

@@ -39,13 +39,22 @@ login() {
 # open_instance <id> <jar>: portal -> ticket -> instance cookie, as the browser does
 open_instance() {
 	page=$(web -b "$2" -H "Origin: https://$DOMAIN" -X POST "https://$DOMAIN/open/$1")
+	# A start that takes longer shows a page that reloads itself until the instance is ready.
+	for _ in $(seq 90); do
+		case $page in *'http-equiv="refresh"'*) sleep 2; page=$(web -b "$2" "https://$DOMAIN/open/$1") ;; *) break ;; esac
+	done
 	ticket=$(echo "$page" | sed -n 's/.*name="t" value="\([A-Z0-9]*\)".*/\1/p')
 	[ -n "$ticket" ] || { echo "no ticket: $page" | tail -c 300; return 1; }
 	[ "$(web -b "$2" -c "$2" -o /dev/null -w '%{http_code}' -H "Origin: https://$DOMAIN" \
 		-d "t=$ticket" "https://$1.$DOMAIN/_agentruntime/enter")" = 303 ]
 }
 
-page_ok() { [ "$(web -b "$2" -o /dev/null -w '%{http_code}' -H 'Accept: text/html' "https://$1.$DOMAIN/")" = 200 ]; }
+page_ok() {
+	out=$(web -b "$2" -w '
+%{http_code}' -H 'Accept: text/html' "https://$1.$DOMAIN/")
+	case $out in *'http-equiv="refresh"'*) return 1 ;; esac # still starting
+	[ "${out##*[!0-9]}" = 200 ]
+}
 
 wait_until() { # wait_until <seconds> <command...>
 	end=$(($(date +%s) + $1))
