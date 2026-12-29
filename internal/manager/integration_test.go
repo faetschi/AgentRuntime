@@ -487,6 +487,24 @@ func TestIntegration(t *testing.T) {
 		t.Errorf("limit 1: %d started, %d refused", ok, full)
 	}
 
+	// one stopped for its backup keeps its place
+	for _, id := range ids {
+		if _, err := api.Stop(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := m.reserve(a)
+	var noPlace *managerapi.Error
+	if _, err := api.Ensure(ctx, b); !errors.As(err, &noPlace) || noPlace.Code != managerapi.CodeCapacity {
+		t.Errorf("took the place of an instance in backup: %v", err)
+	}
+	ensure(a)
+	release()
+	if _, err := api.Stop(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	ensure(b)
+
 	// delete keeps the volume
 	if err := api.Remove(ctx, c); err != nil {
 		t.Fatal(err)

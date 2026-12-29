@@ -142,6 +142,7 @@ OpenID Connect authorization code flow with PKCE, on the portal host only. `edge
 
 - After a restart or stop, no request may reach the new run before `edge` synced the member list to it. The admin page and the commands may be another process, so they mark the instance in the database (`instances.run`, odd while it goes on) around every stop, restart, backup and restore. Then `edge` asks the manager again before it lets anything through.
 - An instance stops after the idle time when no connection is open and no session worker runs. If the workers can't be read, it stops after three idle checks in a row without a connection. `keep_running` instances are never stopped.
+- At the running limit, `edge` stops the longest-unused instance that has no connection for at least a minute, no worker and no `keep_running`, then tries once more. An instance in backup keeps its place.
 - `edge` reads states for lists and idle checks with one `GET /v1/instances`.
 
 ### Password login

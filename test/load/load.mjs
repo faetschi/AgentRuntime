@@ -15,21 +15,21 @@ const chord = await import(`${modules}/@earendil-works/chord/dist/index.js`);
 const { WebSocket } = await import(`${modules}/ws/wrapper.mjs`);
 const ctx = v1.BACKGROUND_CONTEXT;
 
-const DOMAIN = "agentruntime.localhost";
-const PASSWORD = "correct horse battery";
+export const DOMAIN = "agentruntime.localhost";
+export const PASSWORD = "correct horse battery";
 const RUNS = Number(process.env.RUNS ?? 1);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const now = () => performance.now();
-const ms = (t) => Math.round(now() - t);
-const range = (n) => [...Array(n).keys()];
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const now = () => performance.now();
+export const ms = (t) => Math.round(now() - t);
+export const range = (n) => [...Array(n).keys()];
 
-const results = { errors: [], dropped: 0, scenarios: [] };
-const fail = (what, error) => {
+export const results = { errors: [], dropped: 0, scenarios: [] };
+export const fail = (what, error) => {
 	const message = `${what}: ${error?.message ?? error}`.slice(0, 200);
 	results.errors.push(message);
 	console.log("ERROR", message);
 };
-function summary(values) {
+export function summary(values) {
 	const s = [...values].sort((a, b) => a - b);
 	return s.length ? { n: s.length, median: s[Math.floor(s.length / 2)], p95: s[Math.floor(s.length * 0.95)], max: s.at(-1) } : { n: 0 };
 }
@@ -41,15 +41,15 @@ const report = (name, data) => {
 
 // ---- the server: admin commands and resource samples
 
-const docker = (args, input) =>
+export const docker = (args, input) =>
 	new Promise((resolve, reject) => {
 		const child = execFile("docker", args, { maxBuffer: 1 << 24 }, (error, out, err) => (error ? reject(new Error(err || error.message)) : resolve(out.trim())));
 		child.stdin.end(input ?? "");
 	});
-const admin = (args, input) => docker(["exec", "-i", "agentruntime-edge", "agentruntime", ...args], input);
+export const admin = (args, input) => docker(["exec", "-i", "agentruntime-edge", "agentruntime", ...args], input);
 
 // The server's own memory, without reclaimable file cache (cgroup v1 or v2 of its first process).
-function serverMemory() {
+export function serverMemory() {
 	const root = "/proc/1/root/sys/fs/cgroup";
 	const stat = (file, key) => Number(readFileSync(file, "utf8").match(new RegExp(`^${key} (\\d+)`, "m"))?.[1] ?? 0);
 	try {
@@ -60,10 +60,10 @@ function serverMemory() {
 }
 
 const units = { B: 1, KiB: 2 ** 10, MiB: 2 ** 20, GiB: 2 ** 30 };
-const MiB = (bytes) => Math.round(bytes / 2 ** 20);
+export const MiB = (bytes) => Math.round(bytes / 2 ** 20);
 let phase = "";
-const samples = {};
-async function sample() {
+export const samples = {};
+export async function sample() {
 	for (;;) {
 		const label = phase;
 		if (label) {
@@ -84,7 +84,7 @@ async function sample() {
 }
 
 // Per phase: memory is the highest seen, CPU the average, instances are per instance.
-function usage(label) {
+export function usage(label) {
 	const all = samples[label] ?? [];
 	const out = { samples: all.length, serverMiB: MiB(Math.max(0, ...all.map((s) => s.server))) };
 	for (const [key, match] of [["edge", /-edge$/], ["egress", /-egress$/], ["manager", /-manager$/], ["caddy", /-caddy$/], ["driver", /^ar-load$/], ["instance", /^ar-i-/]]) {
@@ -96,7 +96,7 @@ function usage(label) {
 	}
 	return out;
 }
-async function measure(label, seconds, work) {
+export async function measure(label, seconds, work) {
 	phase = label;
 	const done = work ? await work() : undefined;
 	await sleep(seconds * 1000);
@@ -106,7 +106,7 @@ async function measure(label, seconds, work) {
 
 // ---- people
 
-class Person {
+export class Person {
 	constructor(name) {
 		this.name = name;
 		this.cookies = {};
@@ -222,7 +222,7 @@ class Person {
 }
 let taskCount = 0;
 
-const answered = (talk, mark) =>
+export const answered = (talk, mark) =>
 	v1.until(
 		talk.view,
 		(view) => {
@@ -233,12 +233,12 @@ const answered = (talk, mark) =>
 		ctx,
 	);
 
-function within(seconds, what, work) {
+export function within(seconds, what, work) {
 	let timer;
 	return Promise.race([work(), new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`${what} not within ${seconds} s`)), seconds * 1000)))]).finally(() => clearTimeout(timer));
 }
 
-async function timed(list, what, work) {
+export async function timed(list, what, work) {
 	const start = now();
 	try {
 		await work();
@@ -251,16 +251,16 @@ async function timed(list, what, work) {
 }
 
 const users = new Set((await admin(["user", "list"])).split("\n").slice(1).map((l) => l.split(/\s+/)[0]));
-async function people(n) {
+export async function people(n) {
 	const list = range(n).map((i) => new Person(`p${i + 1}`));
 	for (const p of list) if (!users.has(p.name)) (await admin(["user", "add", p.name], `${PASSWORD}\n`), users.add(p.name));
 	return list;
 }
 const instances = new Set((await admin(["instance", "list"])).split("\n").slice(1).map((l) => l.split(/\s+/)[0]));
-async function instance(id) {
+export async function instance(id) {
 	if (!instances.has(id)) (await admin(["instance", "create", id]), instances.add(id));
 }
-const stopAll = async () => {
+export const stopAll = async () => {
 	for (const id of instances) {
 		await admin(["instance", "keep-running", id, "off"]);
 		await admin(["instance", "stop", id]);
@@ -273,7 +273,7 @@ async function removal(person, id, delays, commands) {
 	live.expected = true;
 	const start = now();
 	try {
-		await admin(["member", "remove", id, person.name]);
+		await admin(["member", "remove", id, person.name, "--no-restart"]); // or the restart drops everyone and their tasks
 		commands.push(ms(start));
 		const closedAt = await within(30, "removal", () => live.closed);
 		delays.push(Math.round(closedAt - start));
@@ -284,7 +284,7 @@ async function removal(person, id, delays, commands) {
 }
 
 // Portal page loads, one after another, until stop() is called.
-function portal(person) {
+export function portal(person) {
 	const times = [];
 	let going = true;
 	const done = (async () => {
@@ -482,15 +482,18 @@ async function scenarioK() {
 	group.forEach((p) => p.leave(id));
 }
 
-void sample();
-await measure("baseline", 15, stopAll);
-report("baseline, nothing running", { usage: usage("baseline") });
-for (const name of process.argv.slice(2)) {
-	if (name === "A") for (const run of range(RUNS)) await scenarioA(run + 1);
-	if (name === "B") await scenarioB();
-	if (name === "C") for (const run of range(RUNS)) await scenarioC(run + 1);
-	if (name === "K") await scenarioK();
+// Other scripts import the people and helpers above; the scenarios run only when this file is started.
+if (process.argv[1]?.endsWith("/load.mjs")) {
+	void sample();
+	await measure("baseline", 15, stopAll);
+	report("baseline, nothing running", { usage: usage("baseline") });
+	for (const name of process.argv.slice(2)) {
+		if (name === "A") for (const run of range(RUNS)) await scenarioA(run + 1);
+		if (name === "B") await scenarioB();
+		if (name === "C") for (const run of range(RUNS)) await scenarioC(run + 1);
+		if (name === "K") await scenarioK();
+	}
+	await stopAll();
+	console.log("errors", results.errors.length, "dropped", results.dropped);
+	process.exit(results.errors.length || results.dropped ? 1 : 0);
 }
-await stopAll();
-console.log("errors", results.errors.length, "dropped", results.dropped);
-process.exit(results.errors.length || results.dropped ? 1 : 0);

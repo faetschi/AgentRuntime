@@ -91,6 +91,9 @@ func (m *manager) backup(ctx context.Context, id string) (managerapi.BackupFile,
 	if err := m.diskFull(); err != nil {
 		return none, err
 	}
+	if running(c) {
+		defer m.reserve(id)()
+	}
 	if err := m.stop(ctx, id); err != nil {
 		return none, err
 	}

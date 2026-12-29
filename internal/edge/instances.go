@@ -38,6 +38,10 @@ type instance struct {
 	active time.Time
 }
 
+// roomAfter is how long an instance must be unused before it is stopped early to make room for another. Shorter could
+// hit someone who is just reloading the page.
+const roomAfter = time.Minute
+
 // conn is one request or upgraded connection being proxied.
 type conn struct {
 	token  string
@@ -88,6 +92,11 @@ func (e *edge) admit(ctx context.Context, id string, wake bool) error {
 }
 
 func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake bool) error {
+	// It may have been deleted while this waited for its turn, and must not come back then.
+	if err := e.store.HasInstance(id); err != nil {
+		i.started = ""
+		return err
+	}
 	members, admins, err := e.store.Allowed(id)
 	if err != nil {
 		return err
@@ -115,7 +124,12 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 	if !wasRunning || status.StartedAt != i.started {
 		i.started = ""
 		// Also when it runs: someone else may have only just started it, and Ensure waits until it is ready.
-		if status, err = e.manager.Ensure(ctx, id); err != nil {
+		status, err = e.manager.Ensure(ctx, id)
+		var no *managerapi.Error
+		if errors.As(err, &no) && no.Code == managerapi.CodeCapacity && e.makeRoom(ctx) {
+			status, err = e.manager.Ensure(ctx, id)
+		}
+		if err != nil {
 			return err
 		}
 		if !wasRunning {
@@ -331,13 +345,66 @@ func (e *edge) stopIdle(ctx context.Context, i *instance, id string) {
 		}
 		slog.Warn("stopping an instance nobody is connected to, as its workers can't be read", "instance", id)
 	}
+	e.stopUnused(ctx, i, id, "idle")
+}
+
+// stopUnused is called with i.mu held.
+func (e *edge) stopUnused(ctx context.Context, i *instance, id, why string) bool {
 	i.started, i.unread = "", 0
 	if _, err := e.manager.Stop(ctx, id); err != nil {
-		slog.Error("stopping idle instance", "instance", id, "error", err)
-		return
+		slog.Error("stopping unused instance", "instance", id, "error", err)
+		return false
 	}
-	slog.Info("instance stopped: idle", "instance", id)
-	if err := e.store.Audit("edge", "stop idle", id); err != nil {
+	slog.Info("instance stopped: "+why, "instance", id)
+	if err := e.store.Audit("edge", "stop "+why, id); err != nil {
 		slog.Error("audit", "error", err)
 	}
+	return true
+}
+
+// makeRoom stops the instance that was unused for longest, before its idle timeout: someone is waiting for its place.
+// Nobody is connected to it and nothing runs in it.
+func (e *edge) makeRoom(ctx context.Context) bool {
+	all, err := e.store.Instances()
+	if err != nil {
+		slog.Error("listing instances", "error", err)
+		return false
+	}
+	states, err := e.manager.List(ctx)
+	if err != nil {
+		slog.Error("listing instance states", "error", err)
+		return false
+	}
+	type candidate struct {
+		id     string
+		i      *instance
+		active time.Time
+	}
+	var unused []candidate
+	for _, in := range all {
+		if in.KeepRunning || states[in.ID].State != managerapi.Running {
+			continue
+		}
+		i := e.instance(in.ID)
+		e.mu.Lock()
+		if len(i.conns) == 0 && time.Since(i.active) >= min(e.idle, roomAfter) {
+			unused = append(unused, candidate{in.ID, i, i.active})
+		}
+		e.mu.Unlock()
+	}
+	slices.SortFunc(unused, func(a, b candidate) int { return a.active.Compare(b.active) })
+	for _, c := range unused {
+		// Never waiting for another instance's lock while holding one. Whoever has it is using that instance.
+		if !c.i.mu.TryLock() {
+			continue
+		}
+		status, err := e.manager.StatusWithWorkers(ctx, c.id)
+		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && e.open(c.i) == 0 &&
+			e.stopUnused(ctx, c.i, c.id, "to make room")
+		c.i.mu.Unlock()
+		if stopped {
+			return true
+		}
+	}
+	return false
 }

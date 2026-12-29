@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"strings"
 	"time"
@@ -151,6 +152,7 @@ func (m *manager) spec(id, imageID, networkID string) client.ContainerCreateOpti
 			SecurityOpt: []string{"no-new-privileges"},
 			Init:        &init,
 			Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/home/pi"}},
+			LogConfig:   container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
 			Resources: container.Resources{
 				Memory: m.memory, MemorySwap: m.memory, NanoCPUs: m.nanoCPUs, PidsLimit: &pids,
 			},
@@ -271,6 +273,22 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	return m.status(ctx, id, false)
 }
 
+// reserve keeps the place of a running instance while it is stopped for a moment.
+func (m *manager) reserve(id string) (release func()) {
+	name := managerapi.ContainerName(id)
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	if m.reserved == nil {
+		m.reserved = map[string]bool{}
+	}
+	m.reserved[name] = true
+	return func() {
+		m.startMu.Lock()
+		defer m.startMu.Unlock()
+		delete(m.reserved, name)
+	}
+}
+
 // start copies the files in and starts the container, within the limit of running instances.
 func (m *manager) start(ctx context.Context, name string, files []file) error {
 	// Copied before every start, so a call that died between create and copy repairs itself.
@@ -292,7 +310,13 @@ func (m *manager) start(ctx context.Context, name string, files []file) error {
 	if err != nil {
 		return err
 	}
-	if len(list.Items) >= m.maxRunning {
+	taken := map[string]bool{}
+	for _, c := range list.Items {
+		taken[managerapi.ContainerName(c.Labels[labelInstance])] = true
+	}
+	maps.Copy(taken, m.reserved)
+	delete(taken, name)
+	if len(taken) >= m.maxRunning {
 		return capacity("too many running instances")
 	}
 	if _, err := m.docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {

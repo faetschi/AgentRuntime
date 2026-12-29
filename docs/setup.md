@@ -310,7 +310,7 @@ Disable or delete the account at the provider, as you would anyway. AgentRuntime
 
 ## What keeps an instance running
 
-An instance stops after 15 minutes (`AGENTRUNTIME_IDLE_TIMEOUT`) without use. It stays running while:
+An instance stops after 15 minutes (`AGENTRUNTIME_IDLE_TIMEOUT`) without use, or after one minute if someone else needs its place. It stays running while:
 
 - someone has it open in a browser, also in a forgotten tab, or
 - a session or program in it is still running. Pi Roam reports these as session workers.
@@ -438,7 +438,9 @@ Only running instances use memory, and they stop when idle. So count the people 
 
 This plans 1 GB per instance for real work. Measured on 2026-12-29: 20 running instances with 60 people used 5 GB when quiet and 9 GB with light test tasks. The 32 and 64 GB rows are calculated, not measured. Big builds need more, up to the limit of 4 GB per instance.
 
-`AGENTRUNTIME_MAX_RUNNING` is 20 by default. Set it to fit your server: at the limit, further instances don't open until one stops.
+`AGENTRUNTIME_MAX_RUNNING` is 20 by default. Set it to fit your server: at the limit, opening another instance stops the one that has been unused for longest. That happens only if nobody has it open and nothing runs in it. If there is none, the person is asked to try again later.
+
+So count everyone who has a tab open, also a forgotten one, plus those who finished an agent task in the last five minutes: Pi Roam keeps its program running that long.
 
 ## A real server
 
@@ -616,6 +618,8 @@ docker system df -v        # size of each volume
 ```
 
 To free space: delete old backups, remove the volumes of deleted instances for good (`docker volume rm ar-v-<id>`), and remove old images after updates (`docker image prune`).
+
+Logs can't fill the disk: each service keeps at most 100 MB and each instance 30 MB, then the oldest lines go.
 
 ### What to watch
 

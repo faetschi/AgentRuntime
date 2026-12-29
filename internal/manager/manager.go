@@ -49,6 +49,7 @@ type manager struct {
 	locks     sync.Map // instance ID -> chan struct{} holding one
 	networkMu sync.Mutex
 	startMu   sync.Mutex
+	reserved  map[string]bool // containers stopped for a backup that keep their place; guarded by startMu
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {

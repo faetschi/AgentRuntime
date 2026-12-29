@@ -38,6 +38,7 @@ type fakeManager struct {
 	downFor, asked       int // Limits fails this often; Status calls so far
 	lists                int
 	backupErr            error
+	max                  int // if set, so many may run
 }
 
 func (m *fakeManager) status(id string) managerapi.Status {
@@ -82,6 +83,9 @@ func (m *fakeManager) Ensure(ctx context.Context, id string) (managerapi.Status,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.max > 0 && m.running[id] == "" && len(m.running) >= m.max {
+		return managerapi.Status{}, &managerapi.Error{Status: 503, Code: managerapi.CodeCapacity}
+	}
 	if m.err != nil {
 		return managerapi.Status{}, m.err
 	}
@@ -671,4 +675,84 @@ func TestDeletedInstanceIsStopped(t *testing.T) {
 	v.e.instances["it"].active = time.Now().Add(-2 * v.e.idle)
 	v.e.mu.Unlock()
 	eventually(t, func() bool { return v.manager.count(&v.manager.stops) == 1 })
+}
+
+func TestRoomForTheNext(t *testing.T) {
+	v := setup(t)
+	v.must(v.db.CreateInstance("ops", "Ops", false))
+	v.must(v.db.CreateInstance("kept", "Kept", false))
+	v.must(v.db.SetKeepRunning("kept", true))
+	v.must(v.db.CreateInstance("fresh", "Fresh", false))
+	unusedFor := func(id string, d time.Duration) {
+		i := v.e.instance(id)
+		v.e.mu.Lock()
+		i.active = time.Now().Add(-d)
+		v.e.mu.Unlock()
+	}
+	reset := func(running ...string) {
+		v.manager.set(func() {
+			v.manager.running = map[string]string{}
+			for _, id := range running {
+				v.manager.running[id] = "earlier"
+			}
+			v.manager.max = len(running)
+		})
+	}
+	running := func(id string) (ok bool) {
+		v.manager.set(func() { _, ok = v.manager.running[id] })
+		return ok
+	}
+	open := func() error { return v.e.admit(t.Context(), "it", true) }
+
+	reset("kept", "legal", "ops", "fresh")
+	unusedFor("kept", 40*time.Minute)
+	unusedFor("legal", 10*time.Minute)
+	unusedFor("ops", 20*time.Minute)
+	v.must(open())
+	if running("ops") || !running("legal") || !running("kept") || !running("fresh") {
+		t.Error("not the one unused for longest was stopped")
+	}
+
+	refused := func(why string) {
+		t.Helper()
+		var no *managerapi.Error
+		if err := open(); !errors.As(err, &no) || no.Code != managerapi.CodeCapacity {
+			t.Errorf("made room although %s: %v", why, err)
+		}
+	}
+	reset("legal")
+	unusedFor("legal", 10*time.Second)
+	refused("it was just used")
+	unusedFor("legal", 10*time.Minute)
+	v.manager.set(func() { v.manager.workers = 1 })
+	refused("a worker is running")
+	v.manager.set(func() { v.manager.workers = -1 })
+	refused("its workers can't be read")
+	v.manager.set(func() { v.manager.workers = 0 })
+	c := &conn{cancel: func() {}}
+	i := v.e.instance("legal")
+	v.e.mu.Lock()
+	i.conns[c] = struct{}{}
+	v.e.mu.Unlock()
+	refused("someone is connected")
+	v.e.mu.Lock()
+	delete(i.conns, c)
+	v.e.mu.Unlock()
+	i.mu.Lock()
+	refused("it is being started or stopped")
+	i.mu.Unlock()
+	v.must(open())
+}
+
+func TestDeletedWhileWaiting(t *testing.T) {
+	v := setup(t)
+	i := v.e.instance("it")
+	i.mu.Lock()
+	done := make(chan error)
+	go func() { done <- v.e.admit(t.Context(), "it", true) }()
+	v.must(v.db.DeleteInstance("it"))
+	i.mu.Unlock()
+	if err := <-done; err == nil || v.manager.count(&v.manager.ensures) != 0 {
+		t.Errorf("a deleted instance was started: %v", err)
+	}
 }
