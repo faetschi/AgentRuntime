@@ -98,8 +98,8 @@ You get three values: issuer address, client ID and client secret.
 
 1. In the Entra admin center, open **App registrations → New registration**. Pick "Accounts in this organizational directory only". Add the redirect address with platform **Web**.
 2. Copy the **Application (client) ID** and the **Directory (tenant) ID**.
-3. Under **Certificates & secrets**, add a client secret. Copy its **Value**. Note when it expires: after that nobody can log in.
-4. Open **Enterprise applications**, then your app. Under **Properties**, set **Assignment required** to **Yes**. Under **Users and groups**, add who may log in.
+3. Under **Certificates & secrets**, add a client secret. Copy its **Value**. Note when it expires: after that nobody can log in. Then add a new secret to the **same** registration. With a new registration, everyone would count as a new person.
+4. Open **Enterprise applications**, then your app. Under **Properties**, set **Assignment required** to **Yes**. Under **Users and groups**, add who may log in. Under **Permissions**, choose **Grant admin consent**, or their logins fail.
 5. The issuer is `https://login.microsoftonline.com/<tenant ID>/v2.0`. Don't use `common` or `organizations`.
 
 **Keycloak**
@@ -107,7 +107,7 @@ You get three values: issuer address, client ID and client secret.
 1. In your realm, open **Clients → Create client**. Type OpenID Connect. Turn **Client authentication** on and keep **Standard flow**.
 2. Set **Valid redirect URIs** to the redirect address, exactly.
 3. Copy the secret from the **Credentials** tab.
-4. Keycloak lets every user of the realm use a client. To restrict it, use a realm that holds only these people, or add a condition to the login flow of this client.
+4. **Keycloak lets every user of the realm use a client.** The safe way to restrict it is a realm that holds only the people who may log in, with **User registration** turned off. A role condition in the login flow is easy to get wrong: placed inside the forms step, it's skipped for people who are already logged in to Keycloak.
 5. The issuer is `https://<keycloak>/realms/<realm>`.
 
 **Okta:** create an app integration "OIDC, Web Application", turn on the Refresh Token grant, assign people or groups. The issuer is `https://<your org>.okta.com`.
@@ -127,6 +127,7 @@ AGENTRUNTIME_OIDC_CLIENT_SECRET=...
 ```
 
 - The login page now shows the company button first. Password login stays for administrators and as a fallback.
+- **Did people have local accounts before?** Those keep working next to the company account, also after someone leaves. Disable them: `ar user disable <name>`. Or turn off password login.
 - `AGENTRUNTIME_LOCAL_LOGIN=off` hides and refuses password login. If the provider is then down, nobody can log in. Admin commands still work on the server.
 - The issuer must be `https`, with a certificate the server trusts. The server must be able to reach it.
 - If the provider is down, AgentRuntime still starts. Company login works again when the provider does.
@@ -136,7 +137,7 @@ AGENTRUNTIME_OIDC_CLIENT_SECRET=...
 - AgentRuntime creates a user. Its name comes from the provider's user name or email, for example `joerg.mueller@company.com`. If the name is taken, a number is added (`-2`).
 - A company account is never joined to an existing local user, even with the same name. Check `ar user list` before you add someone to an instance: it shows `local` or `company`.
 - A new user sees no instances until you add them: `ar member add it joerg.mueller@company.com`.
-- With `AGENTRUNTIME_PERSONAL_INSTANCES=on`, the first login also creates an instance for this person, with them as its admin. This happens only at the very first login: not for people who logged in before you turned it on, and not again after you delete it.
+- With `AGENTRUNTIME_PERSONAL_INSTANCES=on`, the first login also creates an instance for this person, with them as its admin, for example `joerg-mueller-k3f9xa`. This happens only at the very first login: not for people who logged in before you turned it on, and not again after you delete it.
 - The display name follows changes at later logins. The user name stays.
 
 `disable` and `member add` work for company users too. They have no password here.
@@ -148,7 +149,8 @@ Disable or delete the account at the provider, as you would anyway. AgentRuntime
 - This needs a refresh token. AgentRuntime asks for one where the provider offers `offline_access`. **Without one, a session lasts until its 12 hours are over.**
 - If the provider can't be reached, sessions go on, also up to 12 hours. The edge log says so.
 - Removing someone only from the app's assigned group may not reach a running session. Then it takes effect at their next login, at most 12 hours later.
-- **In a hurry:** `ar user disable <name>` ends access at once.
+- **In a hurry:** `ar user disable <name>` ends access at once. With Keycloak, use this too: signing someone out there does not end the session here, only disabling the account does.
+- This covers company accounts only. If the person also has a local account, disable that one yourself.
 - Programs the person left running in a shared instance go on until it restarts. `ar user disable` restarts it. So does `ar member remove`. An automatic logout does not.
 - **Log out** ends the AgentRuntime session only. It does not log out at the provider, so the next login may not ask for a password. On a shared computer, also log out there.
 

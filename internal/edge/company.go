@@ -215,7 +215,9 @@ func (e *edge) companyCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	login, problem := e.sso.take(q.Get("state"), browser)
 	if problem != "" {
-		refuse(problem)
+		// Not in the audit log, which nobody can shorten: anyone could fill the disk with these.
+		slog.Warn("company login failed", "reason", problem)
+		e.loginPage(w, http.StatusUnauthorized, again)
 		return
 	}
 	if iss := q.Get("iss"); iss != "" && iss != e.company.issuer {
@@ -274,6 +276,9 @@ func (e *edge) companyCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, err := e.startSession(w, r, user)
+	if token.RefreshToken == "" {
+		slog.Warn("the provider gave no refresh token: this session is not checked again and lasts up to 12 hours", "user", user.Name)
+	}
 	if err == nil && token.RefreshToken != "" {
 		err = e.store.SetRefresh(session, e.sso.sealToken(token.RefreshToken, user.ID))
 	}
@@ -301,17 +306,15 @@ func (c *company) openToken(sealed []byte, user string) (string, error) {
 // checkCompany asks the provider about the sessions that are due. A refusal ends the person's sessions;
 // anything else, such as a provider that is down, leaves them to run out.
 func (e *edge) checkCompany(ctx context.Context) {
+	// First, as asking for the due sessions marks them checked.
+	oauth, _, err := e.discover()
+	if err != nil {
+		slog.Warn("the company login service can't be reached, its sessions stay until they run out", "error", err)
+		return
+	}
 	due, err := e.store.DueRefreshes(e.recheckEvery)
 	if err != nil {
 		slog.Error("company sessions", "error", err)
-		return
-	}
-	if len(due) == 0 {
-		return
-	}
-	oauth, _, err := e.discover()
-	if err != nil {
-		slog.Warn("can't check company sessions, they stay until they run out", "sessions", len(due), "error", err)
 		return
 	}
 	var wg sync.WaitGroup

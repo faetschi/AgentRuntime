@@ -80,13 +80,15 @@ func TestPersonalInstances(t *testing.T) {
 		}
 		return ids
 	}
+	seen := map[string]bool{}
 	one := func(u User, want string) {
 		t.Helper()
 		got := instances(u)
-		if len(got) != 1 || got[0] != want || !keys.ValidInstanceID(want) {
-			t.Fatalf("%s has %v, want %s", u.Name, got, want)
+		if len(got) != 1 || !strings.HasPrefix(got[0], want+"-") || len(got[0]) != len(want)+7 || !keys.ValidInstanceID(got[0]) || seen[got[0]] {
+			t.Fatalf("%s has %v, want %s-xxxxxx", u.Name, got, want)
 		}
-		if members, err := s.Members(want); err != nil || len(members) != 1 || !members[0].Admin {
+		seen[got[0]] = true
+		if members, err := s.Members(got[0]); err != nil || len(members) != 1 || !members[0].Admin {
 			t.Fatal("not its admin:", members, err)
 		}
 	}
@@ -108,20 +110,20 @@ func TestPersonalInstances(t *testing.T) {
 	}
 
 	// Deleted by an admin: not made again, and the ID is not given to anyone else.
-	must(t, s.DeleteInstance("joerg-mueller"))
+	must(t, s.DeleteInstance(instances(joerg)[0]))
 	login(t, s, "1", true)
 	if got := instances(joerg); got != nil {
 		t.Fatal("made again:", got)
 	}
-	one(login(t, s, "2", true, "joerg.mueller"), "joerg-mueller-2")
+	one(login(t, s, "2", true, "joerg.mueller"), "joerg-mueller")
 
 	must(t, s.CreateInstance("it", "IT", false))
-	one(login(t, s, "3", true, "it"), "it-2")
+	one(login(t, s, "3", true, "it"), "it")
 	one(login(t, s, "4", true, "4711"), "u-4711")
 	one(login(t, s, "5", true, "@@"), "user")
 	long := strings.Repeat("ab.", 30)
-	one(login(t, s, "6", true, long), "ab-ab-ab-ab-ab-ab-ab-ab-ab-ab")
-	one(login(t, s, "7", true, long), "ab-ab-ab-ab-ab-ab-ab-ab-ab-a-2")
+	one(login(t, s, "6", true, long), "ab-ab-ab-ab-ab-ab-ab-ab")
+	one(login(t, s, "7", true, long), "ab-ab-ab-ab-ab-ab-ab-ab")
 
 	// Without the setting, none; and none later either, as it is made at the first login only.
 	u := login(t, s, "8", false, "nobody")

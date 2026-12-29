@@ -107,17 +107,9 @@ func (s *Store) CompanyLogin(id Identity, personal bool) (u User, first bool, er
 }
 
 func (s *Store) personalInstance(tx *sql.Tx, u User) error {
-	id, err := free(instanceIDFrom(u.Name), 30, func(id string) (bool, error) {
-		taken, err := exists(tx, `SELECT 1 FROM instances WHERE id = ?`, id)
-		if taken || err != nil {
-			return taken, err
-		}
-		// A deleted instance's data is still there, and must not go to someone new.
-		return exists(tx, `SELECT 1 FROM audit WHERE action = 'instance delete' AND target = ?`, id)
-	})
-	if err != nil {
-		return err
-	}
+	// The random end keeps the ID clear of a team's name, and of data or an AI key assignment left from an earlier
+	// instance, also when the database was lost and knows nothing of it.
+	id := instanceIDFrom(u.Name) + "-" + strings.ToLower(rand.Text()[:6])
 	if !keys.ValidInstanceID(id) {
 		return fmt.Errorf("made an invalid instance ID %q", id)
 	}
@@ -179,7 +171,7 @@ func userNameFrom(candidates []string) string {
 	return "user"
 }
 
-// instanceIDFrom makes a valid instance ID from the part of a user name before any @.
+// instanceIDFrom makes the start of a valid instance ID, up to 23 long, from the part of a user name before any @.
 func instanceIDFrom(name string) string {
 	name, _, _ = strings.Cut(name, "@")
 	id := strings.Join(strings.FieldsFunc(name, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') }), "-")
@@ -189,7 +181,7 @@ func instanceIDFrom(name string) string {
 	if id[0] >= '0' && id[0] <= '9' {
 		id = "u-" + id
 	}
-	return strings.TrimRight(id[:min(len(id), 30)], "-")
+	return strings.TrimRight(id[:min(len(id), 23)], "-")
 }
 
 // cleanDisplay keeps a name from the provider printable and short.
