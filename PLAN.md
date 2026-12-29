@@ -156,10 +156,12 @@ A member's role is stored in AgentRuntime and passed to Pi Roam at sign-in. Pi R
 
 ### The approval gate (4-eyes)
 
+> **Update, 2026-12-29:** a prototype showed that approvals can control what agents do, but **do not protect members from each other**: terminals, the file browser and add-on tool servers never ask. The recommended replacement for `guarded` is in [docs/proposals/shared-instances.md](docs/proposals/shared-instances.md) and waits for the owner's decision. The rest of this section is the earlier idea.
+
 Pi Roam lets a plugin pause an agent's action, ask a person, and continue or refuse based on the answer. It ships a working example (`rc-approvals`). Ours follows these rules:
 
 - **Allowlist, not blocklist.** Known harmless tools pass. Everything else waits, including tools from new plugins.
-- **Only instance admins can approve.** Requests are raised at instance level, because whoever starts a session is automatically Admin of that session and could otherwise approve their own.
+- **Only instance admins can approve.** Whoever starts a session is automatically Admin of that session and could otherwise approve their own. Pi Roam refuses requests from an agent at instance level, so this needs a rule of our own that counts only instance admins.
 - **An approval covers one exact command.** A changed command needs a new approval.
 - **File tools stay in the workspace.** Reading, writing or editing anywhere else is refused, since Pi Roam's own data belongs to the same OS user.
 - **Requests appear in the Pi Roam inbox,** showing the person, the command and the reason.
