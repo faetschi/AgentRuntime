@@ -159,6 +159,13 @@ func (e *edge) forget(id string) {
 func (e *edge) watch(ctx context.Context, every time.Duration) {
 	// Separate loops: a slow manager or bridge must not delay closing connections.
 	go tick(ctx, every, e.recheck)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	if e.sso != nil {
+		// Its own loop: a slow provider delays nothing else.
+		often := max(min(e.recheckEvery/10, 15*time.Second), 10*time.Millisecond)
+		wg.Go(func() { tick(ctx, often, func() { e.checkCompany(ctx) }) })
+	}
 	tick(ctx, every, func() { e.maintain(ctx) })
 }
 

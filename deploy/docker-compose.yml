@@ -51,11 +51,17 @@ services:
     <<: *control
     container_name: agentruntime-edge
     command: [edge]
+    stop_grace_period: 20s # let a check with the identity provider save its new token
     environment:
       <<: *secret
       AGENTRUNTIME_DOMAIN: ${AGENTRUNTIME_DOMAIN:-agentruntime.localhost}
       AGENTRUNTIME_HTTPS_PORT: ${AGENTRUNTIME_HTTPS_PORT:-443}
       AGENTRUNTIME_IDLE_TIMEOUT: ${AGENTRUNTIME_IDLE_TIMEOUT:-15m}
+      AGENTRUNTIME_OIDC_ISSUER: ${AGENTRUNTIME_OIDC_ISSUER:-}
+      AGENTRUNTIME_OIDC_CLIENT_ID: ${AGENTRUNTIME_OIDC_CLIENT_ID:-}
+      AGENTRUNTIME_OIDC_CLIENT_SECRET: ${AGENTRUNTIME_OIDC_CLIENT_SECRET:-}
+      AGENTRUNTIME_PERSONAL_INSTANCES: ${AGENTRUNTIME_PERSONAL_INSTANCES:-off}
+      AGENTRUNTIME_LOCAL_LOGIN: ${AGENTRUNTIME_LOCAL_LOGIN:-on}
     volumes: [data:/data]
     networks: [public, control]
     depends_on: [manager]

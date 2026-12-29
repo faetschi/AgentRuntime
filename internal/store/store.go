@@ -65,6 +65,7 @@ type Store struct {
 type User struct {
 	ID, Name, Display string
 	Disabled          bool
+	Company           bool // logs in through the identity provider; set by Users and CompanyLogin
 }
 
 type Instance struct {
@@ -82,7 +83,11 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema); err != nil {
+	_, err = db.Exec(schema)
+	if err == nil {
+		err = migrate(db)
+	}
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open database %s: %w", path, err)
 	}
@@ -183,6 +188,11 @@ func (s *Store) SetPassword(name, password string) error {
 		if err != nil {
 			return err
 		}
+		if company, err := exists(tx, `SELECT 1 FROM identities WHERE user = ?`, id); err != nil {
+			return err
+		} else if company {
+			return fmt.Errorf("%q logs in with the company account and has no password here", name)
+		}
 		if _, err := tx.Exec(`UPDATE users SET hash = ? WHERE id = ?`, hash, id); err != nil {
 			return err
 		}
@@ -229,23 +239,26 @@ func query[T any](db *sql.DB, scan func(*sql.Rows, *T) error, q string, args ...
 
 func (s *Store) Users() ([]User, error) {
 	return query(s.db, func(r *sql.Rows, u *User) error {
-		return r.Scan(&u.ID, &u.Name, &u.Display, &u.Disabled)
-	}, `SELECT id, name, display, disabled FROM users ORDER BY name`)
+		return r.Scan(&u.ID, &u.Name, &u.Display, &u.Disabled, &u.Company)
+	}, `SELECT id, name, display, disabled, id IN (SELECT user FROM identities) FROM users ORDER BY name`)
 }
 
 // Login checks a password. ok is false for an unknown or disabled user and for a wrong password alike.
 func (s *Store) Login(name, password string) (u User, ok bool, err error) {
 	var hash []byte
-	err = s.db.QueryRow(`SELECT id, name, display, disabled, hash FROM users WHERE name = ?`, strings.ToLower(name)).
-		Scan(&u.ID, &u.Name, &u.Display, &u.Disabled, &hash)
+	err = s.db.QueryRow(`SELECT id, name, display, disabled, id IN (SELECT user FROM identities), hash
+		FROM users WHERE name = ?`, strings.ToLower(name)).Scan(&u.ID, &u.Name, &u.Display, &u.Disabled, &u.Company, &hash)
 	found := err == nil
 	if errors.Is(err, sql.ErrNoRows) {
-		hash, err = dummyHash, nil
+		err = nil
+	}
+	if !found || u.Company {
+		hash = dummyHash
 	}
 	if err != nil {
 		return User{}, false, err
 	}
-	ok = bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil && found && !u.Disabled
+	ok = bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil && found && !u.Company && !u.Disabled
 	return u, ok, nil
 }
 

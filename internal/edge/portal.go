@@ -22,6 +22,7 @@ h1{font-size:1.4rem}
 input,button{font:inherit;padding:.6rem .9rem;border:1px solid var(--line);border-radius:.4rem;box-sizing:border-box}
 label{display:block;margin-bottom:1rem}label input{display:block;width:100%}
 button{cursor:pointer;background:#2563eb;color:#fff;border-color:transparent}
+a.button{display:block;text-align:center;padding:.6rem .9rem;border-radius:.4rem;background:#2563eb;color:#fff;text-decoration:none;margin-bottom:1.5rem}
 button.quiet{background:none;color:inherit;border-color:var(--line)}
 ul{list-style:none;padding:0}
 li{display:flex;gap:1rem;align-items:center;justify-content:space-between;padding:.8rem 0;border-bottom:1px solid var(--line)}
@@ -40,12 +41,13 @@ var pages = template.Must(template.New("").Parse(`
 
 {{define "login"}}{{template "head"}}
 <h1>AgentRuntime</h1>
-{{with .}}<p class="error" role="alert">{{.}}</p>{{end}}
-<form method="post" action="/login">
+{{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
+{{if .Company}}<a class="button" href="/oidc/login">Log in with your company account</a>{{end}}
+{{if .Local}}<form method="post" action="/login">
 <label>User name <input name="name" autocomplete="username" autocapitalize="none" required></label>
 <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
 <button>Log in</button>
-</form>{{end}}
+</form>{{end}}{{end}}
 
 {{define "list"}}{{template "head"}}
 <h1>Hello, {{.User}}</h1>
@@ -87,6 +89,10 @@ func (e *edge) portalHandler() http.Handler {
 		io.WriteString(w, style)
 	})
 	mux.HandleFunc("POST /login", e.login)
+	if e.sso != nil {
+		mux.HandleFunc("GET /oidc/login", e.startCompanyLogin)
+		mux.HandleFunc("GET /oidc/callback", e.companyCallback)
+	}
 	mux.HandleFunc("POST /logout", e.logout)
 	mux.HandleFunc("POST /open/{id}", e.openInstance)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
@@ -131,7 +137,7 @@ func (e *edge) session(w http.ResponseWriter, r *http.Request) (token string, u 
 	}
 	if !ok {
 		if r.Method == http.MethodGet {
-			render(w, http.StatusOK, "login", "")
+			e.loginPage(w, http.StatusOK, "")
 		} else {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 		}
@@ -164,7 +170,28 @@ func (e *edge) home(w http.ResponseWriter, r *http.Request) {
 	render(w, http.StatusOK, "list", map[string]any{"User": u.Display, "Instances": rows})
 }
 
+func (e *edge) loginPage(w http.ResponseWriter, status int, message string) {
+	render(w, status, "login", struct {
+		Error          string
+		Company, Local bool
+	}{message, e.sso != nil, !e.localOff})
+}
+
+// startSession replaces the browser's earlier session with a new one of u.
+func (e *edge) startSession(w http.ResponseWriter, r *http.Request, u store.User) (string, error) {
+	if c, err := r.Cookie(portalCookie); err == nil {
+		if err := e.store.EndSession(c.Value); err != nil {
+			return "", err
+		}
+	}
+	return e.store.NewSession(u.ID)
+}
+
 func (e *edge) login(w http.ResponseWriter, r *http.Request) {
+	if e.localOff {
+		e.loginPage(w, http.StatusForbidden, "Logging in with a password is turned off.")
+		return
+	}
 	name, password := strings.ToLower(r.PostFormValue("name")), r.PostFormValue("password")
 	if len(name) > 64 {
 		name = name[:64]
@@ -172,7 +199,7 @@ func (e *edge) login(w http.ResponseWriter, r *http.Request) {
 	if wait := e.throttle.attempt(name); wait > 0 {
 		seconds := strconv.Itoa(int(math.Ceil(wait.Seconds())))
 		w.Header().Set("Retry-After", seconds)
-		render(w, http.StatusTooManyRequests, "login", "Too many attempts. Try again in "+seconds+" seconds.")
+		e.loginPage(w, http.StatusTooManyRequests, "Too many attempts. Try again in "+seconds+" seconds.")
 		return
 	}
 	select {
@@ -188,18 +215,11 @@ func (e *edge) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		slog.Info("login failed")
-		render(w, http.StatusUnauthorized, "login", "Wrong user name or password.")
+		e.loginPage(w, http.StatusUnauthorized, "Wrong user name or password.")
 		return
 	}
 	e.throttle.reset(name)
-	// A new login replaces the browser's earlier session.
-	if c, err := r.Cookie(portalCookie); err == nil {
-		if err := e.store.EndSession(c.Value); err != nil {
-			fail(w, err)
-			return
-		}
-	}
-	token, err := e.store.NewSession(u.ID)
+	token, err := e.startSession(w, r, u)
 	if err == nil {
 		err = e.store.Audit(u.Name, "login", "")
 	}
@@ -212,7 +232,11 @@ func (e *edge) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func setPortalCookie(w http.ResponseWriter, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: portalCookie, Value: value, Path: "/", MaxAge: maxAge, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	setCookie(w, portalCookie, value, maxAge)
+}
+
+func setCookie(w http.ResponseWriter, name, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
 
 func (e *edge) logout(w http.ResponseWriter, r *http.Request) {
