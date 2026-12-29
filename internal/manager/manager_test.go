@@ -1,0 +1,161 @@
+package manager
+
+import (
+	"archive/tar"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"testing"
+
+	"github.com/faetschi/agentruntime/internal/keys"
+)
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestConfig(t *testing.T) {
+	c, err := configFromEnv(env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.maxRunning != 20 || c.memory != 4096<<20 || c.nanoCPUs != 2e9 || c.pids != 1024 || c.pool.String() != "10.200.0.0/16" || c.image != "agentruntime-instance:dev" {
+		t.Errorf("defaults: %+v", c)
+	}
+	c, err = configFromEnv(env(map[string]string{"AGENTRUNTIME_INSTANCE_CPUS": "0.5", "AGENTRUNTIME_INSTANCE_MEMORY_MB": "512"}))
+	if err != nil || c.nanoCPUs != 5e8 || c.memory != 512<<20 {
+		t.Errorf("limits: %+v %v", c, err)
+	}
+	for name, bad := range map[string]string{
+		"AGENTRUNTIME_MAX_RUNNING": "0", "AGENTRUNTIME_INSTANCE_MEMORY_MB": "-1", "AGENTRUNTIME_INSTANCE_CPUS": "NaN",
+		"AGENTRUNTIME_INSTANCE_PIDS": "x", "AGENTRUNTIME_SUBNET_POOL": "10.0.0.0/30", "AGENTRUNTIME_OPENCODE_PLAN": "max",
+	} {
+		if _, err := configFromEnv(env(map[string]string{name: bad})); err == nil {
+			t.Errorf("%s=%s accepted", name, bad)
+		}
+	}
+}
+
+func TestFreeSubnet(t *testing.T) {
+	pool := netip.MustParsePrefix("10.200.0.0/27")
+	p := func(s ...string) (out []netip.Prefix) {
+		for _, v := range s {
+			out = append(out, netip.MustParsePrefix(v))
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		used []netip.Prefix
+		want string
+	}{
+		{nil, "10.200.0.0/29"},
+		{p("10.200.0.0/29", "172.17.0.0/16", "fd00::/64"), "10.200.0.8/29"},
+		{p("10.200.0.0/28"), "10.200.0.16/29"},
+		{p("10.200.0.10/32", "10.200.0.0/29"), "10.200.0.16/29"},
+		{p("10.200.0.0/16"), ""},
+	} {
+		got, ok := freeSubnet(pool, tc.used)
+		if ok != (tc.want != "") || (ok && got.String() != tc.want) {
+			t.Errorf("used %v: got %v %v, want %q", tc.used, got, ok, tc.want)
+		}
+	}
+}
+
+func TestValidBackupFile(t *testing.T) {
+	const stamp = "-20261228T101500.123Z.tar.gz"
+	if !validBackupFile("it", "it"+stamp) {
+		t.Error("own file refused")
+	}
+	for _, bad := range []string{
+		"", "it", "legal" + stamp, "it-2" + stamp, "../it" + stamp, "/backup/it" + stamp,
+		"it" + stamp + ".tmp", "it-../../etc/passwd", "it" + stamp + "\n",
+	} {
+		if validBackupFile("it", bad) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestParseWorkers(t *testing.T) {
+	for out, want := range map[string]int{
+		"running\n  pid             7\n  workers         none\n  version         1\n": 0,
+		"running\n  workers         41\n":                                             1,
+		"running\n  workers         41 57 90\n":                                       3,
+		"running\n  workers         unknown\n":                                        -1,
+		"running\n  workers\n":                                                        -1,
+		"not running\n":                                                               -1,
+		"":                                                                            -1,
+		"running\n  data directory  /x workers\n  workers 9\n":                        1,
+	} {
+		if got := parseWorkers(out); got != want {
+			t.Errorf("%q: got %d, want %d", out, got, want)
+		}
+	}
+}
+
+func TestSpecAndFiles(t *testing.T) {
+	cfg, _ := configFromEnv(env(map[string]string{"AGENTRUNTIME_COMPANY_AI": "1", "AGENTRUNTIME_OPENCODE_PLAN": "go"}))
+	m := &manager{config: cfg, secret: keys.Secret("0123456789012345678901234567890123")}
+	s := m.spec("it", "sha256:a", "n1")
+	h := s.HostConfig
+	if s.Name != "ar-i-it" || s.Config.User != "1000:1000" || h.CapDrop[0] != "ALL" || h.SecurityOpt[0] != "no-new-privileges" ||
+		!*h.Init || h.Memory != h.MemorySwap || *h.PidsLimit != 1024 || h.Privileged || h.PortBindings != nil {
+		t.Errorf("hardening: %+v %+v", s.Config, h)
+	}
+	before := configHash(s, m.files("it"))
+	if before != configHash(m.spec("it", "sha256:a", "n1"), m.files("it")) {
+		t.Error("hash is not stable")
+	}
+	for _, other := range []string{
+		configHash(m.spec("it", "sha256:b", "n1"), m.files("it")),
+		configHash(m.spec("it", "sha256:a", "n2"), m.files("it")),
+		configHash(s, m.files("legal")),
+	} {
+		if other == before {
+			t.Error("hash missed a change")
+		}
+	}
+
+	r, err := archive(m.files("it"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for tr := tar.NewReader(r); ; {
+		hdr, err := tr.Next()
+		if err != nil {
+			break
+		}
+		want := int64(0o444)
+		if hdr.Typeflag == tar.TypeDir {
+			want = 0o755
+		}
+		if hdr.Uid != 0 || hdr.Gid != 0 || hdr.Mode != want {
+			t.Errorf("%s: %d %d %o", hdr.Name, hdr.Uid, hdr.Gid, hdr.Mode)
+		}
+		names = append(names, hdr.Name)
+	}
+	if len(names) != 5 || names[4] != "etc/pi/models.json" {
+		t.Errorf("files: %v", names)
+	}
+}
+
+func TestAuth(t *testing.T) {
+	m := &manager{secret: keys.Secret("0123456789012345678901234567890123")}
+	h := m.handler()
+	for _, tc := range []struct {
+		path, auth string
+		want       int
+	}{
+		{"/healthz", "", 200},
+		{"/v1/instances/it", "", 401},
+		{"/v1/instances/it", "Bearer x", 401},
+		{"/v1/instances/A_b", "Bearer " + m.secret.Manager(), 400},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Header.Set("Authorization", tc.auth)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("%s: %d, want %d", tc.path, w.Code, tc.want)
+		}
+	}
+}

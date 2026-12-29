@@ -1,0 +1,6 @@
+{
+	"name": "agentruntime-pi-roam",
+	"private": true,
+	"license": "Apache-2.0",
+	"dependencies": { "@earendil-works/pi-roam": "1.12.0" }
+}

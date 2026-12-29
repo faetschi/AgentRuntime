@@ -1,0 +1,135 @@
+# Contracts between the parts
+
+What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md) says why. Shared Go code: `internal/keys`, `internal/note`, `internal/managerapi`. Change the code and this file together.
+
+## Settings (environment)
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `AGENTRUNTIME_SECRET` | edge, manager, egress | At least 32 characters. Every internal key is derived from it. |
+| `AGENTRUNTIME_DOMAIN` | edge, caddy | Portal host, for example `agentruntime.localhost`. Instances are at `<id>.<domain>`. |
+| `AGENTRUNTIME_HTTPS_PORT` | edge, caddy | Public port, default `443`. Part of every public address unless it is 443. |
+| `AGENTRUNTIME_DB` | edge, admin commands | SQLite file, default `/data/agentruntime.db` |
+| `AGENTRUNTIME_MANAGER_URL` | edge, admin commands | Default `http://manager:8081` |
+| `AGENTRUNTIME_IDLE_TIMEOUT` | edge | Go duration, default `15m` |
+| `AGENTRUNTIME_INSTANCE_IMAGE` | manager | Default `agentruntime-instance:dev` |
+| `AGENTRUNTIME_MAX_RUNNING` | manager | Default `20` |
+| `AGENTRUNTIME_INSTANCE_MEMORY_MB`, `_CPUS`, `_PIDS` | manager | Defaults `4096`, `2`, `1024` |
+| `AGENTRUNTIME_SUBNET_POOL` | manager | Default `10.200.0.0/16`, cut into `/29` networks |
+| `AGENTRUNTIME_BACKUP_VOLUME` | manager | Docker volume for backups, default `agentruntime-backups` |
+| `AGENTRUNTIME_COMPANY_AI` | manager | `1` when a company AI key is set. The manager never sees the key. |
+| `AGENTRUNTIME_OPENCODE_PLAN` | manager | `zen` (default) or `go` |
+| `OPENCODE_API_KEY` | egress | Company key. Optional: without it, people sign in to their own plan inside the instance. |
+
+## Containers, ports, networks
+
+| Container | Listens on | Networks |
+|---|---|---|
+| `agentruntime-caddy` | 80, 443 (published) | `public` |
+| `agentruntime-edge` | 8080 | `public`, `control`, every instance network |
+| `agentruntime-manager` | 8081 | `control` (internal) |
+| `agentruntime-egress` | 3128 (proxy), 3129 (AI) | `outbound`, every instance network under the alias `egress` |
+| `ar-i-<id>` | 8799 | `ar-n-<id>` only |
+
+- Instance network: `--internal`, `com.docker.network.bridge.gateway_mode_ipv4=isolated`, IPv6 off, explicit `/29`.
+- Volume `ar-v-<id>` is mounted at the instance user's home, `/home/pi`.
+- Everything the manager makes carries the label `agentruntime.instance=<id>`.
+- The manager attaches `edge` and `egress` to every running instance's network, and repairs that when either was recreated.
+- Instances can reach `edge:8080`, like anyone on the internet. `edge` must not trust a request for coming from there, or any `X-Forwarded-*` header.
+
+## Manager API
+
+`Authorization: Bearer <Secret.Manager()>`, JSON. Types and client in `internal/managerapi`. Calls for one instance run one after another. IDs must pass `keys.ValidInstanceID`. No call takes container settings.
+
+| Call | Does |
+|---|---|
+| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit. |
+| `POST /v1/instances/{id}/stop` | Clean stop, up to 90 s |
+| `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers. |
+| `DELETE /v1/instances/{id}` | Removes container and network, keeps the volume |
+| `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running |
+| `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content |
+
+When a stopped instance starts and its image or settings changed, its container is recreated (volume kept). A running one is never replaced.
+
+## What the manager puts into an instance
+
+Written into the container before it starts, owned by root, readable by all, not writable by the instance user:
+
+| File | Content |
+|---|---|
+| `/run/agentruntime/bridge-key` | `Secret.Bridge(id)` |
+| `/run/agentruntime/llm-token` | `Secret.LLMToken(id)` |
+| `/etc/pi/models.json` | Only with `AGENTRUNTIME_COMPANY_AI=1`, see below |
+
+Environment: `AGENTRUNTIME_INSTANCE=<id>`, `HTTP_PROXY` and `HTTPS_PROXY` (and lower case) `=http://egress:3128`, `NO_PROXY=localhost,127.0.0.1,egress`, `NODE_USE_ENV_PROXY=1`.
+
+Hardening: non-root user, all capabilities dropped, `no-new-privileges`, init process, memory limit with no extra swap, CPU and process limits.
+
+The image brings `/etc/pi/pi.json` and the bridge plugin in `/opt/agentruntime/plugins/bridge`, both owned by root, and starts:
+
+`pi-roam server --host 0.0.0.0 --port 8799 --public-host pi.agentruntime.internal`
+
+## Edge and Pi Roam
+
+- Pi Roam refuses `localhost` names, so `edge` always sends `Host: pi.agentruntime.internal`. A request's `Origin` must be the instance's public origin and becomes `https://pi.agentruntime.internal`. Any other `Origin` is refused. In responses, `edge` turns the internal address back into the public one in `Location` and `Content-Security-Policy`.
+- The page keeps a Pi Roam token in the browser and sends it itself: `Authorization: Bearer`, or the WebSocket subprotocols `pi-roam, pi.token.<token>` on `/chord`. `edge` passes these on unchanged.
+- `edge` never forwards its own cookies.
+- `edge` answers 404 for `/_pi-roam/sign-in/owner` and `/_p4/sign-in/owner` and everything below: Pi Roam writes a one-time owner link to its log at each start.
+
+### Bridge plugin
+
+Under `/_pi-roam/sign-in/agentruntime/`. Notes come from `internal/note`, live 60 seconds and work once.
+
+| Route | Does |
+|---|---|
+| `GET /` | Page that takes a login note from the address fragment, signs in and opens `/` |
+| `POST /` `{"note"}` | Signs the person in as `sub`, with role `admin` (Pi Roam Admin) or `member` (Editor) |
+| `POST /sync` `{"note"}` | Ends sign-ins and access of everyone not in the note's `members`, closing their connections, and sets everyone else's role by its `admins` |
+
+`sub` is the AgentRuntime user ID, never the user name, so a reused name is a different person.
+
+`edge` calls `sync` after every start before letting anyone in, and whenever the members or their roles changed while running.
+
+### Opening an instance
+
+1. `POST https://<domain>/open/<id>` with a portal session: membership check, `ensure`, `sync` if needed.
+2. A small page posts a form with the ticket to `https://<id>.<domain>/_agentruntime/enter`, which only accepts a POST whose `Origin` is the portal. A ticket sent to someone else is therefore useless. A redirect would not do: Chrome then sends `Origin: null`. The ticket is random, stored hashed, works once, within 60 seconds.
+3. That sets the instance cookie (host only, `Secure`, `HttpOnly`, `SameSite=Lax`) and redirects to the bridge page with a login note in the fragment.
+4. Every later request needs that cookie, an enabled user and a current membership. Open connections are checked again at least once a second.
+5. A page visit without a valid cookie goes to the portal. Anything else gets 401.
+6. Only a page visit may start a stopped instance. Anything else gets 503, or background reconnects would keep instances awake.
+
+## Egress
+
+**Port 3128, proxy.** `CONNECT` and plain HTTP. Looks up the name itself, refuses the request if any address is not public, and connects to the address it checked. Ports 80 and 443 only.
+
+**Port 3129, AI.** Token from `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`. It must verify, and the caller's address must be that instance's container. The token is replaced in the same header, everything else passes unchanged and unbuffered.
+
+`/etc/pi/models.json` in the instance:
+
+```json
+{ "providers": { "opencode": { "baseUrl": "http://egress:3129/opencode", "apiKey": "!cat /run/agentruntime/llm-token" } } }
+```
+
+Pi Roam takes one address per provider, but OpenCode has one per API style. `egress` picks it from the path. Everything else is 404.
+
+| Path after `/opencode` | Goes to `https://opencode.ai/inference` + |
+|---|---|
+| `/v1/messages…` | `/anthropic/v1/messages…` |
+| `/chat/completions`, `/responses…` | `/openai/v1/…` |
+| `/models/<model>:<method>` | `/google/v1beta/models/…` |
+| `/systemone` | `/systemone/v1/systemone` |
+
+With the Go plan the provider is `opencode-go`, the path `/opencode-go`, and the target `https://opencode.ai/inference/go`.
+
+## Admin commands
+
+Run with `docker compose exec edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
+
+```text
+user add <name> [--display <text>] | passwd <name> | disable <name> | enable <name> | list
+instance create <id> [--name <text>] [--reuse] | list | stop <id> | delete <id> | keep-running <id> on|off
+instance backup <id> | restore <id> <file>
+member add <instance> <user> [--admin] | remove <instance> <user> | list <instance>
+```

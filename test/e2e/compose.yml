@@ -1,0 +1,13 @@
+# Added to deploy/docker-compose.yml by the end-to-end test.
+services:
+  edge:
+    environment:
+      AGENTRUNTIME_IDLE_TIMEOUT: 20s
+  egress:
+    environment:
+      AGENTRUNTIME_OPENCODE_URL: http://fakeai:8000
+  fakeai:
+    image: node:26-bookworm-slim
+    command: [node, /fakeai.mjs]
+    volumes: [../test/e2e/fakeai.mjs:/fakeai.mjs:ro]
+    networks: [outbound]

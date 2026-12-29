@@ -1,0 +1,141 @@
+// Package managerapi is the manager's HTTP API: its types, names and client. docs/contracts.md describes it.
+package managerapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Names shared by the services and docker-compose.yml.
+const (
+	EdgeContainer   = "agentruntime-edge"
+	EgressContainer = "agentruntime-egress"
+	EgressAlias     = "egress"
+	InstancePort    = 8799
+)
+
+// ContainerName is the instance's container, and its host name for edge and egress.
+func ContainerName(id string) string { return "ar-i-" + id }
+
+// VolumeName is the instance's data.
+func VolumeName(id string) string { return "ar-v-" + id }
+
+// NetworkName is the instance's own network.
+func NetworkName(id string) string { return "ar-n-" + id }
+
+// Instance states.
+const (
+	Running = "running"
+	Stopped = "stopped" // also when it was never started
+)
+
+// Status is what the manager knows about one instance.
+type Status struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+	// StartedAt changes with every start. Empty unless running.
+	StartedAt string `json:"startedAt,omitempty"`
+	// Workers is the number of running Pi Roam session workers, or -1 when not asked for or not readable.
+	Workers int `json:"workers"`
+}
+
+// Error codes.
+const (
+	CodeCapacity = "capacity" // too many running instances
+	CodeInvalid  = "invalid"
+	CodeInternal = "internal"
+)
+
+// Error is a refusal from the manager.
+type Error struct {
+	Status  int    `json:"-"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// Client calls the manager.
+type Client struct {
+	BaseURL string
+	Token   string
+	HTTP    *http.Client
+}
+
+// Ensure starts the instance if needed and returns once Pi Roam answers.
+func (c *Client) Ensure(ctx context.Context, id string) (Status, error) {
+	return call[Status](ctx, c, http.MethodPost, "/v1/instances/"+id+"/ensure", nil)
+}
+
+// Stop stops the instance cleanly. Its data stays.
+func (c *Client) Stop(ctx context.Context, id string) (Status, error) {
+	return call[Status](ctx, c, http.MethodPost, "/v1/instances/"+id+"/stop", nil)
+}
+
+// Status reads the instance's state. It is quick and never waits for another call.
+func (c *Client) Status(ctx context.Context, id string) (Status, error) {
+	return call[Status](ctx, c, http.MethodGet, "/v1/instances/"+id, nil)
+}
+
+// StatusWithWorkers also counts the session workers, which runs a command in the instance.
+func (c *Client) StatusWithWorkers(ctx context.Context, id string) (Status, error) {
+	return call[Status](ctx, c, http.MethodGet, "/v1/instances/"+id+"?workers=1", nil)
+}
+
+// Remove deletes the instance's container and network. Its volume stays.
+func (c *Client) Remove(ctx context.Context, id string) error {
+	_, err := call[struct{}](ctx, c, http.MethodDelete, "/v1/instances/"+id, nil)
+	return err
+}
+
+// BackupFile names one backup.
+type BackupFile struct {
+	File string `json:"file"`
+}
+
+// Backup stops the instance, saves its whole volume, and starts it again if it was running.
+func (c *Client) Backup(ctx context.Context, id string) (BackupFile, error) {
+	return call[BackupFile](ctx, c, http.MethodPost, "/v1/instances/"+id+"/backup", nil)
+}
+
+// Restore stops the instance and replaces its volume with a backup. It stays stopped.
+func (c *Client) Restore(ctx context.Context, id, file string) error {
+	_, err := call[struct{}](ctx, c, http.MethodPost, "/v1/instances/"+id+"/restore", BackupFile{File: file})
+	return err
+}
+
+func call[T any](ctx context.Context, c *Client, method, path string, in any) (T, error) {
+	var out T
+	var body bytes.Buffer
+	if in != nil {
+		if err := json.NewEncoder(&body).Encode(in); err != nil {
+			return out, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.BaseURL, "/")+path, &body)
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Content-Type", "application/json")
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 6 * time.Hour} // backups of large volumes
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return out, fmt.Errorf("manager: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		e := &Error{Status: res.StatusCode, Code: CodeInternal, Message: res.Status}
+		_ = json.NewDecoder(res.Body).Decode(e)
+		return out, e
+	}
+	return out, json.NewDecoder(res.Body).Decode(&out)
+}

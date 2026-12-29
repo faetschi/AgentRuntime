@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "agentruntime.bridge",
+	"version": "0.1.0",
+	"title": "AgentRuntime",
+	"description": "Signs people in through AgentRuntime and keeps their roles in step with it."
+}

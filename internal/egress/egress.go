@@ -1,0 +1,390 @@
+// Package egress is the only way out of an instance: a filtering forward proxy and the AI key swap.
+package egress
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/faetschi/agentruntime/internal/keys"
+	"github.com/faetschi/agentruntime/internal/managerapi"
+)
+
+const (
+	proxyAddr       = ":3128"
+	aiAddr          = ":3129"
+	defaultUpstream = "https://opencode.ai/inference"
+	tunnelIdle      = 30 * time.Minute
+)
+
+type egress struct {
+	secret   keys.Secret
+	key      string
+	upstream *url.URL
+	idle     time.Duration
+	lookup   lookupFunc // the internet and Docker's DNS
+	reverse  func(ctx context.Context, ip string) ([]string, error)
+	dial     dialFunc // public addresses only
+	aiDial   dialFunc
+}
+
+func newEgress(secret keys.Secret, key, upstreamOverride string, lookup lookupFunc, dial dialFunc) (*egress, error) {
+	e := &egress{
+		secret: secret, key: key, idle: tunnelIdle,
+		lookup: lookup, reverse: net.DefaultResolver.LookupAddr,
+		dial: publicDialer(lookup, dial),
+	}
+	e.aiDial = e.dial
+	raw := defaultUpstream
+	if upstreamOverride != "" {
+		raw, e.aiDial = upstreamOverride, dial
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, errors.New("AGENTRUNTIME_OPENCODE_URL must be an http or https address")
+	}
+	e.upstream = u
+	return e, nil
+}
+
+// Run serves the proxy and the AI route until ctx ends.
+func Run(ctx context.Context) error {
+	secret, err := keys.FromEnv()
+	if err != nil {
+		return err
+	}
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	e, err := newEgress(secret, os.Getenv("OPENCODE_API_KEY"), os.Getenv("AGENTRUNTIME_OPENCODE_URL"), lookupDNS, d.DialContext)
+	if err != nil {
+		return err
+	}
+	servers := []*http.Server{server(proxyAddr, e.proxy()), server(aiAddr, e.ai())}
+	failed := make(chan error, len(servers))
+	for _, s := range servers {
+		go func() { failed <- s.ListenAndServe() }()
+	}
+	slog.Info("egress listening", "proxy", proxyAddr, "ai", aiAddr, "companyKey", e.key != "")
+	select {
+	case err = <-failed:
+	case <-ctx.Done():
+	}
+	// Tunnels are hijacked, so they are not waited for: they end with the process.
+	stop, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	for _, s := range servers {
+		if s.Shutdown(stop) != nil {
+			s.Close()
+		}
+	}
+	return err
+}
+
+func server(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+}
+
+func transport(dial dialFunc) *http.Transport {
+	return &http.Transport{
+		DialContext:         dial,
+		ForceAttemptHTTP2:   true,
+		DisableCompression:  true, // or the transport would change Accept-Encoding and the body
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+	}
+}
+
+func stripProxyHeaders(h http.Header) {
+	for name := range h {
+		if strings.HasPrefix(name, "Proxy-") {
+			delete(h, name)
+		}
+	}
+}
+
+// fail answers a request that could not be forwarded. The error itself is not logged: it may quote the address.
+func fail(w http.ResponseWriter, log *slog.Logger, err error) {
+	var no refused
+	if errors.As(err, &no) {
+		log.Warn("refused", "allowed", false, "reason", string(no))
+		http.Error(w, "egress: "+string(no), http.StatusForbidden)
+		return
+	}
+	log.Warn("failed", "allowed", true, "reason", "upstream unreachable")
+	http.Error(w, "egress: upstream unreachable", http.StatusBadGateway)
+}
+
+// Proxy, port 3128.
+
+type logKey struct{}
+
+func (e *egress) proxy() http.Handler {
+	forward := &httputil.ReverseProxy{
+		Transport:     transport(e.dial),
+		FlushInterval: -1,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.RawQuery = r.In.URL.RawQuery
+			r.Out.Header.Del("Connection")
+			r.Out.Header.Del("Upgrade")
+			stripProxyHeaders(r.Out.Header)
+		},
+		ModifyResponse: func(res *http.Response) error {
+			stripProxyHeaders(res.Header)
+			res.Request.Context().Value(logKey{}).(*slog.Logger).Info("forwarded", "allowed", true)
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			fail(w, r.Context().Value(logKey{}).(*slog.Logger), err)
+		},
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log := slog.With("instance", e.instanceAt(r), "client", clientIP(r).String(), "host", r.URL.Host)
+		if r.Method == http.MethodConnect {
+			e.tunnel(w, r, log)
+			return
+		}
+		if r.URL.Scheme != "http" || r.URL.Host == "" {
+			log.Warn("refused", "allowed", false, "reason", "not a proxy request")
+			http.Error(w, "egress: not a proxy request", http.StatusBadRequest)
+			return
+		}
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		forward.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), logKey{}, log)))
+	})
+}
+
+func (e *egress) tunnel(w http.ResponseWriter, r *http.Request, log *slog.Logger) {
+	up, err := e.dial(r.Context(), "tcp", r.URL.Host)
+	if err != nil {
+		fail(w, log, err)
+		return
+	}
+	defer up.Close()
+	down, buf, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		log.Error("cannot take over the connection", "allowed", false)
+		return
+	}
+	defer down.Close()
+	if _, err := io.WriteString(down, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		return
+	}
+	log.Info("tunnel", "allowed", true)
+
+	idle := time.AfterFunc(e.idle, func() { down.Close(); up.Close() })
+	defer idle.Stop()
+	done := make(chan struct{})
+	pipe := func(dst net.Conn, src io.Reader) {
+		_, err := io.Copy(dst, activity{src, func() { idle.Reset(e.idle) }})
+		if half, ok := dst.(interface{ CloseWrite() error }); ok && err == nil {
+			half.CloseWrite()
+		} else {
+			down.Close()
+			up.Close()
+		}
+	}
+	go func() {
+		defer close(done)
+		pipe(up, buf.Reader) // may already hold bytes sent right after CONNECT
+	}()
+	pipe(down, up)
+	<-done
+}
+
+type activity struct {
+	r     io.Reader
+	touch func()
+}
+
+func (a activity) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 {
+		a.touch()
+	}
+	return n, err
+}
+
+func clientIP(r *http.Request) netip.Addr {
+	ap, _ := netip.ParseAddrPort(r.RemoteAddr)
+	return ap.Addr().Unmap()
+}
+
+// instanceAt names the calling instance for the log only; Docker answers reverse lookups with "<container>.<network>.".
+func (e *egress) instanceAt(r *http.Request) string {
+	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	defer cancel()
+	names, _ := e.reverse(ctx, clientIP(r).String())
+	for _, n := range names {
+		label, _, _ := strings.Cut(n, ".")
+		if id, ok := strings.CutPrefix(label, managerapi.ContainerName("")); ok && keys.ValidInstanceID(id) {
+			return id
+		}
+	}
+	return ""
+}
+
+// AI, port 3129.
+
+var googlePath = regexp.MustCompile(`^/models/[^/:]+:[A-Za-z]+$`)
+
+// route maps a request path to the path below the upstream base.
+func route(path string) (string, bool) {
+	prefix, goPlan := "/opencode", ""
+	if strings.HasPrefix(path, "/opencode-go/") {
+		prefix, goPlan = "/opencode-go", "/go"
+	}
+	rest, ok := strings.CutPrefix(path, prefix)
+	if !ok {
+		return "", false
+	}
+	under := func(p string) bool { return rest == p || strings.HasPrefix(rest, p+"/") }
+	switch {
+	case under("/v1/messages"):
+		return goPlan + "/anthropic" + rest, true
+	case rest == "/chat/completions" || under("/responses"):
+		return goPlan + "/openai/v1" + rest, true
+	case rest == "/systemone": // classifier models
+		return goPlan + "/systemone/v1" + rest, true
+	case googlePath.MatchString(rest):
+		return goPlan + "/google/v1beta" + rest, true
+	}
+	return "", false
+}
+
+// safePath refuses everything an upstream could read as leaving the allowed prefix.
+func safePath(escaped string) bool {
+	if strings.ContainsAny(escaped, `%\;`) {
+		return false
+	}
+	for _, seg := range strings.Split(escaped, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func queryHasKey(raw string) bool {
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' }) {
+		name, _, _ := strings.Cut(part, "=")
+		if n, err := url.QueryUnescape(name); err != nil || strings.EqualFold(n, "key") {
+			return true
+		}
+	}
+	return false
+}
+
+// callerToken finds the instance token and the header it came in.
+func (e *egress) callerToken(h http.Header) (header, token, instance string, ok bool) {
+	for _, name := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
+		v := h.Get(name)
+		if name == "Authorization" {
+			scheme, rest, _ := strings.Cut(v, " ")
+			if !strings.EqualFold(scheme, "Bearer") {
+				continue
+			}
+			v = rest
+		}
+		if id, ok := e.secret.VerifyLLMToken(v); ok {
+			return name, v, id, true
+		}
+	}
+	return "", "", "", false
+}
+
+// isContainer reports whether addr is the address Docker's DNS gives for the instance's container.
+func (e *egress) isContainer(ctx context.Context, instance string, addr netip.Addr) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := e.lookup(ctx, managerapi.ContainerName(instance))
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if a.Unmap() == addr {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *egress) ai() http.Handler {
+	tr := transport(e.aiDial)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
+			fmt.Fprintln(w, "ok")
+			return
+		}
+		log := slog.With("client", clientIP(r).String(), "host", e.upstream.Host)
+		deny := func(status int, reason string) {
+			log.Warn("refused", "allowed", false, "reason", reason)
+			http.Error(w, "egress: "+reason, status)
+		}
+		var target string
+		var known bool
+		if safePath(r.URL.EscapedPath()) {
+			target, known = route(r.URL.Path)
+		}
+		if !known || r.Method == http.MethodConnect || r.URL.IsAbs() {
+			deny(http.StatusNotFound, "no such AI route")
+			return
+		}
+		header, token, instance, ok := e.callerToken(r.Header)
+		if !ok {
+			deny(http.StatusUnauthorized, "missing or wrong token")
+			return
+		}
+		log = log.With("instance", instance)
+		if !e.isContainer(r.Context(), instance, clientIP(r)) {
+			deny(http.StatusForbidden, "token used from the wrong address")
+			return
+		}
+		if queryHasKey(r.URL.RawQuery) {
+			deny(http.StatusBadRequest, "a key in the query is not accepted, send it in a header")
+			return
+		}
+		if e.key == "" {
+			deny(http.StatusServiceUnavailable, "no company AI key is configured (OPENCODE_API_KEY)")
+			return
+		}
+		forward := &httputil.ReverseProxy{
+			Transport:     tr,
+			FlushInterval: -1,
+			Rewrite: func(p *httputil.ProxyRequest) {
+				out := p.Out
+				out.URL.Scheme, out.URL.Host = e.upstream.Scheme, e.upstream.Host
+				out.URL.Path, out.URL.RawPath = strings.TrimRight(e.upstream.Path, "/")+target, ""
+				out.URL.RawQuery = p.In.URL.RawQuery
+				out.Host = e.upstream.Host
+				stripProxyHeaders(out.Header)
+				for name, values := range out.Header {
+					if strings.Contains(strings.Join(values, "\n"), token) {
+						delete(out.Header, name)
+					}
+				}
+				value := e.key
+				if header == "Authorization" {
+					value = "Bearer " + e.key
+				}
+				out.Header.Set(header, value)
+			},
+			ModifyResponse: func(res *http.Response) error {
+				log.Info("forwarded", "allowed", true, "status", res.StatusCode)
+				return nil
+			},
+			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) { fail(w, log, err) },
+		}
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		forward.ServeHTTP(w, r)
+	})
+}

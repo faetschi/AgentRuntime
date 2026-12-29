@@ -1,0 +1,514 @@
+//go:build e2e
+
+// The whole stack in real containers: go test -tags e2e -count=1 -timeout 30m -v ./test/e2e
+// It uses the deployment's fixed container names, so it refuses to run beside a real one.
+package e2e
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	domain = "agentruntime.localhost"
+	port   = "8443"
+	bridge = "/_pi-roam/sign-in/agentruntime/"
+	pass   = "correct horse battery"
+)
+
+var enterForm = regexp.MustCompile(`action="(https://[^"]+)"><input type="hidden" name="t" value="([A-Z0-9]+)"`)
+
+var instances = []string{"it", "alice"}
+
+func origin(host string) string { return "https://" + host + ":" + port }
+
+func docker(stdin string, args ...string) (string, error) {
+	c := exec.Command("docker", args...)
+	c.Stdin = strings.NewReader(stdin)
+	out, err := c.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func compose(args ...string) (string, error) {
+	base := []string{"compose", "-p", "agentruntime-e2e", "-f", "../../deploy/docker-compose.yml", "-f", "compose.yml", "--env-file", envFile}
+	return docker("", append(base, args...)...)
+}
+
+var envFile string
+
+func cleanup() {
+	// The services first, or they start a keep-running instance again.
+	compose("down", "-v", "--remove-orphans")
+	for _, id := range instances {
+		docker("", "rm", "-f", "ar-i-"+id)
+	}
+	docker("", "volume", "rm", "agentruntime-e2e-backups")
+	for _, id := range instances {
+		docker("", "network", "rm", "ar-n-"+id)
+		docker("", "volume", "rm", "ar-v-"+id)
+	}
+}
+
+func TestMain(m *testing.M) {
+	if out, _ := docker("", "ps", "-aq", "--filter", "name=^agentruntime-", "--filter", "name=^ar-i-"); out != "" {
+		fmt.Println("AgentRuntime containers already exist on this machine; not touching them")
+		os.Exit(1)
+	}
+	dir, err := os.MkdirTemp("", "ar-e2e")
+	if err != nil {
+		panic(err)
+	}
+	envFile = filepath.Join(dir, "env")
+	env := "AGENTRUNTIME_SECRET=" + rand.Text() + rand.Text() + "\nAGENTRUNTIME_DOMAIN=" + domain +
+		"\nAGENTRUNTIME_HTTPS_PORT=" + port + "\nAGENTRUNTIME_HTTP_PORT=8088\nOPENCODE_API_KEY=real-company-key\nAGENTRUNTIME_BACKUP_VOLUME=agentruntime-e2e-backups\n"
+	if err := os.WriteFile(envFile, []byte(env), 0o600); err != nil {
+		panic(err)
+	}
+	code := 1
+	if out, err := compose("build"); err != nil {
+		fmt.Println(out)
+	} else if out, err := compose("up", "-d", "--wait"); err != nil {
+		fmt.Println(out)
+	} else {
+		code = m.Run()
+	}
+	if code != 0 {
+		out, _ := compose("logs", "--tail", "60", "edge", "manager", "egress")
+		fmt.Println(out)
+	}
+	if os.Getenv("E2E_KEEP") == "" {
+		cleanup()
+	}
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func admin(t *testing.T, stdin string, args ...string) string {
+	t.Helper()
+	out, err := docker(stdin, append([]string{"exec", "-i", "agentruntime-edge", "agentruntime"}, args...)...)
+	if err != nil {
+		t.Fatalf("agentruntime %v: %v\n%s", args, err, out)
+	}
+	return out
+}
+
+func inside(id, script string) (string, error) {
+	return docker("", "exec", "ar-i-"+id, "bash", "-c", script)
+}
+
+func eventually(t *testing.T, limit time.Duration, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("not within %v: %s", limit, what)
+}
+
+// person is one browser.
+type person struct {
+	t   *testing.T
+	jar *cookiejar.Jar
+	c   *http.Client
+}
+
+var tlsConfig = &tls.Config{InsecureSkipVerify: true} // Caddy's own authority
+
+func dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", "127.0.0.1:"+port)
+}
+
+func newPerson(t *testing.T) *person {
+	jar, _ := cookiejar.New(nil)
+	return &person{t: t, jar: jar, c: &http.Client{
+		Jar: jar, Timeout: 3 * time.Minute,
+		Transport:     &http.Transport{DialContext: dial, TLSClientConfig: tlsConfig},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+func (p *person) do(method, target, from, contentType, body string) (*http.Response, string) {
+	p.t.Helper()
+	req, err := http.NewRequest(method, target, strings.NewReader(body))
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if from != "" {
+		req.Header.Set("Origin", from)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.Header.Set("Accept", "text/html")
+	res, err := p.c.Do(req)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	out, _ := io.ReadAll(res.Body)
+	return res, string(out)
+}
+
+func (p *person) login(name, password string) int {
+	p.t.Helper()
+	form := url.Values{"name": {name}, "password": {password}}.Encode()
+	res, _ := p.do("POST", origin(domain)+"/login", origin(domain), "application/x-www-form-urlencoded", form)
+	return res.StatusCode
+}
+
+// open goes from the portal into the instance as a browser does and returns the Pi Roam token.
+func (p *person) open(id string) (string, bool) {
+	p.t.Helper()
+	res, body := p.do("POST", origin(domain)+"/open/"+id, origin(domain), "application/x-www-form-urlencoded", "")
+	form := enterForm.FindStringSubmatch(body)
+	if form == nil {
+		p.t.Logf("open %s: %d", id, res.StatusCode)
+		return "", false
+	}
+	res, body = p.do("POST", form[1], origin(domain), "application/x-www-form-urlencoded", "t="+form[2])
+	at, err := res.Location()
+	if err != nil {
+		p.t.Fatalf("enter %s: %d %.200s", id, res.StatusCode, body)
+	}
+	host := id + "." + domain
+	if at.Path != bridge || at.Fragment == "" {
+		p.t.Fatalf("enter led to %s", at.Path)
+	}
+	raw, _ := json.Marshal(map[string]string{"note": at.Fragment})
+	res, body = p.do("POST", origin(host)+bridge, origin(host), "application/json", string(raw))
+	var answer struct{ Token string }
+	if json.Unmarshal([]byte(body), &answer); res.StatusCode != 200 || answer.Token == "" {
+		p.t.Fatalf("bridge: %d %.200s", res.StatusCode, body)
+	}
+	return answer.Token, true
+}
+
+// live opens Pi Roam's live connection. closed is closed when the server ends it.
+func (p *person) live(id, token, from string) (status int, closed chan struct{}, hangUp func()) {
+	p.t.Helper()
+	host := id + "." + domain
+	conn, err := tls.Dial("tcp", "127.0.0.1:"+port, &tls.Config{InsecureSkipVerify: true, ServerName: host, NextProtos: []string{"http/1.1"}})
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	req, _ := http.NewRequest("GET", origin(host)+"/chord", nil)
+	for _, c := range p.jar.Cookies(req.URL) {
+		req.AddCookie(c)
+	}
+	for k, v := range map[string]string{
+		"Origin": from, "Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+		"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Protocol": "pi-roam, pi.token." + token,
+	} {
+		req.Header.Set(k, v)
+	}
+	if err := req.Write(conn); err != nil {
+		p.t.Fatal(err)
+	}
+	r := bufio.NewReader(conn)
+	res, err := http.ReadResponse(r, req)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	closed = make(chan struct{})
+	if res.StatusCode != http.StatusSwitchingProtocols {
+		conn.Close()
+		close(closed)
+		return res.StatusCode, closed, func() {}
+	}
+	go func() { io.Copy(io.Discard, r); close(closed) }()
+	return res.StatusCode, closed, func() { conn.Close() }
+}
+
+func isClosed(c chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+func running(id string) bool {
+	out, _ := docker("", "inspect", "-f", "{{.State.Running}}", "ar-i-"+id)
+	return out == "true"
+}
+
+func TestStack(t *testing.T) {
+	for _, name := range []string{"ada", "bob"} {
+		admin(t, pass+"\n", "user", "add", name)
+	}
+	admin(t, "", "instance", "create", "it", "--name", "IT")
+	admin(t, "", "instance", "create", "alice", "--name", "Personal")
+	admin(t, "", "member", "add", "it", "ada", "--admin")
+	admin(t, "", "member", "add", "it", "bob")
+	admin(t, "", "member", "add", "alice", "ada")
+
+	ada, bob := newPerson(t), newPerson(t)
+	itOrigin := origin("it." + domain)
+
+	if ada.login("ada", "wrong password!"); true {
+		if res, body := ada.do("GET", origin(domain)+"/", "", "", ""); strings.Contains(body, "Personal") {
+			t.Fatalf("wrong password let in: %d", res.StatusCode)
+		}
+	}
+	ada.login("ada", pass)
+	bob.login("bob", pass)
+	if _, body := bob.do("GET", origin(domain)+"/", "", "", ""); !strings.Contains(body, "IT") || strings.Contains(body, "Personal") {
+		t.Fatal("bob's list is wrong")
+	}
+
+	start := time.Now()
+	adaToken, ok := ada.open("it")
+	if !ok {
+		t.Fatal("ada cannot open it")
+	}
+	t.Logf("first start: %v", time.Since(start).Round(time.Millisecond))
+	bobToken, ok := bob.open("it")
+	if !ok {
+		t.Fatal("bob cannot open it")
+	}
+	if _, ok := ada.open("alice"); !ok {
+		t.Fatal("ada cannot open her own")
+	}
+
+	t.Run("access", func(t *testing.T) {
+		if _, ok := bob.open("alice"); ok {
+			t.Error("bob opened ada's instance")
+		}
+		if s, _, _ := bob.live("alice", bobToken, origin("alice."+domain)); s != 401 {
+			t.Errorf("bob's connection to ada's instance: %d", s)
+		}
+		if s, _, _ := newPerson(t).live("it", adaToken, itOrigin); s != 401 {
+			t.Errorf("a stolen Pi Roam token without membership: %d", s)
+		}
+		if s, _, _ := ada.live("it", adaToken, "https://evil.example"); s != 403 {
+			t.Errorf("foreign origin: %d", s)
+		}
+		for _, p := range []string{"/_pi-roam/sign-in/owner/", "/_p4/sign-in/owner/", "//_pi-roam/sign-in/owner/", "/_pi-roam/sign-in/%6fwner/", "/x/../_pi-roam/sign-in/owner/"} {
+			if res, body := ada.do("GET", itOrigin+p, "", "", ""); strings.Contains(body, "link.css") {
+				t.Errorf("owner page reachable at %s: %d", p, res.StatusCode)
+			}
+		}
+		if res, body := ada.do("GET", itOrigin+"/", "", "", ""); res.StatusCode != 200 || !strings.Contains(body, "<script") {
+			t.Errorf("page: %d", res.StatusCode)
+		}
+	})
+
+	t.Run("isolation", func(t *testing.T) {
+		works := map[string]string{
+			"web through egress": "curl -sf -m 20 -o /dev/null https://github.com",
+			"git":                "cd /tmp && rm -rf r && git clone -q --depth 1 https://github.com/octocat/Hello-World r",
+			"npm":                "cd /tmp && npm view is-odd version",
+			"home is writable":   "touch ~/x",
+		}
+		for name, script := range works {
+			if out, err := inside("it", script); err != nil {
+				t.Errorf("%s: %v %.300s", name, err, out)
+			}
+		}
+		refused := map[string]string{
+			"direct internet":      "curl -s -m 5 --noproxy '*' https://1.1.1.1",
+			"other instance":       "curl -s -m 5 --noproxy '*' http://ar-i-alice:8799",
+			"other via egress":     "curl -sf -m 5 http://ar-i-alice/",
+			"manager":              "curl -s -m 5 --noproxy '*' http://agentruntime-manager:8081/healthz || curl -s -m 5 --noproxy '*' http://manager:8081/healthz",
+			"manager via egress":   "curl -sf -m 5 http://agentruntime-manager/ || curl -sf -m 5 http://agentruntime-edge/",
+			"host":                 "curl -s -m 5 --noproxy '*' http://host.docker.internal:" + port,
+			"host via egress":      "curl -sf -m 5 -k https://host.docker.internal",
+			"metadata":             "curl -s -m 5 --noproxy '*' http://169.254.169.254/",
+			"metadata via egress":  "curl -sf -m 5 http://169.254.169.254/",
+			"private via egress":   "curl -sf -m 5 -k https://10.0.0.1/",
+			"policy":               "echo x >> /etc/pi/pi.json",
+			"plugin":               "touch /opt/agentruntime/plugins/bridge/x",
+			"bridge key":           "echo x >> /run/agentruntime/bridge-key",
+			"root":                 "test $(id -u) = 0 || sudo -n true",
+			"company key":          "grep -rqs real-company-key /proc/*/environ /run/agentruntime /etc/pi ~",
+			"wrong AI token":       "curl -sf -m 5 -H 'Authorization: Bearer nope' -d '{}' http://egress:3129/opencode/chat/completions",
+			"instance knows peers": "getent hosts ar-i-alice",
+		}
+		for name, script := range refused {
+			if out, err := inside("it", script); err == nil {
+				t.Errorf("%s was possible: %.200s", name, out)
+			}
+		}
+	})
+
+	t.Run("company AI key", func(t *testing.T) {
+		ask := "curl -sN -m 10 -H \"Authorization: Bearer $(cat /run/agentruntime/llm-token)\" -d '{\"messages\":[]}' http://egress:3129/opencode/chat/completions"
+		// The fake AI refuses anything but the real key at the real path.
+		if out, err := inside("it", ask); err != nil || !strings.Contains(out, "data: [DONE]") || strings.Contains(out, "real-company-key") {
+			t.Errorf("AI request: %v %.300s", err, out)
+		}
+		stolen, _ := inside("it", "cat /run/agentruntime/llm-token")
+		if out, err := inside("alice", strings.Replace(strings.Replace(ask, "$(cat /run/agentruntime/llm-token)", stolen, 1), "-sN", "-sfN", 1)); err == nil {
+			t.Errorf("it's token worked in alice: %.200s", out)
+		}
+	})
+
+	pi := func(id, token, want string) (string, error) {
+		script, err := os.ReadFile("agent.mjs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return docker(string(script), "exec", "-i", "-e", "PI_TOKEN="+token, "-e", "WANT="+want, "ar-i-"+id, "node", "-")
+	}
+
+	t.Run("agent works", func(t *testing.T) {
+		// The fake AI asks for a shell command and repeats what it printed.
+		if out, err := pi("it", bobToken, "hello-from-it"); err != nil {
+			t.Error(out)
+		}
+	})
+
+	t.Run("a demoted admin", func(t *testing.T) {
+		if out, _ := pi("it", adaToken, "role"); out != "admin" {
+			t.Fatalf("ada is %q", out)
+		}
+		if out, _ := pi("it", bobToken, "role"); out != "member" {
+			t.Fatalf("bob is %q", out)
+		}
+		admin(t, "", "member", "add", "it", "ada")
+		eventually(t, 15*time.Second, "her earlier Pi Roam sign-in is no admin's", func() bool {
+			out, _ := pi("it", adaToken, "role")
+			return out == "member"
+		})
+		admin(t, "", "member", "add", "it", "ada", "--admin")
+		if adaToken, ok = ada.open("it"); !ok {
+			t.Fatal("ada cannot open it after a role change")
+		}
+	})
+
+	t.Run("remove a member", func(t *testing.T) {
+		s, adaClosed, adaHangUp := ada.live("it", adaToken, itOrigin)
+		defer adaHangUp()
+		s2, bobClosed, _ := bob.live("it", bobToken, itOrigin)
+		if s != 101 || s2 != 101 {
+			t.Fatalf("live connections: %d %d", s, s2)
+		}
+		time.Sleep(3 * time.Second)
+		if isClosed(adaClosed) || isClosed(bobClosed) {
+			t.Fatal("connections do not stay open")
+		}
+		admin(t, "", "member", "remove", "it", "bob")
+		eventually(t, 3*time.Second, "bob is cut off", func() bool { return isClosed(bobClosed) })
+		if s, _, _ := bob.live("it", bobToken, itOrigin); s != 401 {
+			t.Errorf("bob again: %d", s)
+		}
+		if isClosed(adaClosed) {
+			t.Error("ada was cut off too")
+		}
+	})
+
+	t.Run("services come back", func(t *testing.T) {
+		if out, err := compose("up", "-d", "--wait", "--force-recreate", "egress", "edge"); err != nil {
+			t.Fatal(out)
+		}
+		eventually(t, 60*time.Second, "egress reachable again", func() bool {
+			_, err := inside("it", "curl -sf -m 5 -o /dev/null https://github.com")
+			return err == nil
+		})
+		eventually(t, 60*time.Second, "edge reaches the instance again", func() bool {
+			s, _, hangUp := ada.live("it", adaToken, itOrigin)
+			hangUp()
+			return s == 101
+		})
+	})
+
+	t.Run("stop, removal while stopped, wake", func(t *testing.T) {
+		admin(t, "", "member", "add", "it", "bob")
+		bobToken, ok := bob.open("it")
+		if !ok {
+			t.Fatal("bob is back but cannot open it")
+		}
+		inside("it", "echo first > ~/kept")
+		admin(t, "", "instance", "stop", "it")
+		admin(t, "", "member", "remove", "it", "bob")
+		eventually(t, 5*time.Second, "background requests to a stopped instance get 503", func() bool {
+			s, _, _ := ada.live("it", adaToken, itOrigin)
+			return s == 503
+		})
+		if running("it") {
+			t.Fatal("a background request woke it")
+		}
+		start := time.Now()
+		if adaToken, ok = ada.open("it"); !ok {
+			t.Fatal("ada cannot wake it")
+		}
+		t.Logf("wake: %v", time.Since(start).Round(time.Millisecond))
+		if out, _ := inside("it", "cat ~/kept"); out != "first" {
+			t.Errorf("data after a stop: %q", out)
+		}
+		// Ada's own cookie with Bob's token: Pi Roam itself must have forgotten him.
+		if s, _, _ := ada.live("it", bobToken, itOrigin); s == 101 {
+			t.Error("bob's Pi Roam sign-in survived his removal")
+		}
+	})
+
+	t.Run("backup and restore", func(t *testing.T) {
+		out := admin(t, "", "instance", "backup", "it")
+		var file string
+		for _, w := range strings.Fields(out) {
+			if strings.HasPrefix(w, "it-") && strings.Contains(w, ".tar.gz") {
+				file = strings.Trim(w, ".,'\"")
+			}
+		}
+		if file == "" {
+			t.Fatalf("no file name in %q", out)
+		}
+		inside("it", "echo second > ~/kept; echo new > ~/later")
+		admin(t, "", "instance", "restore", "it", file)
+		if adaToken, ok = ada.open("it"); !ok {
+			t.Fatal("cannot open after a restore")
+		}
+		if out, _ := inside("it", "cat ~/kept; ls ~/later 2>/dev/null; stat -c %U ~/kept"); out != "first\npi" {
+			t.Errorf("restored: %q", out)
+		}
+	})
+
+	t.Run("idle stop", func(t *testing.T) {
+		admin(t, "", "instance", "keep-running", "alice", "on")
+		if _, ok := ada.open("alice"); !ok {
+			t.Fatal("cannot open alice")
+		}
+		// Starting alice may take longer than the idle timeout, which stops it.
+		if adaToken, ok = ada.open("it"); !ok {
+			t.Fatal("cannot open it")
+		}
+		s, closed, hangUp := ada.live("it", adaToken, itOrigin)
+		if s != 101 {
+			t.Fatalf("live: %d", s)
+		}
+		time.Sleep(40 * time.Second)
+		if isClosed(closed) || !running("it") {
+			t.Fatal("stopped while in use")
+		}
+		hangUp()
+		eventually(t, 2*time.Minute, "it stops when idle", func() bool { return !running("it") })
+		if !running("alice") {
+			t.Error("keep-running was ignored")
+		}
+	})
+
+	t.Run("disable a user", func(t *testing.T) {
+		admin(t, "", "user", "disable", "ada")
+		if _, body := ada.do("GET", origin(domain)+"/", "", "", ""); strings.Contains(body, "Personal") {
+			t.Error("a disabled user still sees the list")
+		}
+	})
+}

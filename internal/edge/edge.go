@@ -1,0 +1,137 @@
+// Package edge is the public service: the portal and the proxy in front of the instances.
+package edge
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/faetschi/agentruntime/internal/keys"
+	"github.com/faetschi/agentruntime/internal/managerapi"
+	"github.com/faetschi/agentruntime/internal/store"
+)
+
+// manager is the part of managerapi.Client that edge uses.
+type manager interface {
+	Ensure(ctx context.Context, id string) (managerapi.Status, error)
+	Status(ctx context.Context, id string) (managerapi.Status, error)
+	StatusWithWorkers(ctx context.Context, id string) (managerapi.Status, error)
+	Stop(ctx context.Context, id string) (managerapi.Status, error)
+}
+
+type config struct {
+	secret  keys.Secret
+	host    string // public host of the portal, with the port unless it is 443
+	idle    time.Duration
+	store   *store.Store
+	manager manager
+	backend func(id string) string // base URL of an instance
+}
+
+type edge struct {
+	config
+	portal http.Handler
+	client *http.Client // for sync
+
+	mu        sync.Mutex // guards instances and each instance's conns and active
+	instances map[string]*instance
+	throttle  throttle
+	hashing   chan struct{} // bounds concurrent password checks
+}
+
+func Run(ctx context.Context) error {
+	secret, err := keys.FromEnv()
+	if err != nil {
+		return err
+	}
+	host := strings.ToLower(os.Getenv("AGENTRUNTIME_DOMAIN"))
+	if host == "" {
+		return errors.New("AGENTRUNTIME_DOMAIN is not set")
+	}
+	if port := cmp.Or(os.Getenv("AGENTRUNTIME_HTTPS_PORT"), "443"); port != "443" {
+		host = net.JoinHostPort(host, port)
+	}
+	idle, err := time.ParseDuration(cmp.Or(os.Getenv("AGENTRUNTIME_IDLE_TIMEOUT"), "15m"))
+	if err != nil || idle <= 0 {
+		return errors.New("AGENTRUNTIME_IDLE_TIMEOUT must be a positive duration such as 15m")
+	}
+	db, err := store.Open(cmp.Or(os.Getenv("AGENTRUNTIME_DB"), "/data/agentruntime.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	e := newEdge(config{
+		secret: secret, host: host, idle: idle, store: db,
+		manager: &managerapi.Client{
+			BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
+			Token:   secret.Manager(),
+		},
+		backend: func(id string) string {
+			return fmt.Sprintf("http://%s:%d", managerapi.ContainerName(id), managerapi.InstancePort)
+		},
+	})
+	// No read or write timeouts: uploads and streams run as long as they need.
+	server := &http.Server{Addr: ":8080", Handler: e, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	background, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go e.watch(background, 500*time.Millisecond)
+
+	failed := make(chan error, 1)
+	go func() { failed <- server.ListenAndServe() }()
+	slog.Info("edge listening", "address", server.Addr, "portal", "https://"+host)
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	timeout, done := context.WithTimeout(context.Background(), 8*time.Second)
+	defer done()
+	err = server.Shutdown(timeout)
+	e.closeAll() // Shutdown leaves upgraded connections alone
+	if errors.Is(err, context.DeadlineExceeded) {
+		return server.Close()
+	}
+	return err
+}
+
+func newEdge(c config) *edge {
+	e := &edge{
+		config:    c,
+		instances: map[string]*instance{},
+		hashing:   make(chan struct{}, 4),
+		// Never through a proxy from the environment, and never following redirects.
+		client: &http.Client{
+			Transport:     &http.Transport{},
+			Timeout:       30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+	e.portal = e.portalHandler()
+	return e
+}
+
+func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(r.Host)
+	if label, rest, ok := strings.Cut(host, "."); ok && rest == e.host && keys.ValidInstanceID(label) {
+		e.serveInstance(w, r, label)
+		return
+	}
+	if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
+		fmt.Fprintln(w, "ok")
+		return
+	}
+	if host != e.host {
+		http.NotFound(w, r)
+		return
+	}
+	e.portal.ServeHTTP(w, r)
+}

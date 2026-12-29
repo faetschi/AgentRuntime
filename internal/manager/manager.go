@@ -1,0 +1,222 @@
+// Package manager is the only part with access to Docker. docs/contracts.md describes its API.
+package manager
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/moby/moby/client"
+
+	"github.com/faetschi/agentruntime/internal/keys"
+	"github.com/faetschi/agentruntime/internal/managerapi"
+)
+
+// opTimeout bounds one call. It outlives the caller, so nothing is left half made when the caller goes away.
+const opTimeout = 6 * time.Hour // backups of large volumes
+
+type config struct {
+	image        string
+	backupVolume string
+	edge, egress string // container names
+	companyAI    bool
+	plan         string
+	maxRunning   int
+	memory       int64
+	nanoCPUs     int64
+	pids         int64
+	pool         netip.Prefix
+}
+
+type manager struct {
+	config
+	docker *client.Client
+	secret keys.Secret
+
+	locks     sync.Map // instance ID -> *sync.Mutex
+	networkMu sync.Mutex
+	startMu   sync.Mutex
+}
+
+func configFromEnv(getenv func(string) string) (config, error) {
+	get := func(name, def string) string {
+		if v := getenv(name); v != "" {
+			return v
+		}
+		return def
+	}
+	c := config{
+		image:        get("AGENTRUNTIME_INSTANCE_IMAGE", "agentruntime-instance:dev"),
+		backupVolume: get("AGENTRUNTIME_BACKUP_VOLUME", "agentruntime-backups"),
+		edge:         managerapi.EdgeContainer,
+		egress:       managerapi.EgressContainer,
+		companyAI:    getenv("AGENTRUNTIME_COMPANY_AI") == "1",
+		plan:         get("AGENTRUNTIME_OPENCODE_PLAN", "zen"),
+	}
+	var errs []error
+	number := func(name string, def int64) int64 {
+		n, err := strconv.ParseInt(get(name, strconv.FormatInt(def, 10)), 10, 32)
+		if err != nil || n <= 0 {
+			errs = append(errs, fmt.Errorf("%s must be a positive whole number", name))
+		}
+		return n
+	}
+	c.maxRunning = int(number("AGENTRUNTIME_MAX_RUNNING", 20))
+	c.memory = number("AGENTRUNTIME_INSTANCE_MEMORY_MB", 4096) << 20
+	c.pids = number("AGENTRUNTIME_INSTANCE_PIDS", 1024)
+	cpus, err := strconv.ParseFloat(get("AGENTRUNTIME_INSTANCE_CPUS", "2"), 64)
+	if err != nil || !(cpus > 0 && cpus <= 1024) {
+		errs = append(errs, errors.New("AGENTRUNTIME_INSTANCE_CPUS must be a positive number"))
+	}
+	c.nanoCPUs = int64(cpus * 1e9)
+	c.pool, err = netip.ParsePrefix(get("AGENTRUNTIME_SUBNET_POOL", "10.200.0.0/16"))
+	if err != nil || !c.pool.Addr().Is4() || c.pool.Bits() > 29 || c.pool.Bits() < 8 {
+		errs = append(errs, errors.New("AGENTRUNTIME_SUBNET_POOL must be an IPv4 network between /8 and /29"))
+	}
+	if c.plan != "zen" && c.plan != "go" {
+		errs = append(errs, errors.New("AGENTRUNTIME_OPENCODE_PLAN must be zen or go"))
+	}
+	return c, errors.Join(errs...)
+}
+
+// Run serves the manager API until ctx ends.
+func Run(ctx context.Context) error {
+	cfg, err := configFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	secret, err := keys.FromEnv()
+	if err != nil {
+		return err
+	}
+	docker, err := client.New(client.FromEnv)
+	if err != nil {
+		return err
+	}
+	defer docker.Close()
+	m := &manager{config: cfg, docker: docker, secret: secret}
+	if err := m.removeHelpers(ctx); err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
+	go func() {
+		for {
+			m.repair(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}()
+
+	srv := &http.Server{Addr: ":8081", Handler: m.handler(), ReadHeaderTimeout: 10 * time.Second}
+	done := make(chan error, 1)
+	go func() { done <- srv.ListenAndServe() }()
+	slog.Info("manager listening", "addr", srv.Addr)
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		return srv.Shutdown(shutdown)
+	}
+}
+
+func (m *manager) handler() http.Handler {
+	api := http.NewServeMux()
+	handle := func(pattern string, op func(ctx context.Context, id string, r *http.Request) (any, error)) {
+		api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			id := r.PathValue("id")
+			if !keys.ValidInstanceID(id) {
+				reply(w, http.StatusBadRequest, &managerapi.Error{Code: managerapi.CodeInvalid, Message: "invalid instance ID"})
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), opTimeout)
+			defer cancel()
+			if r.Method != http.MethodGet || r.URL.Query().Has("workers") {
+				lock := m.lock(id)
+				lock.Lock()
+				defer lock.Unlock()
+			}
+			out, err := op(ctx, id, r)
+			var refusal *managerapi.Error
+			switch {
+			case errors.As(err, &refusal):
+				slog.Warn("refused", "call", r.Pattern, "instance", id, "reason", refusal.Message)
+				reply(w, refusal.Status, refusal)
+			case err != nil:
+				slog.Error("failed", "call", r.Pattern, "instance", id, "error", err)
+				reply(w, http.StatusInternalServerError, &managerapi.Error{Code: managerapi.CodeInternal, Message: "internal error, see the manager log"})
+			default:
+				reply(w, http.StatusOK, out)
+			}
+		})
+	}
+	handle("POST /v1/instances/{id}/ensure", func(ctx context.Context, id string, _ *http.Request) (any, error) {
+		return m.ensure(ctx, id)
+	})
+	handle("POST /v1/instances/{id}/stop", func(ctx context.Context, id string, _ *http.Request) (any, error) {
+		if err := m.stop(ctx, id); err != nil {
+			return nil, err
+		}
+		return m.status(ctx, id, false)
+	})
+	handle("GET /v1/instances/{id}", func(ctx context.Context, id string, r *http.Request) (any, error) {
+		return m.status(ctx, id, r.URL.Query().Has("workers"))
+	})
+	handle("DELETE /v1/instances/{id}", func(ctx context.Context, id string, _ *http.Request) (any, error) {
+		return struct{}{}, m.remove(ctx, id)
+	})
+	handle("POST /v1/instances/{id}/backup", func(ctx context.Context, id string, _ *http.Request) (any, error) {
+		return m.backup(ctx, id)
+	})
+	handle("POST /v1/instances/{id}/restore", func(ctx context.Context, id string, r *http.Request) (any, error) {
+		var in managerapi.BackupFile
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return nil, invalid("invalid request")
+		}
+		return struct{}{}, m.restore(ctx, id, in.File)
+	})
+
+	want := []byte("Bearer " + m.secret.Manager())
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			reply(w, http.StatusUnauthorized, &managerapi.Error{Code: managerapi.CodeInvalid, Message: "unauthorized"})
+			return
+		}
+		api.ServeHTTP(w, r)
+	})
+	return root
+}
+
+func (m *manager) lock(id string) *sync.Mutex {
+	l, _ := m.locks.LoadOrStore(id, new(sync.Mutex))
+	return l.(*sync.Mutex)
+}
+
+func reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func invalid(message string) error {
+	return &managerapi.Error{Status: http.StatusBadRequest, Code: managerapi.CodeInvalid, Message: message}
+}
+
+func capacity(message string) error {
+	return &managerapi.Error{Status: http.StatusServiceUnavailable, Code: managerapi.CodeCapacity, Message: message}
+}
