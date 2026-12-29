@@ -1,0 +1,741 @@
+package edge
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/faetschi/agentruntime/internal/actions"
+	"github.com/faetschi/agentruntime/internal/aikeys"
+	"github.com/faetschi/agentruntime/internal/store"
+)
+
+// keyAdmin is the part of aikeys.Client that edge uses. Real keys never pass through edge.
+type keyAdmin interface {
+	List(ctx context.Context) (aikeys.Listing, error)
+	Assign(ctx context.Context, instance, key string) (reopen bool, err error)
+}
+
+const auditPage = 50
+
+// admin is one request of a platform admin.
+type admin struct {
+	*edge
+	w  http.ResponseWriter
+	r  *http.Request
+	me store.User
+	db *store.Store // logs changes as me
+}
+
+type data map[string]any
+
+// What a redirect may say was done. Only these, so a link can't put words on the page.
+var done = map[string]string{
+	"created":  "Created.",
+	"saved":    "Saved.",
+	"added":    "Added.",
+	"removed":  "Removed.",
+	"restarts": "Disabled. Their running instances are restarting, see each instance.",
+	"enabled":  "Enabled.",
+	"disabled": "Disabled.",
+	"password": "New password set. They are logged out.",
+	"started":  "Started. It goes on if you close this page.",
+	"assigned": "Key assigned.",
+	"reopen":   "Key assigned. If the instance is running, stop it and open it again, so it shows the right models.",
+}
+
+// adminHandler serves /admin. Anyone but an enabled platform admin, checked on every request, sees an unknown page.
+func (e *edge) adminHandler() http.Handler {
+	mux := http.NewServeMux()
+	type key struct{}
+	handle := func(pattern string, f func(*admin)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			me := r.Context().Value(key{}).(store.User)
+			f(&admin{e, w, r, me, e.store.As(me.Name)})
+		})
+	}
+	handle("GET /admin", (*admin).overview)
+	handle("GET /admin/people", (*admin).people)
+	handle("GET /admin/new-person", func(a *admin) { a.newPerson(http.StatusOK, "") })
+	handle("POST /admin/people", (*admin).createPerson)
+	handle("GET /admin/people/{name}", func(a *admin) { a.person(http.StatusOK, nil) })
+	handle("GET /admin/people/{name}/disable", (*admin).confirmDisable)
+	handle("POST /admin/people/{name}/disable", (*admin).disable)
+	handle("POST /admin/people/{name}/enable", (*admin).enable)
+	handle("POST /admin/people/{name}/password", (*admin).password)
+	handle("POST /admin/people/{name}/instances", (*admin).join)
+	handle("GET /admin/instances", (*admin).instanceList)
+	handle("GET /admin/new-instance", func(a *admin) { a.newInstance(http.StatusOK, "") })
+	handle("POST /admin/instances", (*admin).createInstance)
+	handle("GET /admin/instances/{id}", func(a *admin) { a.instancePage(http.StatusOK, nil) })
+	handle("POST /admin/instances/{id}/rename", (*admin).rename)
+	handle("POST /admin/instances/{id}/members", (*admin).setMember)
+	handle("GET /admin/instances/{id}/members/{name}/remove", (*admin).confirmRemove)
+	handle("POST /admin/instances/{id}/members/{name}/remove", (*admin).removeMember)
+	handle("POST /admin/instances/{id}/stop", func(a *admin) { a.long("stop") })
+	handle("POST /admin/instances/{id}/backup", func(a *admin) { a.long("backup") })
+	handle("POST /admin/instances/{id}/keep-running", (*admin).keepRunning)
+	handle("GET /admin/instances/{id}/delete", func(a *admin) { a.confirmDelete(http.StatusOK, "") })
+	handle("POST /admin/instances/{id}/delete", (*admin).delete)
+	handle("POST /admin/instances/{id}/key", func(a *admin) {
+		id := a.r.PathValue("id")
+		a.assign(id, "/admin/instances/"+id, func(message string) {
+			a.instancePage(http.StatusBadRequest, map[string]string{"key": message})
+		})
+	})
+	handle("GET /admin/keys", func(a *admin) { a.keys(http.StatusOK, "") })
+	handle("POST /admin/keys", func(a *admin) {
+		a.assign(a.r.PostFormValue("instance"), "/admin/keys", func(message string) { a.keys(http.StatusBadRequest, message) })
+	})
+	handle("GET /admin/audit", (*admin).audit)
+	mux.HandleFunc("/", notFound)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var token string
+		if c, err := r.Cookie(portalCookie); err == nil {
+			token = c.Value
+		}
+		u, ok, err := e.store.PortalSession(token)
+		switch {
+		case err != nil:
+			fail(w, err)
+		case !ok || !u.Admin:
+			notFound(w, r)
+		default:
+			mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), key{}, u)))
+		}
+	})
+}
+
+func notFound(w http.ResponseWriter, _ *http.Request) {
+	render(w, http.StatusNotFound, "error", "Page not found")
+}
+
+func (a *admin) page(status int, name string, d data) {
+	d["Done"] = done[a.r.URL.Query().Get("done")]
+	d["F"] = a.r.PostForm // what was typed; templates never put a password back
+	render(a.w, status, name, d)
+}
+
+func (a *admin) to(path, what string) {
+	http.Redirect(a.w, a.r, path+"?done="+what, http.StatusSeeOther)
+}
+
+// sentence makes an error read as one.
+func sentence(err error) string {
+	s := err.Error()
+	return strings.ToUpper(s[:1]) + s[1:] + "."
+}
+
+// states asks the manager how each instance is.
+func (a *admin) states(instances []store.Instance) map[string]string {
+	ctx, cancel := context.WithTimeout(a.r.Context(), 5*time.Second)
+	defer cancel()
+	states := map[string]string{}
+	for _, i := range instances {
+		status, err := a.manager.Status(ctx, i.ID)
+		if err != nil {
+			slog.Warn("reading instance state", "instance", i.ID, "error", err)
+			status.State = "unknown"
+		}
+		states[i.ID] = status.State
+	}
+	return states
+}
+
+// when makes a stored time easier to read.
+func when(at string) string { return strings.NewReplacer("T", " ", "Z", "").Replace(at) }
+
+func (a *admin) entries(person, instance string, offset, limit int) ([]store.Entry, error) {
+	entries, err := a.store.AuditEntries(person, instance, offset, limit)
+	for n := range entries {
+		entries[n].At = when(entries[n].At)
+	}
+	return entries, err
+}
+
+func (a *admin) overview() {
+	users, err1 := a.store.Users()
+	instances, err2 := a.store.Instances()
+	latest, err3 := a.entries("", "", 0, 10)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		fail(a.w, err)
+		return
+	}
+	running, unknown, disabled := 0, 0, 0
+	for _, state := range a.states(instances) {
+		switch state {
+		case "running":
+			running++
+		case "unknown":
+			unknown++
+		}
+	}
+	for _, u := range users {
+		if u.Disabled {
+			disabled++
+		}
+	}
+	limit := "unknown"
+	ctx, cancel := context.WithTimeout(a.r.Context(), 5*time.Second)
+	defer cancel()
+	if l, err := a.manager.Limits(ctx); err == nil {
+		limit = strconv.Itoa(l.MaxRunning)
+	} else {
+		slog.Warn("reading the manager's limits", "error", err)
+	}
+	a.page(http.StatusOK, "overview", data{"People": len(users), "Disabled": disabled, "Instances": len(instances),
+		"Running": running, "Unknown": unknown, "Limit": limit, "Log": latest})
+}
+
+// People.
+
+type personRow struct {
+	store.User
+	In []store.Membership
+}
+
+func (a *admin) personRows() ([]personRow, error) {
+	users, err1 := a.store.Users()
+	memberships, err2 := a.store.Memberships()
+	rows := make([]personRow, len(users))
+	for n, u := range users {
+		rows[n].User = u
+		for _, m := range memberships {
+			if m.User == u.Name {
+				rows[n].In = append(rows[n].In, m)
+			}
+		}
+	}
+	return rows, errors.Join(err1, err2)
+}
+
+func (a *admin) people() {
+	rows, err := a.personRows()
+	if err != nil {
+		fail(a.w, err)
+		return
+	}
+	q := strings.TrimSpace(a.r.URL.Query().Get("q"))
+	if low := strings.ToLower(q); low != "" {
+		rows = slices.DeleteFunc(rows, func(p personRow) bool {
+			return !strings.Contains(p.Name, low) && !strings.Contains(strings.ToLower(p.Display), low)
+		})
+	}
+	a.page(http.StatusOK, "people", data{"Q": q, "Rows": rows})
+}
+
+func (a *admin) newPerson(status int, message string) {
+	a.page(status, "new-person", data{"Error": message, "LocalOff": a.localOff})
+}
+
+func (a *admin) createPerson() {
+	name, password := strings.TrimSpace(a.r.PostFormValue("name")), a.r.PostFormValue("password")
+	if password != a.r.PostFormValue("again") {
+		a.newPerson(http.StatusBadRequest, "The two passwords differ.")
+		return
+	}
+	if err := a.db.AddUser(name, a.r.PostFormValue("display"), password); err != nil {
+		a.newPerson(http.StatusBadRequest, sentence(err))
+		return
+	}
+	a.to("/admin/people/"+url.PathEscape(strings.ToLower(name)), "created")
+}
+
+// find is the person of the address, or ok false after answering.
+func (a *admin) find() (p personRow, ok bool) {
+	rows, err := a.personRows()
+	if err != nil {
+		fail(a.w, err)
+		return p, false
+	}
+	n := slices.IndexFunc(rows, func(p personRow) bool { return p.Name == a.r.PathValue("name") })
+	if n < 0 {
+		notFound(a.w, a.r)
+		return p, false
+	}
+	return rows[n], true
+}
+
+func (a *admin) person(status int, errs map[string]string) {
+	p, ok := a.find()
+	if !ok {
+		return
+	}
+	others, err := a.store.Instances()
+	if err != nil {
+		fail(a.w, err)
+		return
+	}
+	others = slices.DeleteFunc(others, func(i store.Instance) bool {
+		return slices.ContainsFunc(p.In, func(m store.Membership) bool { return m.Instance == i.ID })
+	})
+	a.page(status, "person", data{"P": p, "Others": others, "Self": p.Name == a.me.Name, "Err": errs})
+}
+
+// personError shows the person's page again with message next to one of its forms.
+func (a *admin) personError(status int, form, message string) {
+	a.person(status, map[string]string{form: message})
+}
+
+func (a *admin) toPerson(name, what string) { a.to("/admin/people/"+url.PathEscape(name), what) }
+
+// lockouts says what nobody could do any more without user in instance, or in any instance when it is "".
+func lockouts(all []store.Membership, user, instance string) (warnings []string) {
+	for _, m := range all {
+		if m.User != user || m.Disabled || instance != "" && m.Instance != instance {
+			continue
+		}
+		members, admins := 0, 0
+		for _, o := range all {
+			if o.Instance == m.Instance && o.User != user && !o.Disabled {
+				members++
+				if o.Admin {
+					admins++
+				}
+			}
+		}
+		switch {
+		case members == 0:
+			warnings = append(warnings, "Nobody else can open the instance "+m.Instance+".")
+		case m.Admin && admins == 0:
+			warnings = append(warnings, "The instance "+m.Instance+" will have no instance admin.")
+		}
+	}
+	return warnings
+}
+
+func (a *admin) confirmDisable() {
+	p, ok := a.find()
+	if !ok {
+		return
+	}
+	all, err := a.store.Memberships()
+	if err != nil {
+		fail(a.w, err)
+		return
+	}
+	warnings := lockouts(all, p.Name, "")
+	if p.Admin {
+		warnings = append(warnings, p.Name+" is a platform admin. Only the command line can enable them again.")
+	}
+	a.page(http.StatusOK, "disable", data{"P": p, "Self": p.Name == a.me.Name, "Warnings": warnings})
+}
+
+func (a *admin) disable() {
+	p, ok := a.find()
+	if !ok {
+		return
+	}
+	if p.Name == a.me.Name {
+		a.personError(http.StatusBadRequest, "state", "You can't disable yourself.")
+		return
+	}
+	theirs, err := actions.Disable(a.db, p.Name)
+	if err != nil {
+		a.personError(http.StatusBadRequest, "state", sentence(err))
+		return
+	}
+	what := "disabled"
+	if a.r.PostFormValue("no-restart") == "" {
+		for _, i := range theirs {
+			if err := a.startJob(i.ID, "restart", a.me.Name, true, nil); err != nil {
+				fail(a.w, err)
+				return
+			}
+			what = "restarts"
+		}
+	}
+	a.toPerson(p.Name, what)
+}
+
+// Changing a platform admin's login would let a stolen session make itself lasting, so enable and password leave
+// that to the command line.
+
+func (a *admin) enable() {
+	p, ok := a.find()
+	if !ok {
+		return
+	}
+	if p.Admin {
+		a.personError(http.StatusForbidden, "state", "A platform admin is enabled by command only.")
+		return
+	}
+	if err := a.db.SetDisabled(p.Name, false); err != nil {
+		a.personError(http.StatusBadRequest, "state", sentence(err))
+		return
+	}
+	a.toPerson(p.Name, "enabled")
+}
+
+func (a *admin) password() {
+	p, ok := a.find()
+	if !ok {
+		return
+	}
+	password := a.r.PostFormValue("password")
+	switch {
+	case p.Admin:
+		a.personError(http.StatusForbidden, "password", "A platform admin's password is set by command only.")
+	case password != a.r.PostFormValue("again"):
+		a.personError(http.StatusBadRequest, "password", "The two passwords differ.")
+	default:
+		if err := a.db.SetPassword(p.Name, password); err != nil {
+			a.personError(http.StatusBadRequest, "password", sentence(err))
+			return
+		}
+		a.toPerson(p.Name, "password")
+	}
+}
+
+func (a *admin) join() {
+	p, ok := a.find()
+	if !ok {
+		return
+	}
+	if err := a.db.AddMember(a.r.PostFormValue("instance"), p.Name, a.r.PostFormValue("role") == "admin"); err != nil {
+		a.personError(http.StatusBadRequest, "add", sentence(err))
+		return
+	}
+	a.toPerson(p.Name, "added")
+}
+
+// Instances.
+
+type instanceRow struct {
+	store.Instance
+	State, Key string
+	Members    []store.Membership
+}
+
+// keyName is the key an instance uses, as the listing has it.
+func keyName(l aikeys.Listing, err error, instance string) string {
+	if err != nil {
+		return "unknown"
+	}
+	for _, k := range l.Keys {
+		if slices.Contains(k.Instances, instance) {
+			return k.Name
+		}
+	}
+	if l.DefaultProvider == "" {
+		return aikeys.Default + " (not set)"
+	}
+	return aikeys.Default
+}
+
+func (a *admin) listKeys() (aikeys.Listing, error) {
+	l, err := a.keyStore.List(a.r.Context())
+	if err != nil {
+		slog.Warn("listing AI keys", "error", err)
+	}
+	return l, err
+}
+
+func membersOf(all []store.Membership, instance string) (members []store.Membership) {
+	for _, m := range all {
+		if m.Instance == instance {
+			members = append(members, m)
+		}
+	}
+	return members
+}
+
+func (a *admin) instanceList() {
+	instances, err1 := a.store.Instances()
+	memberships, err2 := a.store.Memberships()
+	if err := errors.Join(err1, err2); err != nil {
+		fail(a.w, err)
+		return
+	}
+	states := a.states(instances)
+	listing, keyErr := a.listKeys()
+	rows := make([]instanceRow, len(instances))
+	for n, i := range instances {
+		rows[n] = instanceRow{i, states[i.ID], keyName(listing, keyErr, i.ID), membersOf(memberships, i.ID)}
+	}
+	a.page(http.StatusOK, "instances", data{"Rows": rows})
+}
+
+func (a *admin) newInstance(status int, message string) {
+	a.page(status, "new-instance", data{"Error": message})
+}
+
+func (a *admin) createInstance() {
+	id := strings.TrimSpace(a.r.PostFormValue("id"))
+	err := a.db.CreateInstance(id, a.r.PostFormValue("name"), a.r.PostFormValue("reuse") != "")
+	switch {
+	case errors.Is(err, store.ErrUsedID):
+		a.newInstance(http.StatusBadRequest, sentence(err)+` Choose another ID, or tick "Use an old ID again".`)
+	case err != nil:
+		a.newInstance(http.StatusBadRequest, sentence(err))
+	default:
+		a.to("/admin/instances/"+id, "created")
+	}
+}
+
+func (a *admin) instancePage(status int, errs map[string]string) {
+	id := a.r.PathValue("id")
+	instances, err1 := a.store.Instances()
+	jobs, err2 := a.store.Jobs(id)
+	deleted, err3 := a.store.WasDeleted(id)
+	memberships, err4 := a.store.Memberships()
+	users, err5 := a.store.Users()
+	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
+		fail(a.w, err)
+		return
+	}
+	for n := range jobs {
+		jobs[n].At = when(jobs[n].At)
+	}
+	busy := slices.ContainsFunc(jobs, func(j store.Job) bool { return j.State == store.JobWaiting || j.State == store.JobRunning })
+	n := slices.IndexFunc(instances, func(i store.Instance) bool { return i.ID == id })
+	if n < 0 {
+		if !deleted {
+			notFound(a.w, a.r)
+			return
+		}
+		a.page(status, "deleted", data{"ID": id, "Jobs": jobs, "Busy": busy})
+		return
+	}
+	listing, keyErr := a.listKeys()
+	row := instanceRow{instances[n], a.states(instances[n : n+1])[id], keyName(listing, keyErr, id), membersOf(memberships, id)}
+	others := slices.DeleteFunc(users, func(u store.User) bool {
+		return slices.ContainsFunc(row.Members, func(m store.Membership) bool { return m.User == u.Name })
+	})
+	name := row.Name
+	if a.r.PostForm.Has("name") {
+		name = a.r.PostForm.Get("name")
+	}
+	a.page(status, "instance", data{"I": row, "Name": name, "Jobs": jobs, "Busy": busy, "Others": others,
+		"Keys": listing.Keys, "KeysDown": keyErr != nil, "Err": errs})
+}
+
+func (a *admin) instanceError(status int, form, message string) {
+	a.instancePage(status, map[string]string{form: message})
+}
+
+// has answers 404 unless the instance of the address exists.
+func (a *admin) has() (id string, ok bool) {
+	id = a.r.PathValue("id")
+	if err := a.store.HasInstance(id); err != nil {
+		notFound(a.w, a.r)
+		return id, false
+	}
+	return id, true
+}
+
+func (a *admin) rename() {
+	id, ok := a.has()
+	if !ok {
+		return
+	}
+	if err := a.db.RenameInstance(id, a.r.PostFormValue("name")); err != nil {
+		a.instanceError(http.StatusBadRequest, "rename", sentence(err))
+		return
+	}
+	a.to("/admin/instances/"+id, "saved")
+}
+
+// setMember adds a member or changes their role.
+func (a *admin) setMember() {
+	id, ok := a.has()
+	if !ok {
+		return
+	}
+	user, makeAdmin := a.r.PostFormValue("user"), a.r.PostFormValue("role") == "admin"
+	all, err := a.store.Memberships()
+	if err != nil {
+		fail(a.w, err)
+		return
+	}
+	lastAdmin := slices.ContainsFunc(all, func(m store.Membership) bool { return m.Instance == id && m.User == user && m.Admin }) &&
+		!slices.ContainsFunc(all, func(m store.Membership) bool { return m.Instance == id && m.User != user && m.Admin && !m.Disabled })
+	if !makeAdmin && lastAdmin && a.r.PostFormValue("confirm") == "" {
+		a.page(http.StatusOK, "demote", data{"ID": id, "User": user,
+			"Warnings": []string{"The instance " + id + " will have no instance admin."}})
+		return
+	}
+	if err := a.db.AddMember(id, user, makeAdmin); err != nil {
+		a.instanceError(http.StatusBadRequest, "member", sentence(err))
+		return
+	}
+	a.to("/admin/instances/"+id, "saved")
+}
+
+func (a *admin) confirmRemove() {
+	id, ok := a.has()
+	if !ok {
+		return
+	}
+	all, err := a.store.Memberships()
+	if err != nil {
+		fail(a.w, err)
+		return
+	}
+	name := a.r.PathValue("name")
+	if !slices.ContainsFunc(all, func(m store.Membership) bool { return m.Instance == id && m.User == name }) {
+		notFound(a.w, a.r)
+		return
+	}
+	a.page(http.StatusOK, "remove", data{"ID": id, "User": name, "From": a.r.URL.Query().Get("from"), "Warnings": lockouts(all, name, id)})
+}
+
+func (a *admin) removeMember() {
+	id, ok := a.has()
+	if !ok {
+		return
+	}
+	name := a.r.PathValue("name")
+	if err := a.db.RemoveMember(id, name); err != nil {
+		a.instanceError(http.StatusBadRequest, "member", sentence(err))
+		return
+	}
+	if a.r.PostFormValue("no-restart") == "" {
+		if err := a.startJob(id, "restart", a.me.Name, true, nil); err != nil {
+			fail(a.w, err)
+			return
+		}
+	}
+	if a.r.PostFormValue("from") == "person" {
+		a.toPerson(name, "removed")
+		return
+	}
+	a.to("/admin/instances/"+id, "removed")
+}
+
+// long starts a stop or a backup.
+func (a *admin) long(action string) {
+	id, ok := a.has()
+	if !ok {
+		return
+	}
+	if err := a.startJob(id, action, a.me.Name, false, nil); err != nil {
+		a.instanceError(http.StatusConflict, "job", sentence(err))
+		return
+	}
+	a.to("/admin/instances/"+id, "started")
+}
+
+func (a *admin) keepRunning() {
+	id, ok := a.has()
+	if !ok {
+		return
+	}
+	on := a.r.PostFormValue("on")
+	if on != "on" && on != "off" {
+		a.instanceError(http.StatusBadRequest, "job", "Choose on or off.")
+		return
+	}
+	if err := a.db.SetKeepRunning(id, on == "on"); err != nil {
+		a.instanceError(http.StatusBadRequest, "job", sentence(err))
+		return
+	}
+	a.to("/admin/instances/"+id, "saved")
+}
+
+// deletable reports whether the instance exists, or was deleted and may still need its container removed.
+func (a *admin) deletable() (id string, ok bool) {
+	id = a.r.PathValue("id")
+	deleted, err := a.store.WasDeleted(id)
+	if err != nil {
+		fail(a.w, err)
+		return id, false
+	}
+	if !deleted && a.store.HasInstance(id) != nil {
+		notFound(a.w, a.r)
+		return id, false
+	}
+	return id, true
+}
+
+func (a *admin) confirmDelete(status int, message string) {
+	if id, ok := a.deletable(); ok {
+		a.page(status, "delete", data{"ID": id, "Error": message})
+	}
+}
+
+func (a *admin) delete() {
+	id, ok := a.deletable()
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(a.r.PostFormValue("confirm")) != id {
+		a.confirmDelete(http.StatusBadRequest, "Type "+id+" to confirm.")
+		return
+	}
+	if err := a.startJob(id, "delete", a.me.Name, false, func() error { return actions.Forget(a.db, id) }); err != nil {
+		a.confirmDelete(http.StatusConflict, sentence(err))
+		return
+	}
+	a.to("/admin/instances/"+id, "started")
+}
+
+// AI keys.
+
+func (a *admin) keys(status int, message string) {
+	instances, err := a.store.Instances()
+	if err != nil {
+		fail(a.w, err)
+		return
+	}
+	listing, keyErr := a.listKeys()
+	a.page(status, "keys", data{"Listing": listing, "KeysDown": keyErr != nil, "Instances": instances, "Error": message})
+}
+
+func (a *admin) assign(instance, back string, refuse func(string)) {
+	if err := a.store.HasInstance(instance); err != nil {
+		refuse(sentence(err))
+		return
+	}
+	key := cmp.Or(a.r.PostFormValue("key"), aikeys.Default)
+	reopen, err := a.keyStore.Assign(a.r.Context(), instance, key)
+	if err != nil {
+		refuse(sentence(err))
+		return
+	}
+	if err := a.db.Record("key assign "+key, instance); err != nil {
+		fail(a.w, err)
+		return
+	}
+	what := "assigned"
+	if reopen {
+		what = "reopen"
+	}
+	a.to(back, what)
+}
+
+// Audit log.
+
+func (a *admin) audit() {
+	q := a.r.URL.Query()
+	person, instance := strings.ToLower(strings.TrimSpace(q.Get("person"))), strings.TrimSpace(q.Get("instance"))
+	n, _ := strconv.Atoi(q.Get("page"))
+	n = min(max(n, 1), 1_000_000)
+	lines, err1 := a.entries(person, instance, (n-1)*auditPage, auditPage+1)
+	users, err2 := a.store.Users()
+	instances, err3 := a.store.Instances()
+	if err := errors.Join(err1, err2, err3); err != nil {
+		fail(a.w, err)
+		return
+	}
+	link := func(page int) string {
+		return "/admin/audit?" + url.Values{"person": {person}, "instance": {instance}, "page": {strconv.Itoa(page)}}.Encode()
+	}
+	d := data{"Person": person, "Instance": instance, "Users": users, "Instances": instances, "Page": n}
+	if len(lines) > auditPage {
+		lines, d["Older"] = lines[:auditPage], link(n+1)
+	}
+	if n > 1 {
+		d["Newer"] = link(n - 1)
+	}
+	d["Log"] = lines
+	a.page(http.StatusOK, "audit", d)
+}

@@ -63,7 +63,7 @@ services:
       AGENTRUNTIME_PERSONAL_INSTANCES: ${AGENTRUNTIME_PERSONAL_INSTANCES:-off}
       AGENTRUNTIME_LOCAL_LOGIN: ${AGENTRUNTIME_LOCAL_LOGIN:-on}
     volumes: [data:/data]
-    networks: [public, control]
+    networks: [public, control, keyadmin]
     depends_on: [manager]
     healthcheck:
       <<: *health
@@ -101,7 +101,10 @@ services:
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
       AGENTRUNTIME_OPENCODE_PLAN: ${AGENTRUNTIME_OPENCODE_PLAN:-zen}
     volumes: [keys:/keys]
-    networks: [outbound]
+    networks:
+      outbound:
+      keyadmin:
+        aliases: [egress-admin] # a name instance networks don't have, so edge's token stays off them
     healthcheck:
       <<: *health
       test: [CMD, wget, -qO, /dev/null, "http://127.0.0.1:3129/healthz"]
@@ -120,6 +123,8 @@ networks:
   control:
     internal: true
   outbound:
+  keyadmin: # edge asks egress to list and assign AI keys; no instance is on it
+    internal: true
 
 volumes:
   data:

@@ -54,13 +54,13 @@ People in one instance share its files, plugins and agents, so they need to trus
 
 **Goals:** install with one `docker compose` command, use little RAM when idle, and stay easy to extend.
 
-**Where it's at:** the first working version for IT. Company login or local login, personal and shared instances, start on demand, stop when idle, blocked internal networks, protected AI key, backup and restore. Tested on Docker Desktop, with real tasks on an Anthropic model. Not yet tested with a paid OpenCode key.
+**Where it's at:** the first working version for IT. Company login or local login, personal and shared instances, start on demand, stop when idle, blocked internal networks, protected AI key, backup and restore, and an admin page. Tested on Docker Desktop, with real tasks on an Anthropic model. Not yet tested with a paid OpenCode key.
 
 **Try it:** [setup guide](docs/setup.md)
 
 **What's left**
 - **Prove it in use:** a paid OpenCode key, a real Linux server, and a few IT people doing real work.
-- **Next:** an admin page, spending limits, and later department instances where members are protected from each other.
+- **Next:** spending limits, and later department instances where members are protected from each other.
 
 **More:** [full plan](PLAN.md) · [technical overview](agent-runtime.md) · [architecture](architecture.md) · [diagrams](architecture-diagrams.html) · [M0 checks](docs/m0-verification-spike.md) · [contracts between the parts](docs/contracts.md)
 

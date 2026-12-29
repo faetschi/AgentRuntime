@@ -34,7 +34,7 @@ const (
 
 var enterForm = regexp.MustCompile(`action="(https://[^"]+)"><input type="hidden" name="t" value="([A-Z0-9]+)"`)
 
-var instances = []string{"it", "alice"}
+var instances = []string{"it", "alice", "ops"}
 
 func origin(host string) string { return "https://" + host + ":" + port }
 
@@ -576,6 +576,55 @@ func TestStack(t *testing.T) {
 		eventually(t, 3*time.Minute, "it stops when idle", func() bool { return !running("it") })
 		if !running("alice") {
 			t.Error("keep-running was ignored")
+		}
+	})
+
+	t.Run("admin page", func(t *testing.T) {
+		admin(t, pass+"\n", "user", "add", "root")
+		boss := newPerson(t)
+		boss.login("root", pass)
+		page := func(path string) (int, string) {
+			res, body := boss.do("GET", origin(domain)+path, "", "", "")
+			return res.StatusCode, body
+		}
+		post := func(path string, form url.Values) {
+			t.Helper()
+			res, body := boss.do("POST", origin(domain)+path, origin(domain), "application/x-www-form-urlencoded", form.Encode())
+			if res.StatusCode != http.StatusSeeOther {
+				t.Fatalf("POST %s: %d %s", path, res.StatusCode, body)
+			}
+		}
+		if status, _ := page("/admin"); status != http.StatusNotFound {
+			t.Fatalf("before being an admin: %d", status)
+		}
+		admin(t, "", "user", "admin", "root", "on")
+		if status, body := page("/admin"); status != 200 || !strings.Contains(body, "at most 20") {
+			t.Fatalf("overview: %d %s", status, body)
+		}
+		post("/admin/people", url.Values{"name": {"dora"}, "password": {pass}, "again": {pass}})
+		post("/admin/instances", url.Values{"id": {"ops"}, "name": {"Operations"}})
+		post("/admin/instances/ops/members", url.Values{"user": {"dora"}, "role": {"member"}})
+		post("/admin/instances/ops/key", url.Values{"key": {"team"}})
+		if _, body := page("/admin/instances/ops"); !strings.Contains(body, "Uses: team") {
+			t.Error("the key is not shown:", body)
+		}
+		if _, body := page("/admin/keys"); !strings.Contains(body, "team") || strings.Contains(body, "real-team-key") {
+			t.Error("keys page:", body)
+		}
+		post("/admin/instances/ops/members/dora/remove", url.Values{})
+		eventually(t, 30*time.Second, "the restart is done", func() bool {
+			_, body := page("/admin/instances/ops")
+			return strings.Contains(body, "It was not running.")
+		})
+		if _, body := page("/admin/audit?instance=ops"); !strings.Contains(body, "member remove") || !strings.Contains(body, "key assign team") || !strings.Contains(body, ">root<") {
+			t.Error("audit log:", body)
+		}
+		// The key list is closed to instances: they reach that port, without the token.
+		if out, err := inside("it", "curl -sf -m 5 -H \"Authorization: Bearer $(cat /run/agentruntime/llm-token)\" http://egress:3129/_agentruntime/keys"); err == nil {
+			t.Error("an instance listed the keys:", out)
+		}
+		if out, err := inside("it", "getent hosts egress-admin"); err == nil {
+			t.Error("an instance sees the key admin network:", out)
 		}
 	})
 

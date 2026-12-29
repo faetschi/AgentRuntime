@@ -37,20 +37,12 @@ func key(cmd string, args []string) error {
 	case cmd == "remove" && len(args) == 1:
 		return s.Remove(args[0])
 	case cmd == "assign" && len(args) == 2:
-		_, before, had, err := s.For(args[0])
-		if err != nil {
-			return err
-		}
-		if err := s.Assign(args[0], args[1]); err != nil {
-			return err
-		}
-		_, after, has, err := s.For(args[0])
+		reopen, err := s.Reassign(args[0], args[1])
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "Instance %s now uses: %s\n", args[0], args[1])
-		// The default key's presence is not known here, so moving from or to it counts as a change.
-		if had != has || before.Provider != after.Provider || args[1] == aikeys.Default {
+		if reopen {
 			fmt.Fprintln(stdout, "If it is running, stop it and open it again, so it shows the right models.")
 		}
 		return nil

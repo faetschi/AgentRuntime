@@ -29,9 +29,9 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | Container | Listens on | Networks |
 |---|---|---|
 | `agentruntime-caddy` | 80, 443 (published) | `public` |
-| `agentruntime-edge` | 8080 | `public`, `control`, every instance network |
+| `agentruntime-edge` | 8080 | `public`, `control`, `keyadmin` (internal), every instance network |
 | `agentruntime-manager` | 8081 | `control` (internal) |
-| `agentruntime-egress` | 3128 (proxy), 3129 (AI) | `outbound`, every instance network under the alias `egress` |
+| `agentruntime-egress` | 3128 (proxy), 3129 (AI and key list) | `outbound`, `keyadmin` as `egress-admin`, every instance network as `egress` |
 | `ar-i-<id>` | 8799 | `ar-n-<id>` only |
 
 - Instance network: `--internal`, `com.docker.network.bridge.gateway_mode_ipv4=isolated`, IPv6 off, explicit `/29`.
@@ -52,6 +52,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `DELETE /v1/instances/{id}` | Removes container and network, keeps the volume |
 | `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running |
 | `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content |
+| `GET /v1/limits` | `{"maxRunning": n}` |
 
 When a stopped instance starts and its image or settings changed, its container is recreated (volume kept). A running one is never replaced.
 
@@ -145,12 +146,40 @@ An instance uses one key at most, and a key may serve many instances (`internal/
 
 The provider in `models.json` is also the first part of the path. `opencode-go` goes to `https://opencode.ai/inference/go` in the same way. `anthropic` goes to `https://api.anthropic.com`, for `/v1/messages…` only.
 
+### AI key list and assignment
+
+On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name only the `keyadmin` network has. `Authorization: Bearer <Secret.KeyAdmin()>`, JSON; anything else gets 401, as instances reach this port too. Types and client in `internal/aikeys`. No call takes or returns a key.
+
+| Call | Does |
+|---|---|
+| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. |
+| `POST /_agentruntime/assign` `{"instance", "key"}` | Assigns a key, `default` or `none`. Answers `{"reopen"}`: whether a running instance must be stopped and opened again. |
+
+## Admin page
+
+On the portal host, under `/admin`, for platform admins (`users.admin`, set by command only). Anyone else, signed in or not, gets the same 404 as for an unknown page; the flag and "not disabled" are read on every request. The portal's rules apply: changes are `POST` with the portal's `Origin`, no scripts, `no-store`.
+
+| Page (`GET`) | Changes (`POST`) |
+|---|---|
+| `/admin` | |
+| `/admin/people?q=`, `/admin/new-person` | `/admin/people` |
+| `/admin/people/{name}`, `…/disable` (confirm) | `…/disable`, `…/enable`, `…/password`, `…/instances` |
+| `/admin/instances`, `/admin/new-instance` | `/admin/instances` |
+| `/admin/instances/{id}` | `…/rename`, `…/members`, `…/stop`, `…/backup`, `…/keep-running`, `…/key` |
+| `…/members/{name}/remove`, `…/delete` (confirm) | the same address |
+| `/admin/keys` | `/admin/keys` |
+| `/admin/audit?person=&instance=&page=` | |
+
+Stop, backup, delete and the restarts after disabling or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again and marks the others failed.
+
+The commands and the page share `internal/store` and `internal/actions`. The audit log names the acting admin; commands are `command line`.
+
 ## Admin commands
 
 Run with `docker compose exec edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
 
 ```text
-user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | list
+user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | admin <name> on|off | list
 instance create <id> [--name <text>] [--reuse] | list | stop <id> | delete <id> | keep-running <id> on|off
 instance backup <id> | restore <id> <file>
 member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>

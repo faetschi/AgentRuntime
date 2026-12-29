@@ -340,6 +340,10 @@ func (e *egress) ai() http.Handler {
 			fmt.Fprintln(w, "ok")
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/_agentruntime/") {
+			e.admin(w, r)
+			return
+		}
 		log := slog.With("client", clientIP(r).String())
 		deny := func(status int, reason string) {
 			log.Warn("refused", "allowed", false, "reason", reason)

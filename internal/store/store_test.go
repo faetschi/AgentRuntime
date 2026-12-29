@@ -174,7 +174,7 @@ func TestUpgrade(t *testing.T) {
 			t.Fatal("version", version)
 		}
 		u, ok, err := s.Login("ann", "a long password")
-		if err != nil || !ok || u.ID != "u_1" || u.Company {
+		if err != nil || !ok || u.ID != "u_1" || u.Company || u.Admin {
 			t.Fatal("login", u, ok, err)
 		}
 		if _, ok, err := s.PortalSession("tok"); !ok || err != nil {
@@ -189,5 +189,7 @@ func TestUpgrade(t *testing.T) {
 			t.Fatal("audit log lost")
 		}
 		login(t, s, "1", true, "bea")
+		must(t, s.SetPlatformAdmin("ann", true))
+		must(t, s.SetPlatformAdmin("ann", false))
 	}
 }
