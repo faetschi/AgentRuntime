@@ -37,7 +37,7 @@ People in one instance share its files, plugins and agents, so they need to trus
 | Profile | For | Shell commands by agents |
 |---|---|---|
 | Trusted | IT | Allowed |
-| Guarded (Phase 2) | Other departments | Wait for an admin's approval |
+| Department, protected (later) | Other departments | In a separate container per person |
 
 **Tech stack**
 
@@ -50,17 +50,17 @@ People in one instance share its files, plugins and agents, so they need to trus
 | Data | SQLite |
 | HTTPS | Caddy |
 | Isolation | Docker, with optional gVisor and Kata later |
-| Login | Local login first, then your existing OIDC provider |
+| Login | Your company's login (Entra ID, Okta, Google, Keycloak) or local accounts |
 
 **Goals:** install with one `docker compose` command, use little RAM when idle, and stay easy to extend.
 
-**Where it's at:** the first working version for IT. Local login, personal and shared instances, start on demand, stop when idle, blocked internal networks, protected AI key, backup and restore. Tested on Docker Desktop, with real tasks on an Anthropic model. Not yet tested with a paid OpenCode key.
+**Where it's at:** the first working version for IT. Company login or local login, personal and shared instances, start on demand, stop when idle, blocked internal networks, protected AI key, backup and restore. Tested on Docker Desktop, with real tasks on an Anthropic model. Not yet tested with a paid OpenCode key.
 
 **Try it:** [setup guide](docs/setup.md)
 
 **What's left**
 - **Prove it in use:** a paid OpenCode key, a real Linux server, and a few IT people doing real work.
-- **Phase 2:** other departments, admin approvals, company login and spending limits.
+- **Next:** an admin page, spending limits, and later department instances where members are protected from each other.
 
 **More:** [full plan](PLAN.md) · [technical overview](agent-runtime.md) · [architecture](architecture.md) · [diagrams](architecture-diagrams.html) · [M0 checks](docs/m0-verification-spike.md) · [contracts between the parts](docs/contracts.md)
 
