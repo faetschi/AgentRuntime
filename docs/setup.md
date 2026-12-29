@@ -107,6 +107,20 @@ The user and instance list is in the volume `agentruntime_data`. Back that up to
 
 Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code and restore the backups.
 
+## How big a server?
+
+Only running instances use memory, and they stop when idle. So count the people who work **at the same time**, not all employees.
+
+| Server memory | Instances running at once |
+|---|---|
+| 16 GB | about 12 |
+| 32 GB | about 28 |
+| 64 GB | about 60 |
+
+This plans 1 GB per instance for real work. Measured on 2026-12-29: 20 running instances with 60 people used 5 GB when quiet and 9 GB with light test tasks. The 32 and 64 GB rows are calculated, not measured. Big builds need more, up to the limit of 4 GB per instance.
+
+`AGENTRUNTIME_MAX_RUNNING` is 20 by default. Set it to fit your server: at the limit, further instances don't open until one stops.
+
 ## A real server
 
 - Point `ai.company.com` and `*.ai.company.com` at the server and set `AGENTRUNTIME_DOMAIN=ai.company.com`.
