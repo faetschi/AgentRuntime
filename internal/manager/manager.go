@@ -186,6 +186,10 @@ func (m *manager) handler() http.Handler {
 		return struct{}{}, m.restore(ctx, id, in.File)
 	})
 
+	api.HandleFunc("GET /v1/limits", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, managerapi.Limits{MaxRunning: m.maxRunning})
+	})
+
 	want := []byte("Bearer " + m.secret.Manager())
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })

@@ -28,6 +28,36 @@ ul{list-style:none;padding:0}
 li{display:flex;gap:1rem;align-items:center;justify-content:space-between;padding:.8rem 0;border-bottom:1px solid var(--line)}
 li div{min-width:0;overflow-wrap:anywhere}small{display:block;opacity:.7}
 .error{color:#dc2626}
+:focus-visible{outline:3px solid #d97706;outline-offset:2px}
+body:has(.admin){max-width:62rem;overflow-wrap:break-word}
+code{overflow-wrap:anywhere}
+h2{font-size:1.15rem;margin-top:2rem}
+nav{display:flex;flex-wrap:wrap;gap:.25rem 1rem;padding-bottom:.6rem;border-bottom:1px solid var(--line)}
+select{font:inherit;padding:.55rem;border:1px solid var(--line);border-radius:.4rem;max-width:100%}
+label select{display:block;width:100%}
+label.check input{display:inline;width:auto;margin-right:.5rem}
+.narrow{max-width:32rem}
+.row{display:flex;flex-wrap:wrap;gap:.75rem;align-items:flex-end;margin-bottom:1rem}
+.row label{margin:0;min-width:0;max-width:100%}
+.row form{margin:0}
+table{width:100%;border-collapse:collapse;margin-bottom:1rem}
+th,td{text-align:left;vertical-align:top;padding:.5rem .75rem .5rem 0;border-bottom:1px solid var(--line)}
+td .row{margin:0;gap:.5rem}
+.item{display:inline-block;margin-right:.6rem}
+dl{display:flex;flex-wrap:wrap;gap:1rem}dl div{flex:1 1 10rem;border:1px solid var(--line);border-radius:.4rem;padding:.75rem}dd{margin:0;font-size:1.6rem}dd small{font-size:1rem}
+.tag{font-size:.8rem;border:1px solid var(--line);border-radius:1rem;padding:0 .5rem;white-space:nowrap}
+.done{border-left:4px solid #16a34a;padding-left:.75rem}
+.warn{border-left:4px solid #d97706;padding-left:.75rem}
+button.danger{background:#dc2626}
+@media(min-width:40rem){td[data-label=When]{white-space:nowrap}}
+@media(max-width:40rem){
+thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+table,tbody,tr{display:block}
+tr{padding:.5rem 0;border-bottom:1px solid var(--line)}
+td{display:flex;gap:.75rem;border:0;padding:.15rem 0;overflow-wrap:anywhere}
+td[data-label]::before{content:attr(data-label);flex:0 0 5rem;opacity:.7}
+td>*{min-width:0}
+}
 `
 
 var pages = template.Must(template.New("").Parse(`
@@ -51,6 +81,7 @@ var pages = template.Must(template.New("").Parse(`
 
 {{define "list"}}{{template "head"}}
 <h1>Hello, {{.User}}</h1>
+{{if .Admin}}<p><a href="/admin">Admin</a></p>{{end}}
 <ul>{{range .Instances}}
 <li><div>{{.Name}}<small>{{.State}}</small></div>
 <form method="post" action="/open/{{.ID}}"><button>Open</button></form></li>{{else}}
@@ -95,9 +126,10 @@ func (e *edge) portalHandler() http.Handler {
 	}
 	mux.HandleFunc("POST /logout", e.logout)
 	mux.HandleFunc("POST /open/{id}", e.openInstance)
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		render(w, http.StatusNotFound, "error", "Page not found")
-	})
+	admin := e.adminHandler()
+	mux.Handle("/admin", admin)
+	mux.Handle("/admin/", admin)
+	mux.HandleFunc("/", notFound)
 	csp := e.csp("'none'")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -167,7 +199,7 @@ func (e *edge) home(w http.ResponseWriter, r *http.Request) {
 		}
 		rows[n] = row{i.ID, i.Name, status.State}
 	}
-	render(w, http.StatusOK, "list", map[string]any{"User": u.Display, "Instances": rows})
+	render(w, http.StatusOK, "list", map[string]any{"User": u.Display, "Admin": u.Admin, "Instances": rows})
 }
 
 func (e *edge) loginPage(w http.ResponseWriter, status int, message string) {

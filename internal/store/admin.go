@@ -1,0 +1,84 @@
+package store
+
+import (
+	"database/sql"
+	"time"
+)
+
+// Membership is one person in one instance.
+type Membership struct {
+	Instance, User string // instance ID and user name
+	Admin          bool
+	Disabled       bool
+}
+
+// Memberships lists every instance's members, by instance and name.
+func (s *Store) Memberships() ([]Membership, error) {
+	return query(s.db, func(r *sql.Rows, m *Membership) error {
+		return r.Scan(&m.Instance, &m.User, &m.Admin, &m.Disabled)
+	}, `SELECT m.instance, u.name, m.admin, u.disabled FROM members m JOIN users u ON u.id = m.user ORDER BY m.instance, u.name`)
+}
+
+// Entry is one line of the audit log.
+type Entry struct{ At, Actor, Action, Target string }
+
+// AuditEntries lists the log newest first. A person or instance, if given, keeps only the lines about them.
+func (s *Store) AuditEntries(person, instance string, offset, limit int) ([]Entry, error) {
+	// Targets are a user name, an instance ID, "instance user" or "", which the action tells apart.
+	return query(s.db, func(r *sql.Rows, e *Entry) error {
+		return r.Scan(&e.At, &e.Actor, &e.Action, &e.Target)
+	}, `SELECT at, actor, action, target FROM audit WHERE
+		(?1 = '' OR actor = ?1
+			OR (action LIKE 'user %' OR action = 'sessions ended by provider') AND target = ?1
+			OR action LIKE 'member %' AND substr(target, instr(target, ' ') + 1) = ?1)
+		AND (?2 = '' OR action NOT LIKE 'user %' AND action != 'sessions ended by provider'
+			AND (target = ?2 OR substr(target, 1, length(?2) + 1) = ?2 || ' '))
+		ORDER BY rowid DESC LIMIT ?3 OFFSET ?4`, person, instance, limit, offset)
+}
+
+// Job states. A job that is neither done nor failed was waiting or running when last heard of.
+const (
+	JobWaiting = "waiting"
+	JobRunning = "running"
+	JobDone    = "done"
+	JobFailed  = "failed"
+)
+
+// Job is a long action on an instance that the admin page started.
+type Job struct {
+	ID                                          int64
+	Instance, Action, Actor, State, Message, At string
+}
+
+const jobColumns = `SELECT id, instance, action, actor, state, message, at FROM jobs`
+
+func scanJob(r *sql.Rows, j *Job) error {
+	return r.Scan(&j.ID, &j.Instance, &j.Action, &j.Actor, &j.State, &j.Message, &j.At)
+}
+
+// AddJob records a waiting job.
+func (s *Store) AddJob(instance, action, actor string) (Job, error) {
+	j := Job{Instance: instance, Action: action, Actor: actor, State: JobWaiting, At: s.Now().UTC().Format(time.RFC3339)}
+	res, err := s.db.Exec(`INSERT INTO jobs (instance, action, actor, state, message, at) VALUES (?, ?, ?, ?, '', ?)`,
+		j.Instance, j.Action, j.Actor, j.State, j.At)
+	if err == nil {
+		j.ID, err = res.LastInsertId()
+	}
+	return j, err
+}
+
+// SetJob changes a job's state and what it says.
+func (s *Store) SetJob(id int64, state, message string) error {
+	_, err := s.db.Exec(`UPDATE jobs SET state = ?, message = ?, at = ? WHERE id = ?`, state, message, s.Now().UTC().Format(time.RFC3339), id)
+	return err
+}
+
+// Jobs are the latest jobs of an instance, newest first.
+func (s *Store) Jobs(instance string) ([]Job, error) {
+	return query(s.db, scanJob, jobColumns+` WHERE instance = ? ORDER BY id DESC LIMIT 5`, instance)
+}
+
+// UnfinishedJobs are those an earlier edge did not see to the end, oldest first.
+func (s *Store) UnfinishedJobs() ([]Job, error) {
+	return query(s.db, scanJob, jobColumns+` WHERE state IN (?, ?) ORDER BY id`, JobWaiting, JobRunning)
+}

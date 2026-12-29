@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -58,14 +59,26 @@ var userName = regexp.MustCompile(`^[a-z0-9][a-z0-9._@+-]{0,63}$`)
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("no such user"), passwordCost)
 
 type Store struct {
-	db  *sql.DB
-	Now func() time.Time // replaced in tests
+	db    *sql.DB
+	Now   func() time.Time // replaced in tests
+	actor string           // who changes are logged as; "" is the command line
+}
+
+// Who the admin commands are in the audit log. No user can have a name with a space.
+const commandLine = "command line"
+
+// As is the same database, logging changes as actor.
+func (s *Store) As(actor string) *Store {
+	c := *s
+	c.actor = actor
+	return &c
 }
 
 type User struct {
 	ID, Name, Display string
 	Disabled          bool
-	Company           bool // logs in through the identity provider; set by Users and CompanyLogin
+	Company           bool // logs in through the identity provider; set by Users, PortalSession and CompanyLogin
+	Admin             bool // platform admin; set by Users and PortalSession
 }
 
 type Instance struct {
@@ -114,6 +127,11 @@ func (s *Store) Audit(actor, action, target string) error {
 	return s.audit(s.db, actor, action, target)
 }
 
+// Record appends an admin action to the audit log.
+func (s *Store) Record(action, target string) error {
+	return s.Audit(cmp.Or(s.actor, commandLine), action, target)
+}
+
 // change runs an admin change and its audit line in one transaction.
 func (s *Store) change(action, target string, f func(*sql.Tx) error) error {
 	tx, err := s.db.Begin()
@@ -124,7 +142,7 @@ func (s *Store) change(action, target string, f func(*sql.Tx) error) error {
 	if err := f(tx); err != nil {
 		return err
 	}
-	if err := s.audit(tx, "admin", action, target); err != nil {
+	if err := s.audit(tx, cmp.Or(s.actor, commandLine), action, target); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -164,9 +182,7 @@ func (s *Store) AddUser(name, display, password string) error {
 	if !userName.MatchString(name) {
 		return errors.New("a user name has 1 to 64 of a-z 0-9 . _ @ + - and starts with a letter or digit")
 	}
-	if display == "" {
-		display = name
-	}
+	display = cmp.Or(cleanDisplay(display), name)
 	hash, err := hashPassword(password)
 	if err != nil {
 		return err
@@ -239,8 +255,20 @@ func query[T any](db *sql.DB, scan func(*sql.Rows, *T) error, q string, args ...
 
 func (s *Store) Users() ([]User, error) {
 	return query(s.db, func(r *sql.Rows, u *User) error {
-		return r.Scan(&u.ID, &u.Name, &u.Display, &u.Disabled, &u.Company)
-	}, `SELECT id, name, display, disabled, id IN (SELECT user FROM identities) FROM users ORDER BY name`)
+		return r.Scan(&u.ID, &u.Name, &u.Display, &u.Disabled, &u.Company, &u.Admin)
+	}, `SELECT id, name, display, disabled, id IN (SELECT user FROM identities), admin FROM users ORDER BY name`)
+}
+
+// SetPlatformAdmin makes a user a platform admin, or no longer one. Only the command line does this.
+func (s *Store) SetPlatformAdmin(name string, on bool) error {
+	action := "user admin off"
+	if on {
+		action = "user admin on"
+	}
+	return s.change(action, strings.ToLower(name), func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE users SET admin = ? WHERE name = ?`, on, strings.ToLower(name))
+		return one(res, err, fmt.Sprintf("no user %q", name))
+	})
 }
 
 // Login checks a password. ok is false for an unknown or disabled user and for a wrong password alike.
@@ -262,18 +290,30 @@ func (s *Store) Login(name, password string) (u User, ok bool, err error) {
 	return u, ok, nil
 }
 
+// ErrUsedID is why CreateInstance refuses the ID of a deleted instance.
+var ErrUsedID = errors.New("its data and backups may still exist and would be open to the new members")
+
+// RenameInstance changes the name people see. The ID stays.
+func (s *Store) RenameInstance(id, name string) error {
+	if name = cleanDisplay(name); name == "" {
+		return errors.New("give the instance a name")
+	}
+	return s.change("instance rename", id, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET name = ? WHERE id = ?`, name, id)
+		return one(res, err, fmt.Sprintf("no instance %q", id))
+	})
+}
+
 // CreateInstance refuses the ID of a deleted instance unless reuse is set, as its volume and backups are still there.
 func (s *Store) CreateInstance(id, name string, reuse bool) error {
 	if !keys.ValidInstanceID(id) {
 		return errors.New("an instance ID has 1 to 30 of a-z 0-9 -, starts with a letter, does not end with - and has no --")
 	}
-	if name == "" {
-		name = id
-	}
+	name = cmp.Or(cleanDisplay(name), id)
 	if deleted, err := s.WasDeleted(id); err != nil {
 		return err
 	} else if deleted && !reuse {
-		return fmt.Errorf("there was an instance %q before: its data and backups may still exist and would be open to the new members. Choose another ID, or add --reuse", id)
+		return fmt.Errorf("there was an instance %q before: %w", id, ErrUsedID)
 	}
 	return s.change("instance create", id, func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT OR IGNORE INTO instances (id, name) VALUES (?, ?)`, id, name)
@@ -421,9 +461,10 @@ func (s *Store) NewSession(user string) (string, error) {
 
 // PortalSession returns who a portal token belongs to.
 func (s *Store) PortalSession(token string) (u User, ok bool, err error) {
-	err = s.db.QueryRow(`SELECT u.id, u.name, u.display FROM sessions s JOIN users u ON u.id = s.user
+	err = s.db.QueryRow(`SELECT u.id, u.name, u.display, u.id IN (SELECT user FROM identities), u.admin
+		FROM sessions s JOIN users u ON u.id = s.user
 		WHERE s.hash = ? AND s.instance = '' AND s.expires > ? AND u.disabled = 0`, hashToken(token), s.Now().UnixMilli()).
-		Scan(&u.ID, &u.Name, &u.Display)
+		Scan(&u.ID, &u.Name, &u.Display, &u.Company, &u.Admin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, false, nil
 	}

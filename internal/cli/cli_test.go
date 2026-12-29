@@ -90,6 +90,13 @@ func TestCommands(t *testing.T) {
 		{"instance delete typo", "", "", false},
 		{"instance create it", "", "", false}, // its data may still be there
 		{"instance create it --reuse", "", "", true},
+		{"user admin Ann on", "", "", true},
+		{"user admin cy on", "", "", true},
+		{"user list", "", "enabled  admin", true},
+		{"user admin cy off", "", "", true},
+		{"user admin ann maybe", "", "", false},
+		{"user admin ann", "", "", false},
+		{"user admin nobody on", "", "", false},
 		{"user list extra", "", "", false},
 		{"bogus", "", "", false},
 	} {

@@ -22,6 +22,12 @@ var migrations = []string{
 	CREATE TABLE refresh_tokens (
 		session TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE,
 		token BLOB NOT NULL, checked INTEGER NOT NULL);`,
+	// 2: admin page.
+	`ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE jobs (
+		id INTEGER PRIMARY KEY, instance TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
+		state TEXT NOT NULL, message TEXT NOT NULL, at TEXT NOT NULL);
+	CREATE INDEX jobs_instance ON jobs (instance);`,
 }
 
 func migrate(db *sql.DB) error {

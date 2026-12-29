@@ -1,0 +1,86 @@
+// Package actions is what the admin commands and the admin page both do when it takes more than one step.
+// The store logs who did it: see store.As.
+package actions
+
+import (
+	"context"
+
+	"github.com/faetschi/agentruntime/internal/managerapi"
+	"github.com/faetschi/agentruntime/internal/store"
+)
+
+// Manager is the part of managerapi.Client these need.
+type Manager interface {
+	Ensure(ctx context.Context, id string) (managerapi.Status, error)
+	Status(ctx context.Context, id string) (managerapi.Status, error)
+	Stop(ctx context.Context, id string) (managerapi.Status, error)
+	Backup(ctx context.Context, id string) (managerapi.BackupFile, error)
+	Remove(ctx context.Context, id string) error
+}
+
+// Disable disables a user and returns their instances, which need a Restart.
+func Disable(db *store.Store, name string) ([]store.Instance, error) {
+	theirs, err := db.InstancesOfUser(name)
+	if err != nil {
+		return nil, err
+	}
+	return theirs, db.SetDisabled(name, true)
+}
+
+// What Restart did.
+const (
+	NotRunning = iota
+	Restarted
+	LeftStopped // nobody may use it
+)
+
+// Restart ends every program in a running instance: someone who just lost access may have left some.
+func Restart(ctx context.Context, db *store.Store, m Manager, id string) (int, error) {
+	status, err := m.Status(ctx, id)
+	if err != nil || status.State != managerapi.Running {
+		return NotRunning, err
+	}
+	if _, err := m.Stop(ctx, id); err != nil {
+		return NotRunning, err
+	}
+	if err := db.Record("instance restart", id); err != nil {
+		return NotRunning, err
+	}
+	if members, _, err := db.Allowed(id); err != nil || len(members) == 0 {
+		return LeftStopped, err
+	}
+	if _, err := m.Ensure(ctx, id); err != nil {
+		return NotRunning, err
+	}
+	return Restarted, nil
+}
+
+// Stop stops an instance.
+func Stop(ctx context.Context, db *store.Store, m Manager, id string) error {
+	if _, err := m.Stop(ctx, id); err != nil {
+		return err
+	}
+	return db.Record("instance stop", id)
+}
+
+// Backup saves an instance and returns the file's name.
+func Backup(ctx context.Context, db *store.Store, m Manager, id string) (string, error) {
+	backup, err := m.Backup(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return backup.File, db.Record("instance backup", id)
+}
+
+// Forget is the first half of deleting, the database: someone opening the instance meanwhile would start it again.
+// The manager's Remove is the second. One already forgotten is fine, as that half may have failed.
+func Forget(db *store.Store, id string) error {
+	err := db.HasInstance(id)
+	if err == nil {
+		return db.DeleteInstance(id)
+	}
+	if deleted, _ := db.WasDeleted(id); deleted {
+		return nil
+	}
+	return err
+}

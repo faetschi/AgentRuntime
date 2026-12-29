@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/keys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 	"github.com/faetschi/agentruntime/internal/store"
@@ -25,15 +26,19 @@ type manager interface {
 	Status(ctx context.Context, id string) (managerapi.Status, error)
 	StatusWithWorkers(ctx context.Context, id string) (managerapi.Status, error)
 	Stop(ctx context.Context, id string) (managerapi.Status, error)
+	Backup(ctx context.Context, id string) (managerapi.BackupFile, error)
+	Remove(ctx context.Context, id string) error
+	Limits(ctx context.Context) (managerapi.Limits, error)
 }
 
 type config struct {
-	secret  keys.Secret
-	host    string // public host of the portal, with the port unless it is 443
-	idle    time.Duration
-	store   *store.Store
-	manager manager
-	backend func(id string) string // base URL of an instance
+	secret   keys.Secret
+	host     string // public host of the portal, with the port unless it is 443
+	idle     time.Duration
+	store    *store.Store
+	manager  manager
+	keyStore keyAdmin
+	backend  func(id string) string // base URL of an instance
 
 	company      companySettings
 	localOff     bool          // no password logins
@@ -50,6 +55,7 @@ type edge struct {
 	instances map[string]*instance
 	throttle  throttle
 	hashing   chan struct{} // bounds concurrent password checks
+	jobs      jobs
 }
 
 func Run(ctx context.Context) error {
@@ -89,10 +95,19 @@ func Run(ctx context.Context) error {
 			BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
 			Token:   secret.Manager(),
 		},
+		keyStore: aikeys.Client{BaseURL: "http://" + managerapi.EgressAdminAlias + ":3129", Token: secret.KeyAdmin()},
 		backend: func(id string) string {
 			return fmt.Sprintf("http://%s:%d", managerapi.ContainerName(id), managerapi.InstancePort)
 		},
 	})
+	// Before the database closes, like the check below.
+	defer func() {
+		e.jobs.stop()
+		e.jobs.wg.Wait()
+	}()
+	if err := e.resumeJobs(); err != nil {
+		return err
+	}
 	// No read or write timeouts: uploads and streams run as long as they need.
 	server := &http.Server{Addr: ":8080", Handler: e, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	background, cancel := context.WithCancel(ctx)
@@ -169,6 +184,8 @@ func newEdge(c config) *edge {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+	e.jobs.busy, e.jobs.locks = map[string]int{}, map[string]*sync.Mutex{}
+	e.jobs.ctx, e.jobs.stop = context.WithCancel(context.Background())
 	if c.company.issuer != "" {
 		e.sso = newCompany(c.secret.RefreshTokens())
 	}

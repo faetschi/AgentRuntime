@@ -31,6 +31,9 @@ type fakeManager struct {
 	workers              int
 	ensures, stops, runs int
 	err                  error
+	backups, removes     int
+	hold                 chan struct{} // if set, a backup waits for it
+	backupErr            error
 }
 
 func (m *fakeManager) status(id string) managerapi.Status {
@@ -72,6 +75,35 @@ func (m *fakeManager) Stop(_ context.Context, id string) (managerapi.Status, err
 	return m.status(id), nil
 }
 
+func (m *fakeManager) Backup(ctx context.Context, id string) (managerapi.BackupFile, error) {
+	m.mu.Lock()
+	hold := m.hold
+	m.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return managerapi.BackupFile{}, ctx.Err()
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.backups++
+	return managerapi.BackupFile{File: id + "-x.tar.gz"}, m.backupErr
+}
+
+func (m *fakeManager) Remove(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.removes++
+	delete(m.running, id)
+	return m.err
+}
+
+func (m *fakeManager) Limits(context.Context) (managerapi.Limits, error) {
+	return managerapi.Limits{MaxRunning: 7}, nil
+}
+
 func (m *fakeManager) set(f func()) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -110,7 +142,7 @@ func setup(t *testing.T, change ...func(*config)) *env {
 	t.Cleanup(backend.Close)
 	c := config{
 		secret: keys.Secret(strings.Repeat("s", 32)), host: host, idle: time.Hour, store: db,
-		manager: v.manager, backend: func(string) string { return backend.URL },
+		manager: v.manager, keyStore: &fakeKeys{assigned: map[string]string{}}, backend: func(string) string { return backend.URL },
 	}
 	for _, f := range change {
 		f(&c)
@@ -130,7 +162,14 @@ func setup(t *testing.T, change ...func(*config)) *env {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); v.e.watch(ctx, 50*time.Millisecond) }()
-	t.Cleanup(func() { cancel(); <-done; v.e.closeAll(); time.Sleep(50 * time.Millisecond) })
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		v.e.jobs.stop()
+		v.e.jobs.wg.Wait()
+		v.e.closeAll()
+		time.Sleep(50 * time.Millisecond)
+	})
 	return v
 }
 

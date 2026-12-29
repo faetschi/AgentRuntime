@@ -75,6 +75,45 @@ ark list
 
 For several people, OpenCode has team workspaces with monthly budgets per member. That's the clean way to share one plan.
 
+## Admin page
+
+A web page for the everyday work, at `https://<your domain>/admin`. It works on a phone and needs no JavaScript.
+
+### The first admin
+
+Make a user, or take one who has logged in with the company account, and run:
+
+```bash
+ar user admin alice on      # off takes it away; ar user list shows who has it
+```
+
+They then see an **Admin** link after logging in. To everyone else the page does not exist. Only this command makes or removes platform admins, so someone who steals a browser session can't make a lasting one.
+
+### What it does
+
+- **Overview:** people, instances running and allowed at most, the latest audit entries.
+- **People:** search, create a local user, disable and enable, set a new password, add to or remove from instances.
+- **Instances:** create, rename, members and their roles, stop, keep running, back up, delete.
+- **AI keys:** see which instance uses which key, and assign one, `default` or `none`.
+- **Audit log:** filter by person or instance.
+
+Restarting, stopping, backing up and deleting go on if you close the browser. The instance's page shows how they went. If AgentRuntime is restarted meanwhile, restarts and deletions are done again, and a stop or backup is marked interrupted: check it.
+
+### What it can't do
+
+Run these on the server:
+
+| To | Run |
+|---|---|
+| Make or remove a platform admin | `ar user admin <name> on` or `off` |
+| Set a platform admin's password, or enable a disabled one | `ar user passwd <name>`, `ar user enable <name>` |
+| Restore a backup (the instance's page shows the command) | `ar instance restore <id> <file>` |
+| Add or remove AI keys, so a real key never passes through the public service | `ark add <name>`, `ark remove <name>` |
+
+You can't disable yourself there. It never shows or changes `.env`, provider settings or secrets.
+
+A platform admin can make themselves a member of any instance and then read it. The audit log records that.
+
 ## Company login
 
 People log in with their company account (OpenID Connect). You register AgentRuntime once as an "app" at your identity provider.

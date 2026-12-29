@@ -15,13 +15,14 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/faetschi/agentruntime/internal/actions"
 	"github.com/faetschi/agentruntime/internal/keys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 	"github.com/faetschi/agentruntime/internal/store"
 )
 
 const usage = `usage:
-  agentruntime user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | list
+  agentruntime user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | admin <name> on|off | list
   agentruntime instance create <id> [--name <text>] [--reuse] | list | stop <id> | delete <id> | keep-running <id> on|off
   agentruntime instance backup <id> | restore <id> <file>
   agentruntime member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
@@ -64,7 +65,7 @@ func Run(ctx context.Context, args []string) error {
 		want = 2
 	case "user disable":
 		flags.BoolVar(&noRestart, "no-restart", false, "")
-	case "instance keep-running", "instance restore":
+	case "instance keep-running", "instance restore", "user admin":
 		want = 2
 	case "user list", "instance list":
 		want = 0
@@ -108,22 +109,24 @@ func Run(ctx context.Context, args []string) error {
 		}
 		return db.SetPassword(pos[0], password)
 	case "user disable":
-		shared, err := db.InstancesOfUser(pos[0])
-		if err != nil {
+		theirs, err := actions.Disable(db, pos[0])
+		if err != nil || noRestart {
 			return err
 		}
-		if err := db.SetDisabled(pos[0], true); err != nil || noRestart {
-			return err
-		}
-		return restart(ctx, db, table, shared)
+		return restart(ctx, db, table, theirs)
 	case "user enable":
 		return db.SetDisabled(pos[0], false)
+	case "user admin":
+		if pos[1] != "on" && pos[1] != "off" {
+			return Usage()
+		}
+		return db.SetPlatformAdmin(pos[0], pos[1] == "on")
 	case "user list":
 		users, err := db.Users()
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(table, "NAME\tDISPLAY\tLOGIN\tSTATE\tID")
+		fmt.Fprintln(table, "NAME\tDISPLAY\tLOGIN\tSTATE\tADMIN\tID")
 		for _, u := range users {
 			login, state := "local", "enabled"
 			if u.Company {
@@ -132,7 +135,11 @@ func Run(ctx context.Context, args []string) error {
 			if u.Disabled {
 				state = "disabled"
 			}
-			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", u.Name, u.Display, login, state, u.ID)
+			admin := "-"
+			if u.Admin {
+				admin = "admin"
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", u.Name, u.Display, login, state, admin, u.ID)
 		}
 	case "member add":
 		return db.AddMember(pos[0], pos[1], admin)
@@ -161,7 +168,11 @@ func Run(ctx context.Context, args []string) error {
 			fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", m.Name, m.Display, role, state)
 		}
 	case "instance create":
-		return db.CreateInstance(pos[0], name, reuse)
+		err := db.CreateInstance(pos[0], name, reuse)
+		if errors.Is(err, store.ErrUsedID) {
+			err = fmt.Errorf("%w. Choose another ID, or add --reuse", err)
+		}
+		return err
 	case "instance keep-running":
 		if pos[1] != "on" && pos[1] != "off" {
 			return Usage()
@@ -175,12 +186,9 @@ func Run(ctx context.Context, args []string) error {
 
 // instanceCommand is the instance commands that need the manager.
 func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd string, pos []string) error {
-	if cmd != "instance list" {
+	if cmd != "instance list" && cmd != "instance delete" {
 		if err := db.HasInstance(pos[0]); err != nil {
-			// An earlier delete may have failed after the database part.
-			if deleted, _ := db.WasDeleted(pos[0]); cmd != "instance delete" || !deleted {
-				return err
-			}
+			return err
 		}
 	}
 	manager, err := managerClient()
@@ -204,16 +212,10 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 		}
 		return failed
 	case "instance stop":
-		if _, err := manager.Stop(ctx, pos[0]); err != nil {
-			return err
-		}
-		return db.Audit("admin", "instance stop", pos[0])
+		return actions.Stop(ctx, db, manager, pos[0])
 	case "instance delete":
-		// The database first, or someone opening it meanwhile would start it again.
-		if db.HasInstance(pos[0]) == nil {
-			if err := db.DeleteInstance(pos[0]); err != nil {
-				return err
-			}
+		if err := actions.Forget(db, pos[0]); err != nil {
+			return err
 		}
 		if err := manager.Remove(ctx, pos[0]); err != nil {
 			return fmt.Errorf("its container is still there, run the command again: %w", err)
@@ -221,17 +223,16 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 		fmt.Fprintf(out, "Deleted %s. Its data was kept in the volume %s; delete it for good with: docker volume rm %[2]s\n",
 			pos[0], managerapi.VolumeName(pos[0]))
 	case "instance backup":
-		backup, err := manager.Backup(ctx, pos[0])
-		if err != nil {
-			return err
+		file, err := actions.Backup(ctx, db, manager, pos[0])
+		if file != "" {
+			fmt.Fprintln(out, file)
 		}
-		fmt.Fprintln(out, backup.File)
-		return db.Audit("admin", "instance backup", pos[0])
+		return err
 	case "instance restore":
 		if err := manager.Restore(ctx, pos[0], pos[1]); err != nil {
 			return err
 		}
-		return db.Audit("admin", "instance restore "+pos[1], pos[0])
+		return db.Record("instance restore "+pos[1], pos[0])
 	}
 	return nil
 }
@@ -255,27 +256,10 @@ func restart(ctx context.Context, db *store.Store, out io.Writer, instances []st
 	}
 	var failed error
 	for _, i := range instances {
-		err := func() error {
-			status, err := manager.Status(ctx, i.ID)
-			if err != nil || status.State != managerapi.Running {
-				return err
-			}
-			if _, err := manager.Stop(ctx, i.ID); err != nil {
-				return err
-			}
-			if err := db.Audit("admin", "instance restart", i.ID); err != nil {
-				return err
-			}
-			// With nobody left it stays stopped.
-			if members, _, err := db.Allowed(i.ID); err != nil || len(members) == 0 {
-				return err
-			}
-			if _, err := manager.Ensure(ctx, i.ID); err != nil {
-				return err
-			}
+		did, err := actions.Restart(ctx, db, manager, i.ID)
+		if did == actions.Restarted {
 			fmt.Fprintf(out, "Restarted %s, so nothing they left running goes on.\n", i.ID)
-			return nil
-		}()
+		}
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("access has ended, but %s was not restarted, so programs they left there may still run. Run this to end them: instance stop %[1]s. Cause: %[2]w", i.ID, err))
 		}

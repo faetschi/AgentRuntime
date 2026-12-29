@@ -16,7 +16,9 @@ const (
 	EdgeContainer   = "agentruntime-edge"
 	EgressContainer = "agentruntime-egress"
 	EgressAlias     = "egress"
-	InstancePort    = 8799
+	// EgressAdminAlias is egress's name on the network only it and edge share.
+	EgressAdminAlias = "egress-admin"
+	InstancePort     = 8799
 )
 
 // ContainerName is the instance's container, and its host name for edge and egress.
@@ -42,6 +44,11 @@ type Status struct {
 	StartedAt string `json:"startedAt,omitempty"`
 	// Workers is the number of running Pi Roam session workers, or -1 when not asked for or not readable.
 	Workers int `json:"workers"`
+}
+
+// Limits are the manager's settings that others may show.
+type Limits struct {
+	MaxRunning int `json:"maxRunning"`
 }
 
 // Error codes.
@@ -85,6 +92,11 @@ func (c *Client) Status(ctx context.Context, id string) (Status, error) {
 // StatusWithWorkers also counts the session workers, which runs a command in the instance.
 func (c *Client) StatusWithWorkers(ctx context.Context, id string) (Status, error) {
 	return call[Status](ctx, c, http.MethodGet, "/v1/instances/"+id+"?workers=1", nil)
+}
+
+// Limits returns how many instances may run.
+func (c *Client) Limits(ctx context.Context) (Limits, error) {
+	return call[Limits](ctx, c, http.MethodGet, "/v1/limits", nil)
 }
 
 // Remove deletes the instance's container and network. Its volume stays.
@@ -137,5 +149,6 @@ func call[T any](ctx context.Context, c *Client, method, path string, in any) (T
 		_ = json.NewDecoder(res.Body).Decode(e)
 		return out, e
 	}
-	return out, json.NewDecoder(res.Body).Decode(&out)
+	err = json.NewDecoder(res.Body).Decode(&out)
+	return out, err
 }

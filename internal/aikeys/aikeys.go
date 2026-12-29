@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync"
 
 	"github.com/faetschi/agentruntime/internal/keys"
 )
@@ -77,8 +78,12 @@ func (s Store) read() (file, error) {
 	return f, nil
 }
 
-// shortcut: two admin commands at the same moment could lose one change, add a lock when something automates them.
+var changing sync.Mutex // the admin page's assignments may arrive together
+
+// shortcut: a command in the same moment as another process could lose one change, add a file lock if that happens.
 func (s Store) change(edit func(*file) error) error {
+	changing.Lock()
+	defer changing.Unlock()
 	f, err := s.read()
 	if err != nil {
 		return err
@@ -164,6 +169,20 @@ func (s Store) Assign(instance, name string) error {
 	})
 }
 
+// Reassign is Assign, and reports whether a running instance must be stopped and opened again to show the right models.
+// The default key's presence may not be known to the caller, so moving to it counts as a change.
+func (s Store) Reassign(instance, name string) (reopen bool, err error) {
+	_, before, had, err := s.For(instance)
+	if err != nil {
+		return false, err
+	}
+	if err := s.Assign(instance, name); err != nil {
+		return false, err
+	}
+	_, after, has, err := s.For(instance)
+	return had != has || before.Provider != after.Provider || name == Default, err
+}
+
 func (f file) users(name string) []string {
 	var users []string
 	for instance, n := range f.Instances {
@@ -177,8 +196,9 @@ func (f file) users(name string) []string {
 
 // Entry is one line of List. It never holds the key itself.
 type Entry struct {
-	Name, Provider string
-	Instances      []string
+	Name      string   `json:"name"`
+	Provider  string   `json:"provider"`
+	Instances []string `json:"instances"`
 }
 
 // List returns the keys, and instances with None.
