@@ -27,6 +27,7 @@ const (
 	aiAddr          = ":3129"
 	defaultUpstream = "https://opencode.ai/inference"
 	anthropicURL    = "https://api.anthropic.com"
+	gatewayURL      = "http://agentruntime-gateway:8080" // the optional AI gateway, see deploy/docker-compose.yml
 	tunnelIdle      = 30 * time.Minute
 )
 
@@ -39,13 +40,14 @@ type egress struct {
 	reverse  func(ctx context.Context, ip string) ([]string, error)
 	dial     dialFunc // public addresses only
 	aiDial   dialFunc // for OpenCode, which tests replace
+	gateway  dialFunc // unchecked, as the gateway is private; only ever dials gatewayURL
 }
 
 func newEgress(secret keys.Secret, aiKeys aikeys.Store, upstreamOverride string, lookup lookupFunc, dial dialFunc) (*egress, error) {
 	e := &egress{
 		secret: secret, keys: aiKeys, idle: tunnelIdle,
 		lookup: lookup, reverse: net.DefaultResolver.LookupAddr,
-		dial: publicDialer(lookup, dial),
+		dial: publicDialer(lookup, dial), gateway: dial,
 	}
 	e.aiDial = e.dial
 	raw := defaultUpstream
@@ -242,7 +244,12 @@ func (e *egress) instanceAt(r *http.Request) string {
 
 // AI, port 3129.
 
-var googlePath = regexp.MustCompile(`^/models/[^/:]+:[A-Za-z]+$`)
+var (
+	googlePath = regexp.MustCompile(`^/models/[^/:]+:[A-Za-z]+$`)
+	// Through the gateway, only what it counts into budgets: no batches, no stored answers of other teams.
+	gatewayPath   = regexp.MustCompile(`^(anthropic/v1/messages(/count_tokens)?|openai/(chat/completions|responses(/compact)?)|google/models/[^/:]+:(generateContent|streamGenerateContent|countTokens))$`)
+	gatewayRoutes = map[string]string{"anthropic": "/anthropic_passthrough", "openai": "/openai_passthrough/v1", "google": "/genai_passthrough/v1beta"}
+)
 
 // route splits a request path into the provider and the path below that provider's address.
 func route(path string) (provider, target string, ok bool) {
@@ -251,6 +258,9 @@ func route(path string) (provider, target string, ok bool) {
 	under := func(p string) bool { return rest == p || strings.HasPrefix(rest, p+"/") }
 	prefix := ""
 	switch provider {
+	case aikeys.Gateway:
+		api, below, _ := strings.Cut(rest[1:], "/")
+		return provider, gatewayRoutes[api] + "/" + below, gatewayPath.MatchString(rest[1:])
 	case aikeys.Anthropic:
 		return provider, rest, under("/v1/messages")
 	case aikeys.OpenCode:
@@ -330,7 +340,11 @@ func (e *egress) isContainer(ctx context.Context, instance string, addr netip.Ad
 }
 
 func (e *egress) ai() http.Handler {
-	openCode, direct := transport(e.aiDial), transport(e.dial)
+	openCode, direct, private := transport(e.aiDial), transport(e.dial), transport(e.gateway)
+	gateway, err := url.Parse(gatewayURL)
+	if err != nil {
+		panic(err)
+	}
 	anthropic, err := url.Parse(anthropicURL)
 	if err != nil {
 		panic(err)
@@ -354,7 +368,8 @@ func (e *egress) ai() http.Handler {
 		if safePath(r.URL.EscapedPath()) {
 			provider, target, known = route(r.URL.Path)
 		}
-		if !known || r.Method == http.MethodConnect || r.URL.IsAbs() {
+		// Over a WebSocket, requests would pass the gateway's budgets uncounted.
+		if !known || r.Method == http.MethodConnect || r.URL.IsAbs() || provider == aikeys.Gateway && r.Header.Get("Upgrade") != "" {
 			deny(http.StatusNotFound, "no such AI route")
 			return
 		}
@@ -386,8 +401,11 @@ func (e *egress) ai() http.Handler {
 			return
 		}
 		upstream, tr := e.upstream, openCode
-		if provider == aikeys.Anthropic {
+		switch provider {
+		case aikeys.Anthropic:
 			upstream, tr = anthropic, direct
+		case aikeys.Gateway:
+			upstream, tr = gateway, private
 		}
 		log = log.With("key", name, "host", upstream.Host)
 		forward := &httputil.ReverseProxy{
@@ -401,7 +419,9 @@ func (e *egress) ai() http.Handler {
 				out.Host = upstream.Host
 				stripProxyHeaders(out.Header)
 				for name, values := range out.Header {
-					if strings.Contains(strings.Join(values, "\n"), token) {
+					if provider == aikeys.Gateway && strings.HasPrefix(name, "X-Bf-") { // the gateway's own controls
+						delete(out.Header, name)
+					} else if strings.Contains(strings.Join(values, "\n"), token) {
 						delete(out.Header, name)
 					}
 				}

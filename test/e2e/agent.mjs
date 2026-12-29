@@ -1,5 +1,5 @@
 // One agent turn inside a running instance, without a browser. PI_TOKEN is a Pi Roam sign-in token, WANT the text the
-// answer must contain. With WANT=role it only prints whether the token's person is an admin of the instance. No static imports, so that `docker exec -i ... node -` can run it from stdin.
+// answer must contain, MODEL and PROVIDER a model to use instead of OpenCode's. With WANT=role it only prints whether the token's person is an admin of the instance. No static imports, so that `docker exec -i ... node -` can run it from stdin.
 (async () => {
 	const { PI_TOKEN, WANT } = process.env;
 	if (!PI_TOKEN || !WANT) throw new Error("set PI_TOKEN and WANT");
@@ -40,9 +40,18 @@
 		process.exit(0);
 	}
 	const offered = await client.get(providers.SessionModels, { workspace: root.info.value.workspace, agents: "new" }, ctx);
-	const [provider] = await v1.until(offered.providers, (ids) => ids.length > 0, ctx);
-	// A session made without a model has none. The fake AI speaks only this API.
-	const { id } = Object.values(catalog.OPENCODE_MODELS).find((m) => m.api === "openai-completions");
+	let [provider] = await v1.until(offered.providers, (ids) => ids.length > 0, ctx);
+	// A session made without a model has none. MODEL and PROVIDER (its name in Pi Roam) pick one.
+	let id = process.env.MODEL;
+	if (id) {
+		const listed = await v1.until(offered.listed, (list) => {
+			got = "providers " + (list?.rows ?? []).map((row) => row.name).join(", ");
+			return list?.rows.some((row) => row.name === process.env.PROVIDER);
+		}, ctx);
+		provider = listed.rows.find((row) => row.name === process.env.PROVIDER).provider;
+	} else {
+		id = Object.values(catalog.OPENCODE_MODELS).find((m) => m.api === "openai-completions").id;
+	}
 	const { workspace } = await v1.withTicks(root, "make").makeWorkspace(
 		{ kind: sessions.SessionWorkspace.name, name: "e2e", input: { model: { provider, model: id, thinking: "off" } } },
 		ctx,

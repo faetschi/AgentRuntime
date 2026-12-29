@@ -184,14 +184,17 @@ No department outside IT goes live before the `guarded` profile works.
 - **Providers:** OpenCode Zen (`opencode`), OpenCode Go (`opencode-go`) and Anthropic (`anthropic`), all built into Pi Roam.
 - **Who pays:** each instance uses one key. That is the default key, a named key for one or several teams, or the instance's own OpenCode plan, signed in to inside Pi Roam.
 - **How the company key is wired:** `/etc/pi/models.json` points the provider at `egress` and reads the instance token from a file. `egress` replaces the token with the real key and forwards the request unchanged, including streaming.
-- **More providers later** (Anthropic, OpenAI and others): one entry in `models.json` plus one route in `egress`.
+- **More providers, budgets and costs** come from an optional gateway behind `egress`, off by default: Bifrost, used only on its passthrough routes, which change nothing. `egress` stays small: security, one key per instance, the key swap. The comparison with LiteLLM is in [docs/proposals/ai-gateway.md](docs/proposals/ai-gateway.md). We build no pages for costs or logs: the gateway has them.
+- **The gateway can reach more than instances can** (the internet, and also the company network). Only `egress` can reach it, and only its admin says where it connects.
+- **Personal subscriptions** (ChatGPT and Codex, Claude Pro or Max, Google AI Ultra) are never shared. A person signs in inside their personal instance.
+- **Usage per person** is personal data. In many countries the works council or data protection officer must be involved before it is evaluated.
 - **Claude Code or Codex as programs** are not part of this plan. They would need their own Pi Roam plugin.
 
 Three things to know:
 
 - OpenCode serves its models through several API styles (OpenAI, Anthropic, Google), each with its own way of sending the key. `egress` must handle every style we enable **(M0)**.
 - With its own plan, an instance's key is stored inside that instance, where its members' agents could read it. Only the company key stays out.
-- Usage is counted per instance. Splitting a shared instance's cost by person is not possible at `egress`.
+- Usage is counted per virtual key of the gateway, not per person. Splitting a shared instance's cost by person is not possible.
 
 **Before company use:** check that the chosen OpenCode plan allows one key for several employees. We have not checked its terms.
 

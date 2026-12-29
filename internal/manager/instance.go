@@ -23,6 +23,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
+	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 )
 
@@ -56,11 +57,52 @@ func (m *manager) files(id string) ([]file, error) {
 		return nil, err
 	}
 	if ok {
-		files = append(files, file{"etc/pi/models.json", fmt.Sprintf(
-			`{ "providers": { %q: { "baseUrl": "http://egress:3129/%s", "apiKey": "!cat /run/agentruntime/llm-token" } } }`+"\n",
-			key.Provider, key.Provider)})
+		models := fmt.Sprintf(
+			`{ "providers": { %q: { "baseUrl": "http://egress:3129/%s", "apiKey": %q } } }`+"\n",
+			key.Provider, key.Provider, piKey)
+		if key.Provider == aikeys.Gateway {
+			if models, err = gatewayModels(key.Use); err != nil {
+				return nil, err
+			}
+		}
+		files = append(files, file{"etc/pi/models.json", models})
 	}
 	return files, nil
+}
+
+const piKey = "!cat /run/agentruntime/llm-token"
+
+// gatewayModels is models.json for a gateway key. anthropic, openai and google are Pi Roam's own providers, so it
+// shows their whole list and the gateway refuses what the key may not use. Any other gateway provider shows exactly
+// the models named, and the header tells the gateway which one is meant.
+func gatewayModels(use []string) (string, error) {
+	type model struct {
+		ID string `json:"id"`
+	}
+	type provider struct {
+		BaseURL string            `json:"baseUrl"`
+		API     string            `json:"api,omitempty"`
+		APIKey  string            `json:"apiKey"`
+		Headers map[string]string `json:"headers,omitempty"`
+		Models  []model           `json:"models,omitempty"`
+	}
+	providers := map[string]provider{}
+	for _, u := range use {
+		name, id, custom := strings.Cut(u, "/")
+		if !custom {
+			providers[name] = provider{BaseURL: "http://egress:3129/gateway/" + name, APIKey: piKey}
+			continue
+		}
+		p, ok := providers["gw-"+name] // the prefix keeps it apart from Pi Roam's own providers, like azure
+		if !ok {
+			p = provider{BaseURL: "http://egress:3129/gateway/openai", API: "openai-completions", APIKey: piKey,
+				Headers: map[string]string{"x-model-provider": name}}
+		}
+		p.Models = append(p.Models, model{id})
+		providers["gw-"+name] = p
+	}
+	raw, err := json.Marshal(map[string]any{"providers": providers})
+	return string(raw) + "\n", err
 }
 
 func archive(files []file) (io.Reader, error) {

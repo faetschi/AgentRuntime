@@ -76,7 +76,8 @@ func TestMain(m *testing.M) {
 	}
 	envFile = filepath.Join(dir, "env")
 	env := "AGENTRUNTIME_SECRET=" + rand.Text() + rand.Text() + "\nAGENTRUNTIME_DOMAIN=" + domain +
-		"\nAGENTRUNTIME_HTTPS_PORT=" + port + "\nAGENTRUNTIME_HTTP_PORT=8088\nOPENCODE_API_KEY=real-company-key\nAGENTRUNTIME_BACKUP_VOLUME=agentruntime-e2e-backups\n"
+		"\nAGENTRUNTIME_HTTPS_PORT=" + port + "\nAGENTRUNTIME_HTTP_PORT=8088\nOPENCODE_API_KEY=real-company-key\nAGENTRUNTIME_BACKUP_VOLUME=agentruntime-e2e-backups\n" +
+		"COMPOSE_PROFILES=gateway\nAGENTRUNTIME_GATEWAY_PORT=" + gatewayPort + "\nAGENTRUNTIME_GATEWAY_PASSWORD=" + gatewayPassword + "\nAGENTRUNTIME_GATEWAY_KEY=" + rand.Text() + rand.Text() + "\n"
 	if err := os.WriteFile(envFile, []byte(env), 0o600); err != nil {
 		panic(err)
 	}
@@ -89,7 +90,7 @@ func TestMain(m *testing.M) {
 		code = m.Run()
 	}
 	if code != 0 {
-		out, _ := compose("logs", "--tail", "60", "edge", "manager", "egress")
+		out, _ := compose("logs", "--tail", "60", "edge", "manager", "egress", "gateway")
 		fmt.Println(out)
 	}
 	if os.Getenv("E2E_KEEP") == "" {
@@ -627,6 +628,7 @@ func TestStack(t *testing.T) {
 			t.Error("an instance sees the key admin network:", out)
 		}
 	})
+	t.Run("AI gateway", func(t *testing.T) { testGateway(t, ada) })
 
 	t.Run("disable a user", func(t *testing.T) {
 		admin(t, "", "user", "disable", "ada")
