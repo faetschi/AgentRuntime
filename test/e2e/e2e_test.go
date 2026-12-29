@@ -117,7 +117,7 @@ func testCompanyCA(t *testing.T) {
 		"requests": `python3 -m venv /tmp/v && /tmp/v/bin/python -c 'from pip._vendor import requests; requests.get("https://fakeai:8000/v1/models")'`,
 		"go":       `GOPROXY=https://fakeai:8000 GOSUMDB=off go mod download x.test/x@v1.0.0 2>&1 | tee /dev/stderr | grep -q 401`,
 	} {
-		if out, err := docker("", "run", "--rm", "--network", "agentruntime-e2e_outbound", "agentruntime-instance:dev", "bash", "-c", script); err != nil {
+		if out, err := docker("", "run", "--rm", "--network", "agentruntime-e2e_world", "agentruntime-instance:dev", "bash", "-c", script); err != nil {
 			t.Errorf("%s: %v %s", tool, err, out)
 		}
 	}
@@ -143,13 +143,18 @@ func TestMain(m *testing.M) {
 	env := "AGENTRUNTIME_SECRET=" + rand.Text() + rand.Text() + "\nAGENTRUNTIME_DOMAIN=" + domain +
 		"\nAGENTRUNTIME_HTTPS_PORT=" + port + "\nAGENTRUNTIME_HTTP_PORT=8088\nOPENCODE_API_KEY=real-company-key\nAGENTRUNTIME_BACKUP_VOLUME=agentruntime-e2e-backups\n" +
 		"COMPOSE_PROFILES=gateway\nAGENTRUNTIME_GATEWAY_PORT=" + gatewayPort + "\nAGENTRUNTIME_GATEWAY_PASSWORD=" + gatewayPassword + "\nAGENTRUNTIME_GATEWAY_KEY=" + rand.Text() + rand.Text() + "\n"
+	// The images are built beforehand, without the proxy: it is one of the services they are built for.
 	env += companyCA()
 	if err := os.WriteFile(envFile, []byte(env), 0o600); err != nil {
 		panic(err)
 	}
 	code := 1
-	if out, err := compose("build"); err != nil {
-		fmt.Println(out)
+	out, err := compose("build")
+	if err == nil {
+		err = os.WriteFile(envFile, []byte(env+"AGENTRUNTIME_PROXY=http://e2e:proxy-password@company-proxy:3128\n"), 0o600)
+	}
+	if err != nil {
+		fmt.Println(err, out)
 	} else if out, err := compose("up", "-d", "--wait"); err != nil {
 		fmt.Println(out)
 	} else {

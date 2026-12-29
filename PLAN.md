@@ -89,7 +89,7 @@ flowchart TB
 - Each instance has its own Docker network: `--internal`, gateway mode `isolated`, explicit small subnet.
 - Only that instance, `edge` and `egress` are attached. Instances can't reach each other, the host or the internet directly.
 - `manager` is on a separate control network that instances can't reach.
-- `egress` resolves DNS itself and connects to the address it checked. Private, loopback, link-local and metadata addresses are refused.
+- `egress` resolves DNS itself and connects to the address it checked. Private, loopback, link-local and metadata addresses are refused. If the company forces a proxy, `egress` checks first and then passes the request on to it.
 - Tools must use the HTTP proxy. Node needs `NODE_USE_ENV_PROXY=1`, because Pi Roam has no proxy setting of its own **(M0)**. Git works over HTTPS, not SSH.
 
 ### HTTPS from the start

@@ -4,6 +4,9 @@
 	servers {
 		# HTTP/3 would need the UDP port published too.
 		protocols h1 h2
+		# A company proxy in front: only from these addresses is X-Forwarded-For believed.
+		trusted_proxies static {$AGENTRUNTIME_TRUSTED_PROXIES}
+		trusted_proxies_strict
 	}
 }
 
@@ -14,6 +17,7 @@
 	tls {$AGENTRUNTIME_TLS:internal}
 	reverse_proxy edge:8080 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
 	}
 }
 

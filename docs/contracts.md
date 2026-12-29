@@ -9,13 +9,17 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `AGENTRUNTIME_SECRET` | edge, manager, egress | At least 32 characters. Every internal key is derived from it. |
 | `AGENTRUNTIME_DOMAIN` | edge, caddy | Portal host, for example `agentruntime.localhost`. Instances are at `<id>.<domain>`. |
 | `AGENTRUNTIME_HTTPS_PORT` | edge, caddy | Public port, default `443`. Part of every public address unless it is 443. |
+| `AGENTRUNTIME_HTTPS_LISTEN` | Compose | What Caddy is published on, if not the public port: `[address:]port` |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | edge, egress, gateway, image builds | Compose sets them from `AGENTRUNTIME_PROXY` and `AGENTRUNTIME_NO_PROXY`. egress accepts only `http://` and `https://` proxies. |
+| `AGENTRUNTIME_TRUSTED_PROXIES` | caddy | Addresses whose `X-Forwarded-For` Caddy believes; it hands edge one client address |
+| `AGENTRUNTIME_REGISTRY`, `_VERSION`, `_CADDY_IMAGE`, `_GATEWAY_IMAGE` | Compose | Where the images come from. Defaults: this machine's own, `dev`, and the pinned public ones |
 | `AGENTRUNTIME_DB` | edge, admin commands | SQLite file, default `/data/agentruntime.db` |
 | `AGENTRUNTIME_MANAGER_URL` | edge, admin commands | Default `http://manager:8081` |
 | `AGENTRUNTIME_IDLE_TIMEOUT` | edge | Go duration, default `15m` |
 | `AGENTRUNTIME_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | edge | Company login. All or none; the issuer starts with `https://`. |
 | `AGENTRUNTIME_PERSONAL_INSTANCES` | edge | `on` or `off` (default): a first company login makes a personal instance. Needs company login. |
 | `AGENTRUNTIME_LOCAL_LOGIN` | edge | `on` (default) or `off`: password logins. `off` needs company login. |
-| `AGENTRUNTIME_INSTANCE_IMAGE` | manager | Default `agentruntime-instance:dev` |
+| `AGENTRUNTIME_INSTANCE_IMAGE` | manager | Default `agentruntime-instance:dev`, with registry and version if set |
 | `AGENTRUNTIME_MAX_RUNNING` | manager | Default `20` |
 | `AGENTRUNTIME_INSTANCE_MEMORY_MB`, `_CPUS`, `_PIDS` | manager | Defaults `4096`, `2`, `1024` |
 | `AGENTRUNTIME_SUBNET_POOL` | manager | Default `10.200.0.0/16`, cut into `/29` networks |
@@ -41,6 +45,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 - Everything the manager makes carries the label `agentruntime.instance=<id>`.
 - The manager attaches `edge` and `egress` to every running instance's network, repairs that when either was recreated, and detaches them when the instance stops.
 - Instances can reach `edge:8080`. `edge` answers the portal host only to the address that the name `caddy` resolves to, and only from there believes `X-Forwarded-For`. Everyone else gets 404 there. Instance hosts need their session cookie from anywhere.
+- With a company proxy, `egress` still refuses other ports, private addresses, names that resolve to one here, single-label names and numeric spellings of addresses. A name that does not resolve here goes to the proxy, which then decides. Names in `NO_PROXY` are connected directly and must resolve to public addresses.
 - **The manager is as powerful as root on the server,** because it has the Docker socket. It also mounts the key volume read-only, to learn each instance's provider, so it can read every named AI key. Treat it as trusted with everything.
 
 ## Manager API

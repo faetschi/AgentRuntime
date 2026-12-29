@@ -507,6 +507,73 @@ Caddy does not notice changed files. After every replacement, also of a company 
 docker exec agentruntime-caddy caddy reload --config /etc/caddy/Caddyfile --force
 ```
 
+### Company network
+
+Two different things are often both called "the proxy". Set only what your network has.
+
+**On the way in:** people reach this server through a company firewall, load balancer or reverse proxy. That one must
+
+- send `ai.company.com` and `*.ai.company.com` to this server's HTTPS port, and keep the name people typed (the `Host` header),
+- speak HTTPS to this server too, and trust its [certificate](#certificate),
+- let WebSockets through, not hold answers back (buffering), and not cut quiet connections after less than a few minutes,
+- pass on the caller's address in `X-Forwarded-For`. Name the proxy's own addresses, or everyone counts as one person when logins are limited:
+
+```bash
+AGENTRUNTIME_TRUSTED_PROXIES="10.1.2.3 10.1.2.4"
+```
+
+If people use port 443 but the proxy reaches this server on another one, leave `AGENTRUNTIME_HTTPS_PORT` alone and set `AGENTRUNTIME_HTTPS_LISTEN=8443`. A firewall that only passes connections on needs none of this. A login page of the proxy's own in front of AgentRuntime is not tested.
+
+**On the way out:** this server has no direct internet access, only through a proxy.
+
+```bash
+AGENTRUNTIME_PROXY=http://proxy.company.com:8080       # or http://user:password@...; write special characters as %40
+AGENTRUNTIME_NO_PROXY=.company.com,10.0.0.0/8          # your own domains and networks
+```
+
+- It is used for company login, AI providers, everything instances do on the internet, and the downloads while building images. Instances never see the proxy's password.
+- **List your own domains in `AGENTRUNTIME_NO_PROXY`.** `egress` keeps instances away from the company network. If this server can't look a name up, it leaves that name to the proxy, and most proxies can reach internal systems. Names on the list stay blocked for instances. Better still, have the proxy refuse internal targets for this server.
+- The proxy must allow `CONNECT` to port 443. If only certain sites are allowed, start with the AI provider and the company login. Agents also want GitHub, npm, PyPI and the like.
+- Passwords work as "Basic". For a proxy that wants a Windows login (NTLM, Kerberos), have this server let through by its address, or run a small relay such as `cntlm`.
+- **AI gateway:** at each provider, set the proxy type to **Environment** (Edit Provider Config → Proxy). It accepts a provider address of your own only if this server can look the name up; if not, add it under `extra_hosts` in a Compose file of your own. Its price list is loaded without the proxy unless you also set it under Config → Proxy. We have not tested that page.
+- **Docker itself** downloads base images and needs its own setting, in `/etc/docker/daemon.json`, then `sudo systemctl restart docker`:
+
+```json
+{ "proxies": { "http-proxy": "http://proxy.company.com:8080", "https-proxy": "http://proxy.company.com:8080", "no-proxy": "localhost,127.0.0.1,.company.com" } }
+```
+
+If the proxy re-signs HTTPS, also set up the [company certificate authority](#company-certificate-authority).
+
+### Images from a registry
+
+By default the images are built on the server and stay there. With a registry such as Harbor, one machine builds them and servers only download them. The server then needs no internet access for building.
+
+In `.env` on both machines, after `docker login harbor.company.com`:
+
+```bash
+AGENTRUNTIME_REGISTRY=harbor.company.com/agentruntime/     # ends with a slash
+AGENTRUNTIME_VERSION=2026-12-29                            # a new one for every build
+```
+
+On the machine that builds, with your certificate already in `deploy/ca`:
+
+```bash
+docker compose -f deploy/docker-compose.yml --env-file .env build
+docker compose -f deploy/docker-compose.yml --env-file .env push edge instance
+```
+
+On the server, instead of the start command:
+
+```bash
+docker compose -f deploy/docker-compose.yml --env-file .env pull
+docker compose -f deploy/docker-compose.yml --env-file .env up -d --no-build --wait
+```
+
+- The server still needs this repository, at the same version, for the Compose file and settings.
+- **Run `pull` first, every time.** The manager starts instances only from images that are already on the server.
+- Caddy and the AI gateway still come from Docker Hub. To take them from your registry too, copy them there and set `AGENTRUNTIME_CADDY_IMAGE` and `AGENTRUNTIME_GATEWAY_IMAGE`. The pinned versions are in `deploy/docker-compose.yml`.
+- The images hold your company's certificates but no secrets. Keep the project in the registry private anyway.
+
 ### Company certificate authority
 
 Many companies sign internal certificates themselves, or open and re-sign all HTTPS traffic in their firewall. Whatever doesn't know that authority then fails with `certificate signed by unknown authority`. Trusting it on the server is not enough: containers have their own lists.
@@ -533,7 +600,6 @@ docker restart agentruntime-gateway      # only if you use the AI gateway
 - To replace or remove one, change the folder and run the same commands.
 - **Two places are outside AgentRuntime.** Docker itself downloads the base images, so if the firewall re-signs that traffic, the server must trust the authority too. On Ubuntu and Debian: copy the file to `/usr/local/share/ca-certificates/` with the ending `.crt`, run `sudo update-ca-certificates`, then `sudo systemctl restart docker`. And people's browsers must trust the authority of the [certificate](#certificate) you use, which company computers normally do.
 - Programs with a fixed list of their own, such as Java or a browser inside an instance, need their own setting.
-- A company proxy that must be used for all internet access is not supported yet.
 
 ### Disk
 
@@ -579,6 +645,7 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 
 | You see | Likely cause |
 |---|---|
+| `the company proxy answered 407` or `403` in the egress log | 407: wrong or missing password in `AGENTRUNTIME_PROXY`. 403: the proxy doesn't allow that site. |
 | `certificate signed by unknown authority`, `self-signed certificate in certificate chain` or `unable to get local issuer certificate` | Your company's authority is missing, see [Company certificate authority](#company-certificate-authority) |
 | "The instance is not available right now" | See the manager's log. Often the instance image wasn't built. |
 | "Too many instances are running" | Raise `AGENTRUNTIME_MAX_RUNNING` or stop one |

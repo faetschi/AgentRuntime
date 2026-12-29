@@ -45,7 +45,7 @@ func testGateway(t *testing.T, ada *person) {
 		if name == "office" { // an OpenAI-compatible server of one's own; closed until it says which routes
 			custom = `,"custom_provider_config":{"base_provider_type":"openai"},"passthrough":{"allowed_routes":[{"methods":["POST"],"path":"/v1/chat/completions"}]}`
 		}
-		gatewayAPI(t, "POST", "/api/providers", `{"provider":"`+name+`","network_config":{"base_url":"https://fakeai:8000`+path+`","allow_private_network":true}`+custom+`}`)
+		gatewayAPI(t, "POST", "/api/providers", `{"provider":"`+name+`","network_config":{"base_url":"https://fakeai:8000`+path+`","allow_private_network":true},"proxy_config":{"type":"environment"}`+custom+`}`)
 		gatewayAPI(t, "POST", "/api/providers/"+name+"/keys", `{"name":"e2e-`+name+`","value":"real-provider-key","models":["*"],"weight":1}`)
 	}
 	virtualKey := func(name, dollars string) string {
@@ -92,6 +92,11 @@ func testGateway(t *testing.T, ada *person) {
 	for _, m := range [][2]string{{"Anthropic", "claude-sonnet-4-6"}, {"OpenAI", "gpt-5.4"}, {"Google", "gemini-2.5-pro"}, {"gw-office", "local-model"}} {
 		if out, err := turn(m[0], m[1], "hello-from-it"); err != nil {
 			t.Errorf("%s: %s", m[1], out)
+		}
+	}
+	for _, name := range []string{"egress", "gateway"} {
+		if out, err := docker("", "exec", "agentruntime-"+name, "wget", "-T", "5", "-qO-", "--no-check-certificate", "https://fakeai:8000/v1/models"); err == nil {
+			t.Errorf("%s has a way around the company proxy: %s", name, out)
 		}
 	}
 	for _, secret := range []string{team, "real-provider-key"} {

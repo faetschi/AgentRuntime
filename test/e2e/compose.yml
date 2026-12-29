@@ -1,4 +1,4 @@
-# Added to deploy/docker-compose.yml by the end-to-end test.
+# Added to deploy/docker-compose.yml by the end-to-end test: a company network whose only way out is a proxy.
 services:
   edge:
     environment:
@@ -6,6 +6,9 @@ services:
   egress:
     environment:
       AGENTRUNTIME_OPENCODE_URL: https://fakeai:8000
+  gateway:
+    networks: !override [gateway, gateway-page]
+    extra_hosts: ["fakeai:192.0.2.1"] # it only accepts addresses it can look up; this one leads nowhere
   fakeai:
     image: node:26-bookworm-slim
     command: [node, /fakeai.mjs]
@@ -13,4 +16,18 @@ services:
     environment:
       FAKEAI_CERT: ${FAKEAI_CERT}
       FAKEAI_KEY: ${FAKEAI_KEY}
-    networks: [outbound, gateway]
+    networks: [world]
+  company-proxy:
+    image: node:26-bookworm-slim
+    command: [node, /proxy.mjs]
+    volumes: [../test/e2e/proxy.mjs:/proxy.mjs:ro]
+    networks: [world, outbound, gateway]
+networks:
+  world:
+  outbound:
+    internal: true
+  gateway:
+    internal: true
+  gateway-page: # a published port needs a network that is not internal; without masquerading it has no way out either
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"

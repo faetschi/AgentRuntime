@@ -42,7 +42,8 @@ type egress struct {
 	reverse  func(ctx context.Context, ip string) ([]string, error)
 	dial     dialFunc // public addresses only
 	aiDial   dialFunc // for OpenCode, which tests replace
-	gateway  dialFunc // unchecked, as the gateway is private; only ever dials gatewayURL
+	raw      dialFunc // unchecked: only for gatewayURL and the company proxy
+	parent   parentFunc
 
 	// What one instance may have at a time, so that it can't take the service from the others.
 	tunnels, requests, buffered limiter
@@ -60,7 +61,8 @@ func newEgress(secret keys.Secret, aiKeys aikeys.Store, upstreamOverride string,
 	e := &egress{
 		secret: secret, keys: aiKeys, idle: tunnelIdle,
 		lookup: lookup, reverse: net.DefaultResolver.LookupAddr,
-		dial: publicDialer(lookup, dial), gateway: dial, names: map[netip.Addr]name{},
+		dial: publicDialer(lookup, dial), raw: dial, names: map[netip.Addr]name{},
+		parent:   func(*http.Request) (*url.URL, error) { return nil, nil },
 		tunnels:  limiter{max: maxTunnels},
 		requests: limiter{max: maxRequests},
 		buffered: limiter{max: maxBuffered},
@@ -94,6 +96,9 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if e.parent, err = fromEnvironment(os.Getenv); err != nil {
+		return err
+	}
 	servers := []*http.Server{server(proxyAddr, e.proxy()), server(aiAddr, e.ai())}
 	failed := make(chan error, len(servers))
 	for _, s := range servers {
@@ -103,7 +108,7 @@ func Run(ctx context.Context) error {
 		}
 		go func() { failed <- s.Serve(&limitListener{Listener: l, conns: limiter{max: maxConns}}) }()
 	}
-	slog.Info("egress listening", "proxy", proxyAddr, "ai", aiAddr, "companyKey", company.Secret != "")
+	slog.Info("egress listening", "proxy", proxyAddr, "ai", aiAddr, "companyKey", company.Secret != "", "companyProxy", os.Getenv("HTTPS_PROXY") != "")
 	select {
 	case err = <-failed:
 	case <-ctx.Done():
@@ -161,8 +166,9 @@ func fail(w http.ResponseWriter, log *slog.Logger, err error) {
 type logKey struct{}
 
 func (e *egress) proxy() http.Handler {
+	check := func(ctx context.Context, hostport string) error { return checkName(ctx, e.lookup, hostport) }
 	forward := &httputil.ReverseProxy{
-		Transport:     transport(e.dial),
+		Transport:     e.transport(e.dial, check),
 		FlushInterval: -1,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.Out.URL.RawQuery = r.In.URL.RawQuery
@@ -203,7 +209,7 @@ func (e *egress) proxy() http.Handler {
 }
 
 func (e *egress) tunnel(w http.ResponseWriter, r *http.Request, log *slog.Logger) {
-	up, err := e.dial(r.Context(), "tcp", r.URL.Host)
+	up, err := e.dialTunnel(r.Context(), r.URL.Host)
 	if err != nil {
 		fail(w, log, err)
 		return
@@ -386,7 +392,7 @@ func (e *egress) isContainer(ctx context.Context, instance string, addr netip.Ad
 }
 
 func (e *egress) ai() http.Handler {
-	openCode, direct, private := transport(e.aiDial), transport(e.dial), transport(e.gateway)
+	openCode, direct, private := e.transport(e.aiDial, nil), e.transport(e.dial, nil), http.RoundTripper(transport(e.raw))
 	gateway, err := url.Parse(gatewayURL)
 	if err != nil {
 		panic(err)
