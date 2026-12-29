@@ -156,7 +156,7 @@ A member's role is stored in AgentRuntime and passed to Pi Roam at sign-in. Pi R
 
 ### The approval gate (4-eyes)
 
-> **Update, 2026-12-29:** a prototype showed that approvals can control what agents do, but **do not protect members from each other**: terminals, the file browser and add-on tool servers never ask. The recommended replacement for `guarded` is in [docs/proposals/shared-instances.md](docs/proposals/shared-instances.md) and waits for the owner's decision. The rest of this section is the earlier idea.
+> **Update, 2026-12-29:** a prototype showed that approvals can control what agents do, but **do not protect members from each other**: terminals, the file browser and add-on tool servers never ask. The recommended replacement for `guarded` is in [docs/proposals/shared-instances.md](docs/proposals/shared-instances.md). Decided: personal instances for now, department instances later. Nothing we build until then may assume that an instance has only one member. The rest of this section is the earlier idea.
 
 Pi Roam lets a plugin pause an agent's action, ask a person, and continue or refuse based on the answer. It ships a working example (`rc-approvals`). Ours follows these rules:
 
