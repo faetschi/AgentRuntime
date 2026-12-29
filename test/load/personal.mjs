@@ -8,7 +8,7 @@ const t0 = Date.now();
 const secs = () => Math.round((Date.now() - t0) / 1000);
 const log = (...a) => console.log(String(secs()).padStart(5), ...a);
 const between = (a, b) => a + Math.random() * (b - a);
-const stats = { opens: [], waits: [], refused: {}, tasks: [], taskErrors: {}, stoppedUnderThem: 0, neverIn: [] };
+const stats = { opens: [], waits: [], refused: {}, tasks: [], taskErrors: {}, stoppedUnderThem: 0, waitingAtTheEnd: [], gotIn: new Set() };
 const count = (o, k) => (o[k] = (o[k] ?? 0) + 1);
 const end = () => secs() >= TOTAL;
 
@@ -37,11 +37,12 @@ async function life({ p, id }, i) {
 			try {
 				await within(200, "open", () => p.open(id));
 				stats.opens.push(Date.now() - started);
+				stats.gotIn.add(p.name);
 				break;
 			} catch (e) {
 				refused++;
 				count(stats.refused, String(e.message).replace(/pp\d+/g, "X").slice(0, 80));
-				if (end()) return void stats.neverIn.push(p.name);
+				if (end()) return void stats.waitingAtTheEnd.push(p.name);
 				await sleep(30_000);
 			}
 		}
@@ -95,7 +96,7 @@ log("running at the end:", await running());
 const edgeLog = await new Promise((resolve) => import("node:child_process").then(({ execFile }) =>
 	execFile("docker", ["logs", "--since", new Date(t0).toISOString(), "agentruntime-edge"], { maxBuffer: 1 << 26 }, (e, o, err) => resolve(o + err))));
 console.log(JSON.stringify({
-	people: N, peakRunning: peak, opens: summary(stats.opens), refused: stats.refused, waitedSeconds: summary(stats.waits), neverIn: stats.neverIn,
+	people: N, gotInAtLeastOnce: stats.gotIn.size, peakRunning: peak, opens: summary(stats.opens), refused: stats.refused, waitedSeconds: summary(stats.waits), waitingAtTheEnd: stats.waitingAtTheEnd,
 	tasks: summary(stats.tasks), taskErrors: stats.taskErrors, tabStoppedUnderThem: stats.stoppedUnderThem, idleStops: (edgeLog.match(/stopped: idle/g) ?? []).length,
 	dropped: results.dropped,
 }, null, 1));
