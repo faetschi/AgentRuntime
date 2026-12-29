@@ -371,6 +371,22 @@ func TestIntegration(t *testing.T) {
 	if s, _ := api.Status(ctx, a); s.State != managerapi.Running {
 		t.Errorf("not running again after backup: %+v", s)
 	}
+	programs := func() int {
+		t.Helper()
+		s, err := api.StatusWithWorkers(ctx, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Programs
+	}
+	if n := programs(); n != 0 {
+		t.Errorf("%d programs in an unused instance", n)
+	}
+	sh(an, "sleep 300 >/dev/null 2>&1 &")
+	if n := programs(); n != 1 {
+		t.Errorf("%d programs with one left running", n)
+	}
+
 	// a full backup volume: a clear refusal, nothing half-written, and the instance runs again
 	small := m.backupVolume + "-small"
 	if _, err := docker.VolumeCreate(ctx, client.VolumeCreateOptions{Name: small, Driver: "local",

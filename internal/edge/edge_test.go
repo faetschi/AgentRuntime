@@ -39,11 +39,12 @@ type fakeManager struct {
 	lists                int
 	backupErr            error
 	max                  int // if set, so many may run
+	programs             int
 }
 
 func (m *fakeManager) status(id string) managerapi.Status {
 	if at, ok := m.running[id]; ok {
-		return managerapi.Status{ID: id, State: managerapi.Running, StartedAt: at, Workers: m.workers}
+		return managerapi.Status{ID: id, State: managerapi.Running, StartedAt: at, Workers: m.workers, Programs: m.programs}
 	}
 	return managerapi.Status{ID: id, State: managerapi.Stopped}
 }
@@ -729,6 +730,9 @@ func TestRoomForTheNext(t *testing.T) {
 	v.manager.set(func() { v.manager.workers = -1 })
 	refused("its workers can't be read")
 	v.manager.set(func() { v.manager.workers = 0 })
+	v.manager.set(func() { v.manager.programs = 1 })
+	refused("a program is running")
+	v.manager.set(func() { v.manager.programs = 0 })
 	c := &conn{cancel: func() {}}
 	i := v.e.instance("legal")
 	v.e.mu.Lock()

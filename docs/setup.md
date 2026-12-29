@@ -440,7 +440,7 @@ This plans 1 GB per instance for real work. Measured on 2026-12-29: 20 running i
 
 `AGENTRUNTIME_MAX_RUNNING` is 20 by default. Set it to fit your server: at the limit, opening another instance stops the one that has been unused for longest. That happens only if nobody has it open and nothing runs in it. If there is none, the person is asked to try again later.
 
-So count everyone who has a tab open, also a forgotten one, plus those who finished an agent task in the last five minutes: Pi Roam keeps its program running that long.
+So count everyone who has a tab open, also a forgotten one, plus running agent tasks, open terminals and programs left running.
 
 ## A real server
 

@@ -381,7 +381,7 @@ func (e *edge) unusedLocked(i *instance) bool {
 }
 
 // makeRoom stops the instance that was unused for longest, before its idle timeout: someone is waiting for its place.
-// Nobody is connected to it and nothing runs in it.
+// Nobody is connected to it and nothing runs in it, also no terminal, which the idle timeout does not look at.
 func (e *edge) makeRoom(ctx context.Context) bool {
 	all, err := e.store.Instances()
 	if err != nil {
@@ -417,7 +417,7 @@ func (e *edge) makeRoom(ctx context.Context) bool {
 			continue
 		}
 		status, err := e.manager.StatusWithWorkers(ctx, c.id)
-		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && e.unused(c.i) &&
+		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && status.Programs == 0 && e.unused(c.i) &&
 			e.stopUnused(ctx, c.i, c.id, "to make room")
 		c.i.mu.Unlock()
 		if stopped {

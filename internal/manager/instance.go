@@ -351,7 +351,7 @@ func (m *manager) removeContainer(ctx context.Context, id string) error {
 }
 
 func (m *manager) status(ctx context.Context, id string, workers bool) (managerapi.Status, error) {
-	s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1}
+	s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1, Programs: -1}
 	c, err := m.instance(ctx, id)
 	if err != nil || !running(c) {
 		return s, err
@@ -366,6 +366,11 @@ func (m *manager) status(ctx context.Context, id string, workers bool) (managera
 	}
 	if s.Workers < 0 {
 		slog.Warn("cannot read workers", "instance", id, "exit", code, "error", err)
+	}
+	if top, err := m.docker.ContainerTop(ctx, c.ID, client.ContainerTopOptions{}); err != nil {
+		slog.Warn("cannot list programs", "instance", id, "error", err)
+	} else {
+		s.Programs = max(0, len(top.Processes)-2) // without Docker's init and Pi Roam itself
 	}
 	return s, nil
 }
@@ -543,7 +548,7 @@ func (m *manager) list(ctx context.Context) (map[string]managerapi.Status, error
 	out := make(map[string]managerapi.Status, len(list.Items))
 	for _, c := range list.Items {
 		id := c.Labels[labelInstance]
-		s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1}
+		s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1, Programs: -1}
 		if c.State == container.StateRunning {
 			s.State = managerapi.Running
 		}
