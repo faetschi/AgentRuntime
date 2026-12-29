@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -25,10 +26,16 @@ func key(cmd string, args []string) error {
 		flags := flag.NewFlagSet("key add", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		flags.StringVar(&k.Provider, "provider", aikeys.OpenCode, "")
+		gateway := flags.Bool("gateway", false, "")
+		flags.Func("use", "", func(v string) error { k.Use = append(k.Use, v); return nil })
 		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
 			return Usage()
 		}
-		secret, err := readSecret("API key: ")
+		prompt := "API key: "
+		if *gateway {
+			k.Provider, prompt = aikeys.Gateway, "Virtual key of the gateway: "
+		}
+		secret, err := readSecret(prompt)
 		if err != nil {
 			return err
 		}
@@ -50,7 +57,7 @@ func key(cmd string, args []string) error {
 		}
 		fmt.Fprintf(stdout, "Instance %s now uses: %s\n", args[0], args[1])
 		// The default key's presence is not known here, so moving from or to it counts as a change.
-		if had != has || before.Provider != after.Provider || args[1] == aikeys.Default {
+		if had != has || before.Provider != after.Provider || !slices.Equal(before.Use, after.Use) || args[1] == aikeys.Default {
 			fmt.Fprintln(stdout, "If it is running, stop it and open it again, so it shows the right models.")
 		}
 		return nil
@@ -62,7 +69,11 @@ func key(cmd string, args []string) error {
 		table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(table, "KEY\tPROVIDER\tINSTANCES")
 		for _, e := range list {
-			fmt.Fprintf(table, "%s\t%s\t%s\n", e.Name, cmp.Or(e.Provider, "-"), cmp.Or(strings.Join(e.Instances, ", "), "-"))
+			provider := cmp.Or(e.Provider, "-")
+			if len(e.Use) > 0 {
+				provider += " (" + strings.Join(e.Use, ", ") + ")"
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\n", e.Name, provider, cmp.Or(strings.Join(e.Instances, ", "), "-"))
 		}
 		fmt.Fprintf(table, "%s\t\tall others (OPENCODE_API_KEY, if set)\n", aikeys.Default)
 		return table.Flush()

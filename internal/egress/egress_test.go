@@ -520,6 +520,62 @@ func TestAIKeyPerInstance(t *testing.T) {
 	}
 }
 
+// A gateway key goes to the one gateway address, on its passthrough routes, and only there.
+func TestAIGateway(t *testing.T) {
+	logs := captureLogs(t)
+	var got *http.Request
+	e, f := setup(t, realKey, "", func(w http.ResponseWriter, r *http.Request) { got = r })
+	base, token := aiServer(t, e), secret.LLMToken("it")
+	if err := errors.Join(e.keys.Set("legal", aikeys.Key{Provider: aikeys.Gateway, Secret: "sk-bf-virtual", Use: []string{"openai"}}), e.keys.Assign("it", "legal")); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"/gateway/anthropic/v1/messages?beta=true":                 "/anthropic_passthrough/v1/messages?beta=true",
+		"/gateway/anthropic/v1/messages/count_tokens":              "/anthropic_passthrough/v1/messages/count_tokens",
+		"/gateway/openai/chat/completions":                         "/openai_passthrough/v1/chat/completions",
+		"/gateway/openai/responses":                                "/openai_passthrough/v1/responses",
+		"/gateway/google/models/g-1:streamGenerateContent?alt=sse": "/genai_passthrough/v1beta/models/g-1:streamGenerateContent?alt=sse",
+	} {
+		got, f.dialed = nil, nil
+		status, answer := send(t, base, "POST", path, "x-api-key", token, "x-model-provider", "office", "x-bf-vk", "sk-bf-other", "x-bf-direct-key", "1")
+		if status != 200 || got == nil || got.URL.RequestURI() != want || got.Host != "agentruntime-gateway:8080" {
+			t.Fatalf("%s: %d %s %+v", path, status, answer, got)
+		}
+		if got.Header.Get("X-Api-Key") != "sk-bf-virtual" || got.Header.Get("X-Model-Provider") != "office" || got.Header.Get("X-Bf-Vk") != "" || got.Header.Get("X-Bf-Direct-Key") != "" {
+			t.Errorf("%s: %v", path, got.Header)
+		}
+		if len(f.dialed) > 1 || len(f.dialed) == 1 && f.dialed[0] != "agentruntime-gateway:8080" {
+			t.Errorf("dialed %v", f.dialed)
+		}
+	}
+	got = nil
+	for _, path := range []string{
+		"/gateway", "/gateway/v1/messages", "/gateway/anthropic/v1/organizations", "/gateway/anthropic/v1/messages/batches",
+		"/gateway/openai/files", "/gateway/openai/responses/resp_1", "/gateway/google/models/g:batchGenerateContent",
+		"/gateway/api/governance/virtual-keys", "/gateway/openai/responses/../files",
+	} {
+		if status, _ := send(t, base, "POST", path, "x-api-key", token); status != 404 || got != nil {
+			t.Errorf("%s: %d", path, status)
+		}
+	}
+	if status, _ := send(t, base, "GET", "/gateway/openai/responses", "x-api-key", token, "Upgrade", "websocket"); status != 404 || got != nil {
+		t.Error("a WebSocket got through", status)
+	}
+	// The gateway's private address is still closed to the general proxy, and another key's provider to this one.
+	if status, _ := send(t, base, "POST", "/opencode/responses", "x-api-key", token); status != 503 || got != nil {
+		t.Error(status)
+	}
+	f.names["agentruntime-gateway"] = []string{"172.20.0.5"}
+	client, _ := proxyClient(t, e)
+	res, err := client.Get("http://agentruntime-gateway/")
+	if err != nil || res.StatusCode != 403 {
+		t.Error("the proxy reached the gateway", err)
+	}
+	if strings.Contains(logs.String(), "sk-bf-") {
+		t.Error("the log shows a key")
+	}
+}
+
 // Without the override the AI client goes through the address check like everyone else.
 func TestAIDialsPublicOnly(t *testing.T) {
 	captureLogs(t)

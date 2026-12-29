@@ -101,10 +101,38 @@ services:
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
       AGENTRUNTIME_OPENCODE_PLAN: ${AGENTRUNTIME_OPENCODE_PLAN:-zen}
     volumes: [keys:/keys]
-    networks: [outbound]
+    networks: [outbound, gateway]
     healthcheck:
       <<: *health
       test: [CMD, wget, -qO, /dev/null, "http://127.0.0.1:3129/healthz"]
+
+  # Optional (--profile gateway): the AI gateway Bifrost, for budgets, model lists, costs and a request log.
+  # Only egress is on its network. Its web page is published on the server's own address only.
+  gateway:
+    <<: *hardened
+    profiles: [gateway]
+    image: maximhq/bifrost:v2.10.0@sha256:b10c0e416b5f893f12e9349bd6468cb9e98fd9c2ca24fdeaa1799c6c117b47fc
+    container_name: agentruntime-gateway
+    # Refuses to start without real secrets; there are no defaults.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        [ $${#BIFROST_ADMIN_PASSWORD} -ge 16 ] && [ $${#BIFROST_ENCRYPTION_KEY} -ge 32 ] ||
+        { echo "set AGENTRUNTIME_GATEWAY_PASSWORD (16+ characters) and AGENTRUNTIME_GATEWAY_KEY (32+) in .env"; exit 1; };
+        exec /app/docker-entrypoint.sh /app/main
+    environment:
+      BIFROST_ADMIN_USERNAME: admin
+      BIFROST_ADMIN_PASSWORD: ${AGENTRUNTIME_GATEWAY_PASSWORD:-}
+      BIFROST_ENCRYPTION_KEY: ${AGENTRUNTIME_GATEWAY_KEY:-}
+      GOMEMLIMIT: 1GiB
+    mem_limit: 1536m
+    volumes:
+      - gateway-data:/app/data
+      - ./gateway/config.json:/app/data/config.json:ro
+    ports:
+      - "127.0.0.1:${AGENTRUNTIME_GATEWAY_PORT:-8090}:8080"
+    networks: [gateway]
 
   # Only built: the manager creates the instances from this image.
   instance:
@@ -120,10 +148,12 @@ networks:
   control:
     internal: true
   outbound:
+  gateway:
 
 volumes:
   data:
   keys:
+  gateway-data:
   caddy-data:
   caddy-config:
   caddy-certs:

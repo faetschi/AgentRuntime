@@ -2,6 +2,7 @@ package manager
 
 import (
 	"archive/tar"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -130,6 +131,22 @@ func TestSpecAndFiles(t *testing.T) {
 	}
 	if len(files("legal")) != 2 || len(files("it")) != 3 || !strings.Contains(files("it")[2].content, "egress:3129/opencode-go") {
 		t.Error("models.json does not follow the instance's AI key")
+	}
+
+	if err := errors.Join(
+		m.aiKeys.Set("team", aikeys.Key{Provider: aikeys.Gateway, Secret: "sk-bf-virtual", Use: []string{"anthropic", "azure/gpt-x", "azure/gpt-y"}}),
+		m.aiKeys.Assign("legal", "team"),
+	); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"providers":{"anthropic":{"baseUrl":"http://egress:3129/gateway/anthropic","apiKey":"!cat /run/agentruntime/llm-token"},` +
+		`"gw-azure":{"baseUrl":"http://egress:3129/gateway/openai","api":"openai-completions","apiKey":"!cat /run/agentruntime/llm-token",` +
+		`"headers":{"x-model-provider":"azure"},"models":[{"id":"gpt-x"},{"id":"gpt-y"}]}}}` + "\n"
+	if got := files("legal")[2].content; got != want {
+		t.Error("models.json for a gateway key:", got)
+	}
+	if err := m.aiKeys.Assign("legal", aikeys.None); err != nil {
+		t.Fatal(err)
 	}
 
 	r, err := archive(files("it"))

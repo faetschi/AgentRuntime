@@ -27,6 +27,7 @@ const usage = `usage:
   agentruntime member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 in the egress container:
   agentruntime key add <name> [--provider opencode|opencode-go|anthropic] | remove <name> | list
+  agentruntime key add <name> --gateway --use anthropic|openai|google|<gateway provider>/<model> [--use …]
   agentruntime key assign <instance> <name>|default|none`
 
 var (

@@ -1,0 +1,122 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	gatewayPort     = "8091"
+	gatewayPassword = "e2e-only-gateway-password"
+)
+
+// gatewayAPI is what the gateway's web page calls, at the server's own address.
+func gatewayAPI(t *testing.T, method, path, body string) string {
+	t.Helper()
+	req, err := http.NewRequest(method, "http://127.0.0.1:"+gatewayPort+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth("admin", gatewayPassword)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	out, _ := io.ReadAll(res.Body)
+	if res.StatusCode >= 300 {
+		t.Fatalf("%s %s: %d %.400s", method, path, res.StatusCode, out)
+	}
+	return string(out)
+}
+
+// testGateway sets up providers and two virtual keys as an admin would, and lets the agent in "it" work with them.
+func testGateway(t *testing.T, ada *person) {
+	for name, path := range map[string]string{"anthropic": "", "openai": "", "gemini": "/v1beta", "office": ""} {
+		custom := ""
+		if name == "office" { // an OpenAI-compatible server of one's own; closed until it says which routes
+			custom = `,"custom_provider_config":{"base_provider_type":"openai"},"passthrough":{"allowed_routes":[{"methods":["POST"],"path":"/v1/chat/completions"}]}`
+		}
+		gatewayAPI(t, "POST", "/api/providers", `{"provider":"`+name+`","network_config":{"base_url":"http://fakeai:8000`+path+`","allow_private_network":true}`+custom+`}`)
+		gatewayAPI(t, "POST", "/api/providers/"+name+"/keys", `{"name":"e2e-`+name+`","value":"real-provider-key","models":["*"],"weight":1}`)
+	}
+	virtualKey := func(name, dollars string) string {
+		var configs []string
+		for _, p := range []string{"anthropic", "openai", "gemini", "office"} {
+			configs = append(configs, `{"provider":"`+p+`","allowed_models":["*"],"key_ids":["*"],"weight":1}`)
+		}
+		var out struct {
+			Key struct{ Value string } `json:"virtual_key"`
+		}
+		answer := gatewayAPI(t, "POST", "/api/governance/virtual-keys", `{"name":"`+name+`","is_active":true,"calendar_aligned":true,`+
+			`"budgets":[{"max_limit":`+dollars+`,"reset_duration":"1M"}],"provider_configs":[`+strings.Join(configs, ",")+`]}`)
+		if err := json.Unmarshal([]byte(answer), &out); err != nil || !strings.HasPrefix(out.Key.Value, "sk-bf-") {
+			t.Fatalf("no virtual key: %v", err)
+		}
+		return out.Key.Value
+	}
+	key := func(stdin string, args ...string) {
+		t.Helper()
+		if out, err := docker(stdin, append([]string{"exec", "-i", "agentruntime-egress", "agentruntime", "key"}, args...)...); err != nil {
+			t.Fatal(out)
+		}
+	}
+	add := func(name, value string) {
+		key(value+"\n", "add", name, "--gateway", "--use", "anthropic", "--use", "openai", "--use", "google", "--use", "office/local-model")
+	}
+	team, poor := virtualKey("team", "100"), virtualKey("poor", "0.0005")
+	add("team-gateway", team)
+	add("poor-gateway", poor)
+	key("", "assign", "it", "team-gateway")
+	admin(t, "", "instance", "stop", "it")
+	token, ok := ada.open("it")
+	if !ok {
+		t.Fatal("cannot open it with a gateway key")
+	}
+	script, err := os.ReadFile("agent.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := func(provider, model, want string) (string, error) {
+		return docker(string(script), "exec", "-i", "-e", "PI_TOKEN="+token, "-e", "WANT="+want, "-e", "PROVIDER="+provider, "-e", "MODEL="+model, "ar-i-it", "node", "-")
+	}
+	// Anthropic Messages, OpenAI Responses, Gemini and Chat Completions.
+	for _, m := range [][2]string{{"Anthropic", "claude-sonnet-4-6"}, {"OpenAI", "gpt-5.4"}, {"Google", "gemini-2.5-pro"}, {"gw-office", "local-model"}} {
+		if out, err := turn(m[0], m[1], "hello-from-it"); err != nil {
+			t.Errorf("%s: %s", m[1], out)
+		}
+	}
+	for _, secret := range []string{team, "real-provider-key"} {
+		if out, err := inside("it", "grep -rqsF "+secret+" /proc/*/environ /run/agentruntime /etc/pi ~"); err == nil {
+			t.Error("a gateway secret is in the instance", out)
+		}
+	}
+	if out, err := inside("it", "curl -sf -m 5 --noproxy '*' http://agentruntime-gateway:8080/health || curl -sf -m 5 http://agentruntime-gateway:8080/health"); err == nil {
+		t.Error("the instance reaches the gateway directly:", out)
+	}
+	if out, err := docker("", "exec", "agentruntime-edge", "wget", "-T", "5", "-qO-", "http://agentruntime-gateway:8080/health"); err == nil {
+		t.Error("edge reaches the gateway:", out)
+	}
+	if logs := gatewayAPI(t, "GET", "/api/logs?limit=50", ""); !strings.Contains(logs, `"virtual_key_name":"team"`) {
+		t.Error("the request log doesn't name the team")
+	}
+	if out, _ := docker("", "exec", "agentruntime-gateway", "sh", "-c", "grep -l -a -F 'Run the check command' /app/data/*"); out != "" {
+		t.Error("a prompt is stored:", out)
+	}
+
+	// Same models, another budget: it takes effect with the next request. The tool call goes through and costs more
+	// than the budget, so the answer after it is refused with a message the person sees.
+	key("", "assign", "it", "poor-gateway")
+	if out, err := turn("Anthropic", "claude-sonnet-4-6", "hello-from-it"); err == nil || !strings.Contains(out, "Budget exceeded") {
+		t.Errorf("a reached budget: %v %s", err, out)
+	}
+	key("", "assign", "it", "default")
+}

@@ -21,6 +21,8 @@ const (
 	OpenCode   = "opencode"
 	OpenCodeGo = "opencode-go"
 	Anthropic  = "anthropic"
+	// Gateway is the optional AI gateway behind egress; the key's secret is a virtual key of it.
+	Gateway = "gateway"
 )
 
 // FromPlan is the provider for the value of AGENTRUNTIME_OPENCODE_PLAN.
@@ -47,7 +49,12 @@ const Dir = "/keys"
 type Key struct {
 	Provider string `json:"provider"`
 	Secret   string `json:"secret"`
+	// Use is what a gateway key offers in an instance: anthropic, openai, google, or <gateway provider>/<model>
+	// for an OpenAI-compatible one.
+	Use []string `json:"use,omitempty"`
 }
+
+var validUse = regexp.MustCompile(`^(anthropic|openai|google|[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?/[A-Za-z0-9._:/@+-]{1,100})$`)
 
 type file struct {
 	Keys      map[string]Key    `json:"keys"`
@@ -123,8 +130,11 @@ func (s Store) Set(name string, k Key) error {
 	if !validName.MatchString(name) || name == Default || name == None {
 		return errors.New("a key name has 1 to 40 of a-z 0-9 -, starts and ends with a letter or digit, and is not default or none")
 	}
-	if k.Provider != OpenCode && k.Provider != OpenCodeGo && k.Provider != Anthropic {
+	if k.Provider != OpenCode && k.Provider != OpenCodeGo && k.Provider != Anthropic && k.Provider != Gateway {
 		return errors.New("the provider is opencode, opencode-go or anthropic")
+	}
+	if (k.Provider == Gateway) != (len(k.Use) > 0) || slices.ContainsFunc(k.Use, func(u string) bool { return !validUse.MatchString(u) }) {
+		return errors.New("a gateway key, and only it, needs --use anthropic, openai, google or <gateway provider>/<model>")
 	}
 	if k.Secret == "" || regexp.MustCompile(`[^!-~]`).MatchString(k.Secret) {
 		return errors.New("that is not an API key")
@@ -179,6 +189,7 @@ func (f file) users(name string) []string {
 type Entry struct {
 	Name, Provider string
 	Instances      []string
+	Use            []string
 }
 
 // List returns the keys, and instances with None.
@@ -189,10 +200,10 @@ func (s Store) List() ([]Entry, error) {
 	}
 	var out []Entry
 	for _, name := range slices.Sorted(maps.Keys(f.Keys)) {
-		out = append(out, Entry{name, f.Keys[name].Provider, f.users(name)})
+		out = append(out, Entry{name, f.Keys[name].Provider, f.users(name), f.Keys[name].Use})
 	}
 	if own := f.users(None); len(own) > 0 {
-		out = append(out, Entry{None, "", own})
+		out = append(out, Entry{Name: None, Instances: own})
 	}
 	return out, nil
 }
