@@ -143,7 +143,7 @@ Open <http://localhost:8090> and log in as `admin` with the password. Never publ
 
 ### Set it up
 
-1. **Providers:** add each provider with its real key. These keys live only in the gateway.
+1. **Providers** (Models → Model Providers → Add New Provider): add each provider, then **Add Key** with its real key. These keys live only in the gateway.
 
 | You want | In the gateway | `--use` |
 |---|---|---|
@@ -154,9 +154,14 @@ Open <http://localhost:8090> and log in as `admin` with the password. Never publ
 | OpenCode Zen | Custom provider named `zen`, OpenAI-compatible, address `https://opencode.ai/inference/openai` | `zen/<model>` |
 | Your own AI server or an existing LiteLLM | Custom provider, OpenAI-compatible, its address without `/v1`. On the company network, allow private network access for it | `<name>/<model>` |
 
-A custom provider also needs a **passthrough** allowed route: `POST /v1/chat/completions`. Without it, every request to it is refused. Name models and keys for a custom provider, and set its prices under pricing overrides.
+For a **custom provider** (last entry in the list, "Custom provider...", base format OpenAI), do this too, or every request to it is refused:
 
-2. **A virtual key per team:** choose its providers and models, and a monthly budget.
+- Open it and choose **Edit Provider Config**.
+- Open the **Passthrough** tab. On a normal screen it's hidden: click the number at the right end of the tabs to see the rest.
+- Set **Allowed routes** to **Custom** and add `POST` with `/v1/chat/completions`. Save.
+- Set its prices under Models → **Pricing Overrides**, or no budget applies to it.
+
+2. **A virtual key per team** (<http://localhost:8090/workspace/governance/virtual-keys> → Add Virtual Key): choose its providers and models, and a monthly budget.
 3. **Tell AgentRuntime:**
 
 ```bash
@@ -189,7 +194,7 @@ ChatGPT, Codex, Claude Pro or Max and Google AI Ultra are personal sign-ins, not
 ### Network, backup and updates
 
 - Instances, `edge` and the internet can't reach the gateway. Only `egress` is on its network.
-- The gateway has open internet access. **It can also reach your company network and, on a cloud server, the cloud's metadata address.** Only its admin can point it somewhere, so guard that password. On a cloud server, block the metadata address for containers.
+- The gateway has open internet access. **It can also reach your company network.** Only its admin can point it somewhere, so guard that password. According to its settings page, cloud metadata addresses are always blocked. We have not tested that.
 - It downloads prices and news from `getbifrost.ai`.
 - Back up its database together with `.env`:
 
