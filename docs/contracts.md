@@ -61,14 +61,18 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `GET /v1/instances` | Every instance that has a container, by ID, with one look at Docker; a missing one is stopped. No start time, no workers. |
 | `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers and of programs besides Pi Roam. |
 | `DELETE /v1/instances/{id}` | Removes container, network and the `/tmp` volume, keeps the data |
-| `GET /v1/usage?id=…&id=…[&soft=1]` | By ID, for each that has volumes: `{"home", "tmp", "busy"}`, each volume `{"used", "limit", "enforced"}`. Counts every file, at most 2 minutes, without waiting for other calls. `used` is -1 when not measured; with `soft` enforced volumes are not. `busy`: a call is going on, a backup or restore among them. |
+| `GET /v1/usage?id=…&id=…` | By ID, for each that has volumes: `{"home", "tmp", "busy"}`, each volume `{"used", "files", "limit", "enforced"}`. Counts every file, at most 2 minutes, without waiting for other calls. `used` (bytes) and `files` are -1 when not measured. Counting a volume ends with the first file over its limit, so then both are at least that. `busy`: a call is going on, a backup or restore among them. |
 | `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running. 503 `disk` when the disk is nearly full, 503 `restore` as explained below. |
 | `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content. 503 `restore` as explained below. |
-| `GET /v1/limits` | `{"maxRunning", "diskFree", "diskTotal"}`, bytes; both disk values 0 when not known |
+| `GET /v1/limits` | `{"maxRunning", "diskFree", "diskTotal", "filesFree", "filesTotal"}`: bytes, and how many files the disk has room for. Both values of a pair are 0 when not known; btrfs has no number of files. |
 
-"Nearly full" is less than 5% free, at most 5 GB. A restore keeps its state on the backup volume, as `.restore-<id>`, out of the instance's reach.
+"Nearly full" is less than 5% free, at most 5 GB, or less than 5% of the files the disk has room for, at most 655,360 (one for each 8 KB of 5 GB). On XFS, which makes room for files out of free space, that total shrinks as the disk fills, but stays far above the level until the free space is below the other level too, or files have used up the share of the disk they may take (25% up to 1 TB). A restore keeps its state on the backup volume, as `.restore-<id>`, out of the instance's reach.
 
-**Disk limit.** A volume is made with the driver option `size` where Docker can do that (XFS with `pquota`), and without it where Docker answers `no quota support`, and only then. An existing volume keeps what it was made with. Docker puts no limit on a volume that has the name of a limited one it had since it started, so `enforced` is read from the filesystem (`df` then shows the limit), and every `/tmp` volume gets a new name. Docker's `system df` leaves out volumes with options, so the manager counts with `du`, in a container `ar-du-…` (label `agentruntime.measure`) that sees the volumes' folders read-only. `limit` is the volume's own when enforced, else the setting.
+**Disk limit.** A volume is made with the driver option `size` where Docker can do that (XFS with `pquota`), and without it where Docker answers `no quota support`, and only then. An existing volume keeps what it was made with. Docker puts no limit on a volume that has the name of a limited one it had since it started, so `enforced` is read from the filesystem (`df` then shows the limit), and every `/tmp` volume gets a new name. Docker's `system df` leaves out volumes with options, so the manager counts the files itself, in a container `ar-du-…` (label `agentruntime.measure`, 1 GB of memory) that sees the volumes' folders read-only. `limit` is the volume's own when enforced, else the setting.
+
+A volume may hold one file for each 8 KB of `limit` (`managerapi.BytesPerFile`). Docker can't set that, so only `edge` acts on it, as below. 8 KB is less than files take on average, measured on disk: 10 KB in `node_modules`, 14 to 17 KB for Go, Python and the whole instance image. So normal work reaches the size first.
+
+XFS counts by project ID, and a new file gets its folder's. A file's owner may change both with `ioctl`, so instances may not (see Hardening), and `edge` goes by what was counted, also for an enforced volume.
 
 A restore that was cut off is finished when the manager starts, and before the instance is next started, backed up or restored. While that fails, those calls answer 503 `restore`: half restored data is never opened. Other instances are not affected. The restore's helper container, `ar-h-<id>`, is what tells of it, so it stays until the data is whole. An unfinished backup is deleted.
 
@@ -86,7 +90,7 @@ Written into the container before it starts, owned by root, readable by all, not
 
 Environment: `AGENTRUNTIME_INSTANCE=<id>`, `HTTP_PROXY` and `HTTPS_PROXY` (and lower case) `=http://egress:3128`, `NO_PROXY=localhost,127.0.0.1,egress`, `NODE_USE_ENV_PROXY=1`.
 
-Hardening: non-root user, all capabilities dropped, `no-new-privileges`, init process, memory limit with no extra swap, CPU and process limits.
+Hardening: non-root user, all capabilities dropped, `no-new-privileges`, init process, memory limit with no extra swap, CPU and process limits. The seccomp profile is Docker's default (from `github.com/moby/profiles/seccomp`, so the version is AgentRuntime's and not the server's) without the `ioctl` commands `FS_IOC_FSSETXATTR`, `FS_IOC_SETFLAGS` and `FS_IOC32_SETFLAGS`. They fail with `EPERM`, so `chattr` does not work in an instance. The newer `file_setattr` is not in the default profile either.
 
 The image brings `/etc/pi/pi.json` and the bridge plugin in `/opt/agentruntime/plugins/bridge`, both owned by root, and starts:
 
@@ -151,7 +155,7 @@ OpenID Connect authorization code flow with PKCE, on the portal host only. `edge
 - An instance stops after the idle time when no connection is open and no session worker runs. If the workers can't be read, it stops after three idle checks in a row without a connection. `keep_running` instances are never stopped.
 - At the running limit, `edge` stops the longest-unused instance that has no connection for at least a minute, no worker, no other program (also no open terminal) and no `keep_running`, then tries once more. An instance in backup keeps its place.
 - `edge` reads states for lists and idle checks with one `GET /v1/instances`.
-- While less than 10% (at most 10 GB) of the disk is free, `edge` looks once a minute for running instances over their disk limit (`GET /v1/usage?soft=1`, so only volumes the server does not enforce) and stops them, the largest first, until there is room, also `keep_running` ones; the audit log says `stop over its disk limit`. One that is `busy` is left. A stopped one over its limit is not started meanwhile. Restarts after disabling or removing someone and after a backup are not checked; the next look stops them.
+- While less than 10% (at most 10 GB) of the disk is free, or less than 10% (at most 1,310,720) of the files it has room for, `edge` looks for running instances over their disk limit, in bytes or files, a minute after the last look ended. It stops them, the one furthest over its limit first, until there is room, also `keep_running` ones; the audit log says `stop over its disk limit`. One that is `busy` is left. One that could not be measured goes on, and the log and the admin overview name it. A stopped one over its limit is not started meanwhile; a start waits at most 20 seconds for the measurement, one instance after the other, and then goes ahead. Restarts after disabling or removing someone and after a backup are not checked; the next look stops them.
 
 ### Password login
 

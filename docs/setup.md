@@ -601,20 +601,25 @@ docker restart agentruntime-gateway      # only if you use the AI gateway
 - It is added to the public authorities, not instead of them. Git ignores the files in the folder.
 - A Windows export is often not PEM. The build then stops and shows the command to convert it. It also stops if a private key is in the folder.
 - To replace or remove one, change the folder and run the same commands.
-- **Two places are outside AgentRuntime.** Docker itself downloads the base images, so if the firewall re-signs that traffic, the server must trust the authority too. On Ubuntu and Debian: copy the file to `/usr/local/share/ca-certificates/` with the ending `.crt`, run `sudo update-ca-certificates`, then `sudo systemctl restart docker`. And people's browsers must trust the authority of the [certificate](#certificate) you use, which company computers normally do.
+- **Two places are outside AgentRuntime.** Docker itself downloads the base images, so if the firewall re-signs that traffic, the server must trust the authority too. On Ubuntu and Debian: copy the file to `/usr/local/share/ca-certificates/` with the ending `.crt`, run `sudo update-ca-certificates`, then `sudo systemctl restart docker`, which stops everyone's instances. And people's browsers must trust the authority of the [certificate](#certificate) you use, which company computers normally do.
 - Programs with a fixed list of their own, such as Java or a browser inside an instance, need their own setting.
 
 ### Disk
 
-Each instance may hold 20 GB of data (its home, `/home/pi`) and 20 GB of temporary files (`/tmp`), set with `AGENTRUNTIME_INSTANCE_DISK_GB`; `0` means no limit. A member can write nowhere else on the disk. What the limit guarantees depends on the filesystem Docker's data is on:
+Each instance may hold 20 GB of data (its home, `/home/pi`) and 20 GB of temporary files (`/tmp`), set with `AGENTRUNTIME_INSTANCE_DISK_GB`; `0` means no limit. The limit is also one for the number of files, one for every 8 KB: 2.6 million for 20 GB. Folders full of `node_modules` take about 10 KB per file, so normal work reaches the size first. A member can write nowhere else on the disk. What the limit guarantees depends on the filesystem Docker's data is on:
 
 | | XFS mounted with `pquota`: the server enforces it | Anything else, Docker Desktop too: AgentRuntime watches it |
 |---|---|---|
 | Writing past the limit | Fails with "No space left on device" | Works |
-| The disk runs low: less than 10% (at most 10 GB) free | Nothing happens to instances under their limit, and none can be over it | Running instances over their limit are stopped, the largest first, one at a time, until there is room. They don't start while it stays low. Nothing is deleted. |
-| What can still happen | All instances together fill a disk that is too small for them | One instance fills the disk before it is noticed: AgentRuntime looks once a minute, and counting the files takes time. |
+| Making too many files | Works: Docker sets no limit for that | Works |
+| The disk runs low: less than 10% (at most 10 GB) is free, or less than 10% (at most 1.3 million) of the files it has room for | As on the right. But an instance can only be over its limit by its number of files. | Running instances over their limit are stopped, the one furthest over it first, one at a time, until there is room. They don't start while it stays low. Nothing is deleted. |
+| What can still happen | All instances together fill a disk that is too small for them. One instance uses up the files the disk has room for before it is noticed. | One instance fills the disk before it is noticed: AgentRuntime looks a minute after its last look, and counting the files takes time. |
 
-In both cases, below 5% (at most 5 GB) free no instance starts and backups are refused, and running ones go on. So the disk must still be big enough, and watched. The limits don't cover backups and images.
+**What the count misses.** An instance that can't be counted within 2 minutes is not stopped; the admin overview and `docker logs agentruntime-edge` name it while the disk is low. A deleted file that a program still has open takes up space, but only XFS's own limit counts it. The space is free again when the program ends, at the latest when the instance is stopped. If the disk is low and no instance is over its limit, `sudo lsof +L1` shows such files.
+
+**Leaving the count.** XFS counts by a mark on each file, which the file's owner could change. Instances therefore run with Docker's default seccomp profile without the commands for that. An instance that ran during the update to this version gets it at its next start.
+
+In both cases, below 5% (at most 5 GB, or 655,000 files) free no instance starts and backups are refused, and running ones go on. So the disk must still be big enough, and watched. The limits don't cover backups and images.
 
 **Which one you have:** once an instance was opened, `docker logs agentruntime-manager` says either `the server enforces the disk limit` or `can't limit volumes`. **Admin → Instances** shows it for each instance, with what it uses.
 
@@ -639,14 +644,15 @@ Remove `/var/lib/docker.old` once everything runs. Keep `pquota` from then on: w
 **The limit is fixed when a volume is made.** A new value reaches `/tmp` with the next new container, and an instance's data only as below. So an instance from before there were limits has no enforced one. To give it one, or a larger one:
 
 1. Check its size on the admin page. It has to fit the limit.
-2. Turn keep running off (`ar instance keep-running <id> off`), then back it up: `ar instance backup <id>`. Go on only if that worked.
-3. `ar instance stop <id>`, then `docker rm ar-i-<id>` and `docker volume rm ar-v-<id>`.
-4. Only if the volume had a limit before: `sudo systemctl restart docker`. Docker gives no limit to a volume with the name of a limited one it had since it started.
-5. `ar instance restore <id> <file>`.
+2. Keep people out until the end. **What someone does in the instance after the backup is lost**, and AgentRuntime can't close a single instance: opening it starts it. Tell its members, or close AgentRuntime to everyone with `docker stop agentruntime-caddy`. Programs in the other instances go on.
+3. `ar instance keep-running <id> off`, `ar instance stop <id>`, and only then `ar instance backup <id>`: one that is running starts again after its backup. Go on only if the backup worked.
+4. `docker rm ar-i-<id>` and `docker volume rm ar-v-<id>`. If Docker refuses because the container is running, someone has opened it: go back to step 3.
+5. Only if the volume had a limit before: `sudo systemctl restart docker`. Docker gives no limit to a volume with the name of a limited one it had since it started. **This stops everyone's instances** and what runs in them; they start again when they are opened.
+6. `ar instance restore <id> <file>`. Then `docker start agentruntime-caddy`, and turn keep running on again if it was.
 
-Restoring over existing data needs room for a second copy inside the limit. If there is none, the restore says so and changes nothing, and steps 2 to 5 are the way, with the file you want in step 5.
+Restoring over existing data needs room for a second copy inside the limit. If there is none, the restore says so and changes nothing, and steps 2 to 6 are the way, with the file you want in step 6.
 
-**An instance that is not started because it is over its limit** (only where the server doesn't enforce it): make room on the server (below), or raise the limit. If it is its `/tmp`, `docker rm ar-i-<id>` gives it an empty one. To delete some of its data yourself: `docker run --rm -it -v ar-v-<id>:/data alpine sh`.
+**An instance that is not started because it is over its limit:** make room on the server (below), or raise the limit. If it is its `/tmp`, `docker rm ar-i-<id>` gives it an empty one. To delete some of its data yourself: `docker run --rm -it -v ar-v-<id>:/data alpine sh`.
 
 **Room on the server:**
 
@@ -655,6 +661,7 @@ Restoring over existing data needs room for a second copy inside the limit. If t
 
 ```bash
 df -h /var/lib/docker
+df -i /var/lib/docker      # how many files it has room for
 docker system df -v        # size of each volume; limited ones are left out, see the admin page
 ```
 
@@ -696,7 +703,7 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 | "Too many instances are running" | Raise `AGENTRUNTIME_MAX_RUNNING` or stop one |
 | "The server's disk is almost full" | See [Disk](#disk) |
 | "The server has no free network" | Every instance, also a stopped one, keeps a network from `AGENTRUNTIME_SUBNET_POOL`. Delete instances nobody needs, or set a larger pool. |
-| "This instance was being restored from a backup" | The restore was interrupted, and finishing it failed. The manager's log says why. Remove the cause and open the instance again: each opening tries to finish it. Until then its data stays closed. Leave the container `ar-h-<id>` (or `ar-h-<id>-...`) alone, also with `docker container prune`: it marks the unfinished restore. Don't change `AGENTRUNTIME_BACKUP_VOLUME` meanwhile: the rest of the data would be lost. To give up on it and use another backup instead, delete that container and `ar-i-<id>` (`docker rm -f`), then the volume `ar-v-<id>`, and restore. What was in the volume is gone then. If the server enforces [disk limits](#disk), run `sudo systemctl restart docker` before restoring, or the new volume has none. |
+| "This instance was being restored from a backup" | The restore was interrupted, and finishing it failed. The manager's log says why. Remove the cause and open the instance again: each opening tries to finish it. Until then its data stays closed. Leave the container `ar-h-<id>` (or `ar-h-<id>-...`) alone, also with `docker container prune`: it marks the unfinished restore. Don't change `AGENTRUNTIME_BACKUP_VOLUME` meanwhile: the rest of the data would be lost. To give up on it and use another backup instead, delete that container and `ar-i-<id>` (`docker rm -f`), then the volume `ar-v-<id>`, and restore. What was in the volume is gone then. If the server enforces [disk limits](#disk), run `sudo systemctl restart docker` before restoring, or the new volume has none. That stops everyone's instances. |
 | "Too many logins from your network" | Many logins at once from one address. Where Caddy sees one address for everyone (Docker Desktop), this counts all of them. |
 | A tool inside can't reach the internet | It ignores the proxy settings, or isn't using port 80 or 443. Git works over HTTPS, not SSH. |
 | Models are listed but answers fail | The OpenCode key is wrong, out of credit, or was changed to another provider: see the egress log |
