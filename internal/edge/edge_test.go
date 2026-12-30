@@ -48,7 +48,20 @@ type fakeManager struct {
 	measuring, most      int           // Usage calls now, and the most at once
 	slow                 time.Duration // what a Usage call takes
 	usageErr             error
-	onStop               func() // called by Stop, with mu held
+	onStop               func()                      // called by Stop, with mu held
+	still                map[string]managerapi.Usage // what UsageStill finds; an error if it is not there
+	held                 []string                    // whose programs were held for that
+}
+
+func (m *fakeManager) UsageStill(_ context.Context, id string) (managerapi.Usage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.held = append(m.held, id)
+	u, ok := m.still[id]
+	if !ok {
+		return u, errors.New("no answer")
+	}
+	return u, nil
 }
 
 func (m *fakeManager) Usage(ctx context.Context, ids ...string) (map[string]managerapi.Usage, error) {

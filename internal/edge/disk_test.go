@@ -141,6 +141,86 @@ func TestUnmeasuredOnOverview(t *testing.T) {
 	}
 }
 
+// One that could not be measured several times is counted while its programs are held, and only stopped for what
+// that shows. Honest work goes on.
+func TestUncountable(t *testing.T) {
+	v := setup(t)
+	m := v.manager
+	unknown := home(1)
+	unknown.Home.Used, unknown.Home.Files = -1, -1
+	noLimit := unknown
+	noLimit.Home.Limit = 0
+	ids := []string{"busy", "hides", "nests", "silent", "free"}
+	m.set(func() {
+		m.limits = lowDiskNow
+		m.usage = map[string]managerapi.Usage{"free": noLimit}
+		m.still = map[string]managerapi.Usage{"busy": home(19), "hides": home(21), "nests": unknown} // no answer for "silent"
+		for _, id := range ids {
+			v.must(v.db.CreateInstance(id, id, false))
+			m.running[id] = "x"
+			if id != "free" {
+				m.usage[id] = unknown
+			}
+		}
+	})
+	stopped := func() (lines []string) {
+		for _, line := range v.log() {
+			if strings.HasPrefix(line, "edge: stop ") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	v.e.stopOverLimit(t.Context())
+	m.set(func() { m.usage["hides"] = home(1) }) // the folder was missed
+	v.e.stopOverLimit(t.Context())
+	m.set(func() { m.usage["hides"] = unknown })
+	if len(m.held) != 0 || len(stopped()) != 0 {
+		t.Fatal("after two looks:", m.held, stopped())
+	}
+	v.e.stopOverLimit(t.Context())
+	v.e.stopOverLimit(t.Context())
+	slices.Sort(m.held)
+	if !slices.Equal(m.held, []string{"busy", "hides", "nests", "silent", "silent"}) {
+		t.Error("held:", m.held)
+	}
+	got := stopped()
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"edge: stop over its disk limit hides", "edge: stop with files that can't be counted nests"}) {
+		t.Error(got)
+	}
+	// Each look holds the one that is still not known, and the others only after three more.
+	m.set(func() { m.held = nil })
+	v.e.stopOverLimit(t.Context())
+	if !slices.Equal(m.held, []string{"silent"}) {
+		t.Error("held:", m.held)
+	}
+
+	// It does not start again meanwhile, also when counting takes longer than a start waits.
+	m.set(func() { m.usageErr = context.DeadlineExceeded })
+	if err := v.e.mayStart(t.Context(), "nests"); err == nil || !strings.Contains(unavailableMessage(err), "files that can't be counted") {
+		t.Error("started:", err)
+	}
+	if err := v.e.mayStart(t.Context(), "silent"); err != nil {
+		t.Error("not started:", err)
+	}
+	m.set(func() { m.usageErr = nil })
+	if v.e.mayStart(t.Context(), "nests") == nil || v.e.mayStart(t.Context(), "free") != nil {
+		t.Error("wrong start of one that can't be counted")
+	}
+	m.set(func() { m.usage["nests"] = home(1) }) // cleaned up
+	if err := v.e.mayStart(t.Context(), "nests"); err != nil {
+		t.Error(err)
+	}
+	// With room on the disk everything is forgotten.
+	m.set(func() { m.limits = roomNow })
+	v.e.stopOverLimit(t.Context())
+	m.set(func() { m.limits, m.usageErr = lowDiskNow, context.DeadlineExceeded })
+	if err := v.e.mayStart(t.Context(), "nests"); err != nil {
+		t.Error(err)
+	}
+}
+
 // Measuring may take minutes. A start does not wait for that, and many starts at once measure one after the other.
 func TestStartDoesNotWaitForMeasuring(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

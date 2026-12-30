@@ -34,6 +34,7 @@ type manager interface {
 	Remove(ctx context.Context, id string) error
 	Limits(ctx context.Context) (managerapi.Limits, error)
 	Usage(ctx context.Context, ids ...string) (map[string]managerapi.Usage, error)
+	UsageStill(ctx context.Context, id string) (managerapi.Usage, error)
 	List(ctx context.Context) (map[string]managerapi.Status, error)
 }
 
