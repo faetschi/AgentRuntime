@@ -7,6 +7,8 @@
 		# A company proxy in front: only from these addresses is X-Forwarded-For believed.
 		trusted_proxies static {$AGENTRUNTIME_TRUSTED_PROXIES}
 		trusted_proxies_strict
+		# The most edge takes, too.
+		max_header_size 64kb
 	}
 }
 

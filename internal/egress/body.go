@@ -17,6 +17,7 @@ import (
 const (
 	maxBody  = 32 << 20 // of a checked request; room for long conversations with images
 	bodyTime = time.Minute
+	maxNames = 1000 // in a checked object; real requests have some dozens, and millions take seconds
 )
 
 // checkBody looks into the requests where the path alone does not say enough: all to the gateway but Google's, whose
@@ -60,8 +61,8 @@ func (e *egress) checkBody(w http.ResponseWriter, r *http.Request, log *slog.Log
 	}
 	var size int64
 	done = func() {
-		e.buffered.give(instance, size)
-		e.held.give("", size)
+		e.buffered.Give(instance, size)
+		e.held.Give("", size)
 	}
 	release := done
 	defer func() {
@@ -70,11 +71,11 @@ func (e *egress) checkBody(w http.ResponseWriter, r *http.Request, log *slog.Log
 		}
 	}()
 	body, err := e.readBody(w, r, func(more int64) bool {
-		if !e.buffered.take(instance, more) {
+		if !e.buffered.Take(instance, more) {
 			return false
 		}
-		if !e.held.take("", more) {
-			e.buffered.give(instance, more)
+		if !e.held.Take("", more) {
+			e.buffered.Give(instance, more)
 			return false
 		}
 		size += more
@@ -88,11 +89,9 @@ func (e *egress) checkBody(w http.ResponseWriter, r *http.Request, log *slog.Log
 	case err != nil:
 		return refuse(http.StatusBadRequest, "", "the request body could not be read")
 	}
-	e.parsing.Lock()
-	top, err := object(body)
-	e.parsing.Unlock()
+	top, err := e.object(body)
 	if err != nil {
-		return refuse(http.StatusBadRequest, "", "the request body must be one JSON object without repeated names")
+		return refuse(http.StatusBadRequest, "", "the request body must be one JSON object with at most 1000 names, none repeated")
 	}
 	unset := func(name string) bool { v := string(top[name]); return v == "" || v == "null" || v == "false" }
 
@@ -118,7 +117,7 @@ func (e *egress) checkBody(w http.ResponseWriter, r *http.Request, log *slog.Log
 		}
 	}
 	if api == "openai" && rest == "chat/completions" && !unset("stream") {
-		options, err := object(top["stream_options"])
+		options, err := e.object(top["stream_options"])
 		if string(top["stream"]) != "true" || err != nil || string(options["include_usage"]) != "true" {
 			return refuse(http.StatusBadRequest, "stream_options", `a streamed request needs "stream_options": {"include_usage": true}, so that its use is counted`)
 		}
@@ -170,7 +169,9 @@ func (e *egress) readBody(w http.ResponseWriter, r *http.Request, take func(int6
 
 // object reads exactly one JSON object. It refuses what parsers disagree about: repeated names, also in another case
 // (Go's decoder ignores case), and a name checked here that is not written in lower case.
-func object(raw []byte) (map[string]json.RawMessage, error) {
+func (e *egress) object(raw []byte) (map[string]json.RawMessage, error) {
+	e.parsing.Lock()
+	defer e.parsing.Unlock()
 	bad := errors.New("not an unambiguous JSON object")
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
@@ -188,7 +189,7 @@ func object(raw []byte) (map[string]json.RawMessage, error) {
 		if err := dec.Decode(&value); err != nil {
 			return nil, bad
 		}
-		if _, seen := out[folded]; seen || name != folded && slices.Contains(checked, folded) {
+		if _, seen := out[folded]; seen || len(out) == maxNames || name != folded && slices.Contains(checked, folded) {
 			return nil, bad
 		}
 		out[folded] = value

@@ -61,7 +61,9 @@ const (
 	CodeCapacity = "capacity" // too many running instances
 	CodeInvalid  = "invalid"
 	CodeInternal = "internal"
-	CodeDisk     = "disk" // too little free disk space to start or back up
+	CodeDisk     = "disk"    // too little free disk space to start or back up
+	CodeNetwork  = "network" // no free network in the pool; stopping instances frees none
+	CodeRestore  = "restore" // a restore was cut off and can't be finished, so the data is not whole
 )
 
 // Error is a refusal from the manager.

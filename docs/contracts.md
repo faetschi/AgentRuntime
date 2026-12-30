@@ -45,6 +45,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 - Everything the manager makes carries the label `agentruntime.instance=<id>`.
 - The manager attaches `edge` and `egress` to every running instance's network, repairs that when either was recreated, and detaches them when the instance stops.
 - Instances can reach `edge:8080`. `edge` answers the portal host only to the address that the name `caddy` resolves to, and only from there believes `X-Forwarded-For`. Everyone else gets 404 there. Instance hosts need their session cookie from anywhere.
+- One address may have 16 connections to `edge` open, except Caddy's, which has no limit. `edge` looks Caddy's address up once a second. Request headers may have 64 KB, at Caddy too, and the headers of an instance's answer 16 KB, else 502.
 - With a company proxy, `egress` still refuses other ports, private addresses, names that resolve to one here, single-label names, internal endings such as `.local` and `.internal`, a dot at the end, characters outside plain ASCII and numeric spellings of addresses. A name that does not resolve here goes to the proxy, which then decides. Names in `NO_PROXY` are connected directly and must resolve to public addresses.
 - **The manager is as powerful as root on the server,** because it has the Docker socket. It also mounts the key volume read-only, to learn each instance's provider, so it can read every named AI key. Treat it as trusted with everything.
 
@@ -54,16 +55,18 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 
 | Call | Does |
 |---|---|
-| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full. |
+| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full, 503 `network` when the subnet pool is used up, 503 `restore` as explained below. |
 | `POST /v1/instances/{id}/stop` | Clean stop, up to 90 s |
 | `GET /v1/instances` | Every instance that has a container, by ID, with one look at Docker; a missing one is stopped. No start time, no workers. |
 | `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers and of programs besides Pi Roam. |
 | `DELETE /v1/instances/{id}` | Removes container and network, keeps the volume |
-| `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running. 503 `disk` when the disk is nearly full. |
-| `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content |
+| `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running. 503 `disk` when the disk is nearly full, 503 `restore` as explained below. |
+| `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content. 503 `restore` as explained below. |
 | `GET /v1/limits` | `{"maxRunning", "diskFree", "diskTotal"}`, bytes; both disk values 0 when not known |
 
 "Nearly full" is less than 5% free, at most 5 GB. A restore keeps its state on the backup volume, as `.restore-<id>`, out of the instance's reach.
+
+A restore that was cut off is finished when the manager starts, and before the instance is next started, backed up or restored. While that fails, those calls answer 503 `restore`: half restored data is never opened. Other instances are not affected. The restore's helper container, `ar-h-<id>`, is what tells of it, so it stays until the data is whole. An unfinished backup is deleted.
 
 When a stopped instance starts and its image or settings changed, its container is recreated (volume kept). A running one is never replaced.
 
@@ -157,9 +160,9 @@ The portal checks four passwords at once, and at most three for one client addre
 
 Only `POST`, and only these exact paths below a provider: `/v1/messages`, `/v1/messages/count_tokens`, `/chat/completions`, `/responses`, `/responses/compact`, `/systemone` and `/models/<model>:generateContent`, `streamGenerateContent` or `countTokens`. Nothing lists, reads, cancels or deletes what is stored under a key.
 
-Responses requests, and the gateway's Anthropic and OpenAI requests, are read whole (32 MB at most), checked, and forwarded byte for byte. On Responses, `previous_response_id`, `conversation` and `background` are refused.
+Responses requests, and the gateway's Anthropic and OpenAI requests, are read whole (32 MB and 1000 names in the outer object at most), checked, and forwarded byte for byte. On Responses, `previous_response_id`, `conversation` and `background` are refused.
 
-Per instance: 256 tunnels, 64 AI requests, 1024 connections at once.
+Per instance: 256 tunnels and plain HTTP requests, 64 AI requests, 1024 connections at once. The headers of an answer may have 32 KB, else 502. That does not concern HTTPS through a tunnel, which `egress` can't read.
 
 `/etc/pi/models.json` in the instance:
 

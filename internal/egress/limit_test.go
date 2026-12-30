@@ -2,11 +2,14 @@ package egress
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,8 +124,24 @@ func TestBodyChecks(t *testing.T) {
 	if status, _ := post(chat, `{"model":"gpt","x":"`+strings.Repeat("a", maxBody)+`"}`); status != 413 || got != "" {
 		t.Error("too large", status)
 	}
-	if status, _ := post(chat, `{"model":"gpt"}`); status != 200 || len(e.buffered.used) != 0 || len(e.requests.used) != 0 {
-		t.Error("not given back", status, e.buffered.used, e.requests.used)
+	named := func(n int) string { // of n names, all but one tiny
+		var b strings.Builder
+		for i := range n - 1 {
+			fmt.Fprintf(&b, `"%x":0,`, i)
+		}
+		return "{" + b.String() + `"model":"gpt"}`
+	}
+	if status, _ := post(chat, named(maxNames)); status != 200 {
+		t.Error("the most names", status)
+	}
+	if status, _ := post(chat, named(maxNames+1)); status != 400 || got != "" {
+		t.Error("too many names", status)
+	}
+	if status, _ := post(chat, `{"model":"gpt","stream":true,"stream_options":`+strings.Replace(named(maxNames), `"model":"gpt"`, `"include_usage":true,"a":0`, 1)+`}`); status != 400 || got != "" {
+		t.Error("too many names inside", status)
+	}
+	if status, _ := post(chat, `{"model":"gpt"}`); status != 200 || e.buffered.Used("it") != 0 || e.requests.Used("it") != 0 {
+		t.Error("not given back", status, e.buffered.Used("it"), e.requests.Used("it"))
 	}
 }
 
@@ -130,7 +149,7 @@ func TestLimits(t *testing.T) {
 	logs := captureLogs(t)
 	release := make(chan struct{})
 	e, f := setup(t, realKey, "test", func(http.ResponseWriter, *http.Request) { <-release })
-	e.requests.max, e.tunnels.max = 1, 1
+	e.requests.Max, e.tunnels.Max = 1, 1
 	base, token := aiServer(t, e), secret.LLMToken("it")
 	first := make(chan int, 1)
 	go func() {
@@ -138,10 +157,7 @@ func TestLimits(t *testing.T) {
 		first <- status
 	}()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		e.requests.mu.Lock()
-		n := e.requests.used["it"]
-		e.requests.mu.Unlock()
-		if n == 1 {
+		if e.requests.Used("it") == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -176,7 +192,7 @@ func TestLimits(t *testing.T) {
 	}
 	// Unresolvable and private look the same to the caller, not in the log.
 	c.Close()
-	e.tunnels.max = 10
+	e.tunnels.Max = 10
 	answers := []string{}
 	for _, host := range []string{"nothing.invalid", "private.example"} {
 		req, _ := http.NewRequest("GET", "http://"+proxy, nil)
@@ -200,50 +216,6 @@ func TestLimits(t *testing.T) {
 	}
 }
 
-func TestLimitListener(t *testing.T) {
-	inner, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	l := &limitListener{Listener: inner, conns: limiter{max: 1}}
-	defer l.Close()
-	accepted := make(chan net.Conn, 3)
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			accepted <- c
-		}
-	}()
-	dial := func() net.Conn {
-		c, err := net.Dial("tcp", l.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Close() })
-		c.SetDeadline(time.Now().Add(5 * time.Second))
-		return c
-	}
-	dial()
-	first := <-accepted
-	if _, err := dial().Read(make([]byte, 1)); err == nil {
-		t.Fatal("the second connection stayed open")
-	}
-	if _, ok := first.(interface{ CloseWrite() error }); !ok {
-		t.Error("no CloseWrite")
-	}
-	first.Close()
-	first.Close()
-	dial()
-	select {
-	case <-accepted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("not given back")
-	}
-}
-
 func TestBodyMemory(t *testing.T) {
 	captureLogs(t)
 	var got string
@@ -263,7 +235,7 @@ func TestBodyMemory(t *testing.T) {
 		res.Body.Close()
 		return res.StatusCode
 	}
-	held := func() int64 { e.held.mu.Lock(); defer e.held.mu.Unlock(); return e.held.used[""] }
+	held := func() int64 { return e.held.Used("") }
 	chunked := func(s string) io.Reader { return io.MultiReader(strings.NewReader(s)) } // of unknown length
 
 	for _, size := range []int{10, 64 << 10, 1 << 20} {
@@ -294,7 +266,7 @@ func TestBodyMemory(t *testing.T) {
 		t.Error("claimed", n)
 	}
 	// All instances share one limit.
-	e.held.max = 100 << 10
+	e.held.Max = 100 << 10
 	if status := post(strings.NewReader(`{"input":"b"}`)); status != 429 {
 		t.Error("beyond the common limit", status)
 	}
@@ -305,5 +277,58 @@ func TestBodyMemory(t *testing.T) {
 	}
 	if status := post(strings.NewReader(`{"input":"b"}`)); status != 200 || held() != 0 {
 		t.Error("not given back", status, held())
+	}
+}
+
+func TestUpstreamLimits(t *testing.T) {
+	captureLogs(t)
+	var open atomic.Int64
+	e, f := setup(t, realKey, "", nil)
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n, _ := strconv.Atoi(r.URL.Query().Get("header")); n > 0 {
+			w.Header().Set("X-Long", strings.Repeat("x", n))
+		}
+	}))
+	up.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		switch s {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}
+	up.Start()
+	defer up.Close()
+	f.target = up.Listener.Addr().String()
+	c, _ := proxyClient(t, e)
+	get := func(url string) int {
+		t.Helper()
+		res, err := c.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if status := get("http://example.com/?header=20000"); status != 200 {
+		t.Error("a large header", status)
+	}
+	if status := get("http://example.com/?header=40000"); status != 502 {
+		t.Error("a header beyond the limit", status)
+	}
+	// The caller chooses the names, so each could leave connections behind.
+	for i := range 300 {
+		host := fmt.Sprintf("h%d.example", i)
+		f.mu.Lock()
+		f.names[host] = f.names["example.com"]
+		f.mu.Unlock()
+		if status := get("http://" + host + "/"); status != 200 {
+			t.Fatal(host, status)
+		}
+	}
+	for deadline := time.Now().Add(5 * time.Second); open.Load() > 100; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("left open:", open.Load())
+		}
 	}
 }

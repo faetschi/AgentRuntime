@@ -156,6 +156,10 @@ func unavailableMessage(err error) string {
 			return "Too many instances are running right now. Try again later."
 		case managerapi.CodeDisk:
 			return "The server's disk is almost full, so the instance can't start. Tell your administrator."
+		case managerapi.CodeNetwork:
+			return "The server has no free network for this instance. Tell your administrator."
+		case managerapi.CodeRestore:
+			return "This instance was being restored from a backup, and that could not be finished. Tell your administrator."
 		}
 	}
 	return "The instance is not available right now. Try again in a moment."
@@ -195,6 +199,8 @@ func (e *edge) enter(w http.ResponseWriter, r *http.Request, id string) {
 var transport = &http.Transport{
 	DialContext:        (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 	DisableCompression: true, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 16,
+	// Pi Roam sends less than 1 KB. In memory, tiny headers take 50 times their size.
+	MaxResponseHeaderBytes: 16 << 10,
 }
 
 func (e *edge) proxy(id, origin string) *httputil.ReverseProxy {

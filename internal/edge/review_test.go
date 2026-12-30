@@ -148,6 +148,7 @@ func TestStartFails(t *testing.T) {
 	ann := v.login("ann")
 	for code, want := range map[string]string{
 		managerapi.CodeCapacity: "Too many instances", managerapi.CodeDisk: "disk is almost full", managerapi.CodeInternal: "not available",
+		managerapi.CodeNetwork: "no free network", managerapi.CodeRestore: "restored from a backup",
 	} {
 		v.manager.set(func() { v.manager.err = &managerapi.Error{Code: code, Message: "x"} })
 		v.do("POST", host, "/open/it", "", portalOrigin, cookie(portalCookie, ann))

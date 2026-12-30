@@ -14,10 +14,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/keys"
+	"github.com/faetschi/agentruntime/internal/limit"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 	"github.com/faetschi/agentruntime/internal/store"
 )
@@ -49,11 +51,16 @@ type config struct {
 	recheckEvery time.Duration // how often company sessions are checked; only tests change it
 }
 
+// maxConns is how many connections one address may have open. Only the reverse proxy, which brings everyone, may have
+// more: an instance has no need for any.
+const maxConns = 16
+
 type edge struct {
 	config
-	portal http.Handler
-	client *http.Client // for sync
-	sso    *company     // nil without company login
+	portal  http.Handler
+	frontAt atomic.Pointer[[]netip.Addr] // where front was last found
+	client  *http.Client                 // for sync
+	sso     *company                     // nil without company login
 
 	mu        sync.Mutex // guards instances, starts and each instance's conns and active
 	instances map[string]*instance
@@ -116,9 +123,16 @@ func Run(ctx context.Context) error {
 	if err := e.resumeJobs(); err != nil {
 		return err
 	}
-	// No read or write timeouts: uploads and streams run as long as they need.
-	server := &http.Server{Addr: ":8080", Handler: e, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	server := e.server()
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
 	background, cancel := context.WithCancel(ctx)
+	go func() {
+		e.findFront(background)
+		tick(background, time.Second, func() { e.findFront(background) })
+	}()
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
@@ -131,7 +145,7 @@ func Run(ctx context.Context) error {
 	}()
 
 	failed := make(chan error, 1)
-	go func() { failed <- server.ListenAndServe() }()
+	go func() { failed <- server.Serve(e.limited(listener)) }()
 	slog.Info("edge listening", "address", server.Addr, "portal", "https://"+host)
 	select {
 	case err := <-failed:
@@ -146,6 +160,31 @@ func Run(ctx context.Context) error {
 		return server.Close()
 	}
 	return err
+}
+
+func (e *edge) server() *http.Server {
+	// No read or write timeouts: uploads and streams run as long as they need.
+	return &http.Server{Addr: ":8080", Handler: e, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+}
+
+func (e *edge) limited(l net.Listener) net.Listener {
+	return &limit.Listener{Listener: l, Conns: limit.Counter{Max: maxConns}, Exempt: func(from netip.Addr) bool {
+		at := e.frontAt.Load()
+		return at != nil && slices.Contains(*at, from)
+	}}
+}
+
+// findFront keeps the reverse proxy's address at hand for limited: a lookup for each connection would let a flood of
+// them hold up everyone's. The last known one stays while the name can't be looked up.
+func (e *edge) findFront(ctx context.Context) {
+	all, err := net.DefaultResolver.LookupNetIP(ctx, "ip", e.front)
+	if err != nil {
+		return
+	}
+	for i := range all {
+		all[i] = all[i].Unmap()
+	}
+	e.frontAt.Store(&all)
 }
 
 // fromProxy reports whether the request comes from the reverse proxy, whose X-Forwarded-For can then be believed.

@@ -2,6 +2,7 @@ package edge
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +42,7 @@ type fakeManager struct {
 	backupErr            error
 	max                  int // if set, so many may run
 	programs             int
+	lacks                string // what a start beyond max is refused for, if not capacity
 }
 
 func (m *fakeManager) status(id string) managerapi.Status {
@@ -85,7 +88,7 @@ func (m *fakeManager) Ensure(ctx context.Context, id string) (managerapi.Status,
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.max > 0 && m.running[id] == "" && len(m.running) >= m.max {
-		return managerapi.Status{}, &managerapi.Error{Status: 503, Code: managerapi.CodeCapacity}
+		return managerapi.Status{}, &managerapi.Error{Status: 503, Code: cmp.Or(m.lacks, managerapi.CodeCapacity)}
 	}
 	if m.err != nil {
 		return managerapi.Status{}, m.err
@@ -256,6 +259,9 @@ func (v *env) backend(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "script-src https://"+internalHost+"/x/; connect-src wss://"+internalHost)
 		w.WriteHeader(http.StatusFound)
 		return
+	}
+	if n, _ := strconv.Atoi(r.FormValue("header")); n > 0 {
+		w.Header().Set("X-Long", strings.Repeat("x", n))
 	}
 	io.WriteString(w, "from instance")
 }
@@ -709,6 +715,11 @@ func TestRoomForTheNext(t *testing.T) {
 	unusedFor("kept", 40*time.Minute)
 	unusedFor("legal", 10*time.Minute)
 	unusedFor("ops", 20*time.Minute)
+	v.manager.set(func() { v.manager.lacks = managerapi.CodeNetwork })
+	if err := open(); err == nil || !running("ops") || !running("legal") {
+		t.Error("stopped an instance for want of a network, which that does not free:", err)
+	}
+	v.manager.set(func() { v.manager.lacks = "" })
 	v.must(open())
 	if running("ops") || !running("legal") || !running("kept") || !running("fresh") {
 		t.Error("not the one unused for longest was stopped")

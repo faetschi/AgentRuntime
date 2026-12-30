@@ -108,9 +108,12 @@ func Run(ctx context.Context) error {
 	// The keys folder is a Docker volume, so its filesystem is the one all instance data is on.
 	cfg.disk = func() (int64, int64, error) { return diskSpace(aikeys.Dir) }
 	m := &manager{config: cfg, docker: docker, secret: secret}
-	if err := m.removeHelpers(ctx); err != nil {
+	left, err := m.helpers(ctx)
+	if err != nil {
 		return fmt.Errorf("docker: %w", err)
 	}
+	// Beside serving: one instance's trouble must not keep the others waiting.
+	go m.finishAll(ctx, left)
 	go func() {
 		for {
 			m.repair(ctx)
@@ -272,6 +275,6 @@ func invalid(message string) error {
 	return &managerapi.Error{Status: http.StatusBadRequest, Code: managerapi.CodeInvalid, Message: message}
 }
 
-func capacity(message string) error {
-	return &managerapi.Error{Status: http.StatusServiceUnavailable, Code: managerapi.CodeCapacity, Message: message}
+func unavailable(code, message string) error {
+	return &managerapi.Error{Status: http.StatusServiceUnavailable, Code: code, Message: message}
 }

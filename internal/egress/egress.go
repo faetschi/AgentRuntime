@@ -20,6 +20,7 @@ import (
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/keys"
+	"github.com/faetschi/agentruntime/internal/limit"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 )
 
@@ -31,6 +32,14 @@ const (
 	gatewayURL      = "http://agentruntime-gateway:8080" // the optional AI gateway, see deploy/docker-compose.yml
 	tunnelIdle      = 30 * time.Minute
 	nameFor         = time.Minute // how long a looked-up instance name is used for the log
+
+	maxTunnels  = 256       // tunnels and proxied requests of one address; npm and pip open some dozens
+	maxRequests = 64        // AI requests of one instance
+	maxBuffered = 64 << 20  // bytes of AI request bodies of one instance held for checking
+	maxHeld     = 256 << 20 // the same of all instances together; compose gives egress the memory for it
+	maxConns    = 1024      // open connections of one address, also those that never send a request
+	// 32 KB of tiny headers take 1.5 MB here, so maxTunnels of them 375 MB. Large sites send 6 KB.
+	maxAnswerHeader = 32 << 10
 )
 
 type egress struct {
@@ -46,9 +55,9 @@ type egress struct {
 	parent   parentFunc
 
 	// What one instance may have at a time, so that it can't take the service from the others.
-	tunnels, requests, buffered limiter
-	held                        limiter    // buffered, of all together under one name
-	parsing                     sync.Mutex // one body at a time, as this copies it
+	tunnels, requests, buffered limit.Counter
+	held                        limit.Counter // buffered, of all together under one name
+	parsing                     sync.Mutex    // one body at a time, as this copies it
 
 	namesMu sync.Mutex
 	names   map[netip.Addr]name
@@ -65,10 +74,10 @@ func newEgress(secret keys.Secret, aiKeys aikeys.Store, upstreamOverride string,
 		lookup: lookup, reverse: net.DefaultResolver.LookupAddr,
 		dial: publicDialer(lookup, dial), raw: dial, names: map[netip.Addr]name{},
 		parent:   func(*http.Request) (*url.URL, error) { return nil, nil },
-		tunnels:  limiter{max: maxTunnels},
-		requests: limiter{max: maxRequests},
-		buffered: limiter{max: maxBuffered},
-		held:     limiter{max: maxHeld},
+		tunnels:  limit.Counter{Max: maxTunnels},
+		requests: limit.Counter{Max: maxRequests},
+		buffered: limit.Counter{Max: maxBuffered},
+		held:     limit.Counter{Max: maxHeld},
 	}
 	e.aiDial = e.dial
 	raw := defaultUpstream
@@ -109,7 +118,7 @@ func Run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		go func() { failed <- s.Serve(&limitListener{Listener: l, conns: limiter{max: maxConns}}) }()
+		go func() { failed <- s.Serve(&limit.Listener{Listener: l, Conns: limit.Counter{Max: maxConns}}) }()
 	}
 	slog.Info("egress listening", "proxy", proxyAddr, "ai", aiAddr, "companyKey", company.Secret != "", "companyProxy", os.Getenv("HTTPS_PROXY") != "")
 	select {
@@ -138,6 +147,9 @@ func transport(dial dialFunc) *http.Transport {
 		DisableCompression:  true, // or the transport would change Accept-Encoding and the body
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
+		MaxIdleConns:        100, // an instance chooses the hosts, so a limit per host is not enough
+
+		MaxResponseHeaderBytes: maxAnswerHeader,
 	}
 }
 
@@ -191,12 +203,12 @@ func (e *egress) proxy() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log := slog.With("instance", e.instanceAt(r), "client", clientIP(r).String(), "host", r.URL.Host)
 		from := clientIP(r).String()
-		if !e.tunnels.take(from, 1) {
+		if !e.tunnels.Take(from, 1) {
 			log.Warn("refused", "allowed", false, "reason", "too many connections at once")
 			http.Error(w, "egress: too many connections at once", http.StatusTooManyRequests)
 			return
 		}
-		defer e.tunnels.give(from, 1)
+		defer e.tunnels.Give(from, 1)
 		if r.Method == http.MethodConnect {
 			e.tunnel(w, r, log)
 			return
@@ -455,11 +467,11 @@ func (e *egress) ai() http.Handler {
 			deny(http.StatusServiceUnavailable, "this instance's AI key changed to another provider: stop and open the instance again")
 			return
 		}
-		if !e.requests.take(instance, 1) {
+		if !e.requests.Take(instance, 1) {
 			deny(http.StatusTooManyRequests, "too many AI requests at once")
 			return
 		}
-		defer e.requests.give(instance, 1)
+		defer e.requests.Give(instance, 1)
 		done, ok := e.checkBody(w, r, log, instance, key)
 		if !ok {
 			return

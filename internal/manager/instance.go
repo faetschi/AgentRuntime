@@ -211,6 +211,9 @@ func (m *manager) createVolume(ctx context.Context, id string) error {
 
 func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, error) {
 	var none managerapi.Status
+	if err := m.finish(ctx, id); err != nil {
+		return none, err
+	}
 	image, err := m.docker.ImageInspect(ctx, m.image)
 	if err != nil {
 		return none, fmt.Errorf("instance image %s: %w", m.image, err)
@@ -317,7 +320,7 @@ func (m *manager) start(ctx context.Context, name string, files []file) error {
 	maps.Copy(taken, m.reserved)
 	delete(taken, name)
 	if len(taken) >= m.maxRunning {
-		return capacity("too many running instances")
+		return unavailable(managerapi.CodeCapacity, "too many running instances")
 	}
 	if _, err := m.docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("start: %w", err)
@@ -473,7 +476,7 @@ func (m *manager) ensureNetwork(ctx context.Context, id string) (string, error) 
 	for {
 		subnet, ok := freeSubnet(m.pool, used)
 		if !ok {
-			return "", capacity("no free network")
+			return "", unavailable(managerapi.CodeNetwork, "no free network in AGENTRUNTIME_SUBNET_POOL: delete instances or enlarge it")
 		}
 		created, err := m.docker.NetworkCreate(ctx, name, client.NetworkCreateOptions{
 			Driver:     "bridge",

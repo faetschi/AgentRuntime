@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,6 +80,9 @@ func validBackupFile(id, file string) bool {
 
 func (m *manager) backup(ctx context.Context, id string) (managerapi.BackupFile, error) {
 	var none managerapi.BackupFile
+	if err := m.finish(ctx, id); err != nil {
+		return none, err
+	}
 	if _, err := m.docker.VolumeInspect(ctx, managerapi.VolumeName(id), client.VolumeInspectOptions{}); errdefs.IsNotFound(err) {
 		return none, invalid("the instance has no data yet")
 	} else if err != nil {
@@ -105,6 +109,9 @@ func (m *manager) backup(ctx context.Context, id string) (managerapi.BackupFile,
 			slog.Error("start after backup", "instance", id, "error", startErr)
 		}
 	}
+	if err != nil { // the script cleans up itself, but not when it was killed, by the timeout for one
+		m.dropUnfinished(ctx, id, file)
+	}
 	var exit exitError
 	if errors.As(err, &exit) && exit.code == noSpace {
 		slog.Warn("backup failed", "instance", id, "error", err)
@@ -120,13 +127,16 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 	if !validBackupFile(id, file) {
 		return invalid("not a backup file of this instance")
 	}
+	if err := m.finish(ctx, id); err != nil {
+		return err
+	}
 	if err := m.stop(ctx, id); err != nil {
 		return err
 	}
 	if err := m.createVolume(ctx, id); err != nil {
 		return err
 	}
-	// Finishes an earlier restore that failed twice, before its folders are cleared away.
+	// Finishes also what an older version left without a helper to tell of it, before its folders are cleared away.
 	if err := m.helper(ctx, id, restoring, resumeScript, file); err != nil {
 		return err
 	}
@@ -163,25 +173,32 @@ func (e exitError) Error() string { return fmt.Sprintf("exit %d: %s", e.code, e.
 const helperTimeout = 5 * time.Hour
 
 // helper runs a script as root, without network, over the instance volume (/data) and the backups (/backup).
-func (m *manager) helper(ctx context.Context, id, task, script, file string) error {
+//
+// The container of a restore stays until the data is whole: finish looks for it. So a new one is made before the old
+// ones go, and one that failed is kept.
+func (m *manager) helper(ctx context.Context, id, task, script, file string) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(m.helperTime, helperTimeout))
 	defer cancel()
 	// Created if missing; an existing one is left as it is.
 	if _, err := m.docker.VolumeCreate(ctx, client.VolumeCreateOptions{Name: m.backupVolume}); err != nil {
 		return err
 	}
-	name := "ar-h-" + id
-	remove := func() error {
-		_, err := m.docker.ContainerRemove(context.WithoutCancel(ctx), name, client.ContainerRemoveOptions{Force: true})
+	remove := func(container string) error {
+		_, err := m.docker.ContainerRemove(context.WithoutCancel(ctx), container, client.ContainerRemoveOptions{Force: true})
 		if errdefs.IsNotFound(err) {
 			return nil
 		}
 		return err
 	}
-	if err := remove(); err != nil {
+	old, err := m.helpers(ctx, labelInstance+"="+id, labelHelper+"="+task)
+	if err != nil {
 		return err
 	}
-	_, err := m.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+	name := "ar-h-" + id
+	if len(old) > 0 {
+		name += "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	_, err = m.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name,
 		Config: &container.Config{
 			Image:           m.image,
@@ -207,10 +224,20 @@ func (m *manager) helper(ctx context.Context, id, task, script, file string) err
 		return err
 	}
 	defer func() {
-		if err := remove(); err != nil {
+		var exit exitError
+		unchanged := errors.As(err, &exit) && (exit.code == unreadable || exit.code == noSpace)
+		if task == restoring && err != nil && !unchanged {
+			return
+		}
+		if err := remove(name); err != nil {
 			slog.Error("remove helper", "instance", id, "error", err)
 		}
 	}()
+	for _, c := range old {
+		if err := remove(c.ID); err != nil {
+			return err
+		}
+	}
 	if _, err := m.docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
 		return err
 	}
@@ -231,28 +258,50 @@ func (m *manager) helper(ctx context.Context, id, task, script, file string) err
 	}
 }
 
-// removeHelpers ends helpers a previous manager left behind, before anything else touches their volumes. A restore that
-// was already swapping is finished, and an unfinished backup is deleted.
-func (m *manager) removeHelpers(ctx context.Context) error {
-	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelHelper)})
+// helpers lists the helper containers with these labels. One that is there outside a call was cut off or failed.
+func (m *manager) helpers(ctx context.Context, labels ...string) ([]container.Summary, error) {
+	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", append(labels, labelHelper)...)})
+	return list.Items, err
+}
+
+// finishAll sees to the helpers a previous manager left behind.
+func (m *manager) finishAll(ctx context.Context, left []container.Summary) {
+	for _, c := range left {
+		id := c.Labels[labelInstance]
+		lock := m.lock(id)
+		lock <- struct{}{}
+		if err := m.finish(ctx, id); err != nil {
+			slog.Error("finish after an interruption", "instance", id, "error", err)
+		}
+		<-lock
+	}
+}
+
+// finish completes an interrupted restore of this instance and deletes an interrupted backup. It comes before anything
+// else uses the data; as long as the restore can't be finished, nothing does.
+func (m *manager) finish(ctx context.Context, id string) error {
+	left, err := m.helpers(ctx, labelInstance+"="+id)
 	if err != nil {
 		return err
 	}
-	for _, c := range list.Items {
-		id, file := c.Labels[labelInstance], c.Labels[labelFile]
-		slog.Warn("cleaning up after an interruption", "instance", id, "task", c.Labels[labelHelper])
-		// Stopped first, but removed only by the next helper, which has the same name: another interruption here
-		// still leaves its label to find.
-		if _, err := m.docker.ContainerKill(ctx, c.ID, client.ContainerKillOptions{}); err != nil && !errdefs.IsConflict(err) && !errdefs.IsNotFound(err) {
-			return err
-		}
-		script := resumeScript
-		if c.Labels[labelHelper] == saving {
-			script = `rm -f "/backup/$1.tmp"`
-		}
-		if err := m.helper(ctx, id, c.Labels[labelHelper], script, file); err != nil {
-			return fmt.Errorf("finish the interrupted %s of %s: %w", c.Labels[labelHelper], id, err)
+	for _, c := range left {
+		task, file := c.Labels[labelHelper], c.Labels[labelFile]
+		slog.Warn("cleaning up after an interruption", "instance", id, "task", task)
+		if task == saving {
+			m.dropUnfinished(ctx, id, file)
+		} else if err := m.helper(ctx, id, task, resumeScript, file); err != nil {
+			slog.Error("finish the interrupted restore", "instance", id, "error", err)
+			return unavailable(managerapi.CodeRestore, "an interrupted restore of this instance could not be finished, see the manager log")
 		}
 	}
 	return nil
+}
+
+// dropUnfinished deletes what a backup had written when it was cut off.
+func (m *manager) dropUnfinished(ctx context.Context, id, file string) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := m.helper(ctx, id, saving, `rm -f "/backup/$1.tmp"`, file); err != nil {
+		slog.Error("delete an unfinished backup", "instance", id, "file", file, "error", err)
+	}
 }
