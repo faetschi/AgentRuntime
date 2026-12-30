@@ -10,7 +10,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/volume"
 	"github.com/moby/moby/client"
 
@@ -174,6 +177,70 @@ func TestUsage(t *testing.T) {
 	if _, err := m.usage(t.Context(), []string{"gone"}); err == nil {
 		t.Error("no error where nothing could be measured")
 	}
+}
+
+type inMemory struct{ http.Handler }
+
+func (h inMemory) RoundTrip(r *http.Request) (*http.Response, error) {
+	w, done := httptest.NewRecorder(), make(chan struct{})
+	go func() { h.ServeHTTP(w, r); close(done) }()
+	select {
+	case <-done:
+		return w.Result(), nil
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+}
+
+// However long Docker takes for a call, an instance is held for 2 minutes at most.
+func TestUsageStillLetsGo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var held time.Time
+		var holds []time.Duration
+		slow := func() { time.Sleep(time.Hour) }
+		mux := http.NewServeMux()
+		for pattern, f := range map[string]http.HandlerFunc{
+			"GET /containers/ar-i-it/json": func(w http.ResponseWriter, _ *http.Request) {
+				answer(w, http.StatusOK, container.InspectResponse{ID: "it", State: &container.State{Status: container.StateRunning, Running: true},
+					Config: &container.Config{Labels: map[string]string{labelInstance: "it"}}})
+			},
+			"GET /volumes": func(w http.ResponseWriter, _ *http.Request) {
+				slow()
+				answer(w, http.StatusOK, volume.ListResponse{Volumes: []volume.Volume{{Name: "ar-v-it", Labels: map[string]string{labelInstance: "it"}}}})
+			},
+			"POST /containers/it/pause": func(w http.ResponseWriter, _ *http.Request) {
+				held = time.Now()
+				w.WriteHeader(http.StatusNoContent)
+			},
+			"POST /containers/it/unpause": func(w http.ResponseWriter, _ *http.Request) {
+				holds = append(holds, time.Since(held))
+				w.WriteHeader(http.StatusNoContent)
+			},
+			"POST /containers/create": func(w http.ResponseWriter, _ *http.Request) {
+				answer(w, http.StatusCreated, map[string]string{"Id": "c"})
+			},
+			"POST /containers/{id}/start": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+			"POST /containers/{id}/wait": func(w http.ResponseWriter, _ *http.Request) {
+				answer(w, http.StatusOK, map[string]int{"StatusCode": 0})
+			},
+			"GET /containers/{id}/logs": func(http.ResponseWriter, *http.Request) { slow() },
+			"DELETE /containers/{id}":   func(w http.ResponseWriter, _ *http.Request) { slow(); w.WriteHeader(http.StatusNoContent) },
+		} {
+			method, path, _ := strings.Cut(pattern, " ")
+			mux.HandleFunc(method+" /v1.52"+path, f)
+		}
+		docker, err := client.New(client.WithHTTPClient(&http.Client{Transport: inMemory{mux}}), client.WithAPIVersion("1.52"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := &manager{config: config{image: "i", diskLimit: 1 << 30}, docker: docker}
+		if u, err := m.usageStill(t.Context(), "it"); err != nil || !u.Unmeasured() {
+			t.Error(u, err)
+		}
+		if len(holds) != 1 || holds[0] > 2*time.Minute {
+			t.Error("held for", holds)
+		}
+	})
 }
 
 // Docker makes everyone wait while it removes a volume with many nested folders, so it only gets empty ones.

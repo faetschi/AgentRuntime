@@ -234,6 +234,10 @@ func (m *manager) helper(ctx context.Context, id, task, script, file string) (er
 	if err != nil {
 		return err
 	}
+	// Looked at again now that this container uses the home: a removal sees that, or is seen here.
+	if _, err := m.instance(ctx, id); err != nil {
+		return errors.Join(err, remove(name))
+	}
 	defer func() {
 		var exit exitError
 		unchanged := errors.As(err, &exit) && (exit.code == unreadable || exit.code == noSpace)

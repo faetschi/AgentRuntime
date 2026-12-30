@@ -46,15 +46,13 @@ counted=$({ find "/m/$name" -printf "%y %n %D:%i %b\n" 2>/dev/null && echo end; 
 echo "$name $enforced ${counted:--1 -1}"' sh`
 )
 
-// usage measures the volumes of these instances. It takes no instance's lock: nothing waits for it. Each instance has a
-// container of its own, so its files can't use up the memory another one's count needs. They get their turn in the order
-// of ids.
-func (m *manager) usage(ctx context.Context, ids []string) (map[string]managerapi.Usage, error) {
+// volumes returns the home and the /tmp of these instances, for each that has any.
+func (m *manager) volumes(ctx context.Context, ids []string) (map[string][2]*volume.Volume, error) {
 	list, err := m.docker.VolumeList(ctx, client.VolumeListOptions{Filters: make(client.Filters).Add("label", labelInstance)})
 	if err != nil {
 		return nil, err
 	}
-	volumes := map[string][2]*volume.Volume{} // home and /tmp
+	volumes := map[string][2]*volume.Volume{}
 	for _, v := range list.Items {
 		id := v.Labels[labelInstance]
 		of := volumes[id]
@@ -68,6 +66,17 @@ func (m *manager) usage(ctx context.Context, ids []string) (map[string]managerap
 			of[1] = &v
 		}
 		volumes[id] = of
+	}
+	return volumes, nil
+}
+
+// usage measures the volumes of these instances. It takes no instance's lock: nothing waits for it. Each instance has a
+// container of its own, so its files can't use up the memory another one's count needs. They get their turn in the order
+// of ids.
+func (m *manager) usage(ctx context.Context, ids []string) (map[string]managerapi.Usage, error) {
+	volumes, err := m.volumes(ctx, ids)
+	if err != nil {
+		return nil, err
 	}
 	out := map[string]managerapi.Usage{}
 	if len(volumes) == 0 {
@@ -119,16 +128,21 @@ func (m *manager) usageStill(ctx context.Context, id string) (managerapi.Usage, 
 	if err != nil {
 		return managerapi.Usage{}, err
 	}
+	volumes, err := m.volumes(ctx, []string{id}) // before the programs are held: Docker may let this wait for long
+	if err != nil || len(volumes) == 0 {
+		return managerapi.Usage{}, err
+	}
+	measuring, cancel := context.WithTimeout(ctx, measureTime)
+	defer cancel()
 	if running(c) {
 		if _, err := m.docker.ContainerPause(ctx, c.ID, client.ContainerPauseOptions{}); err != nil {
 			return managerapi.Usage{}, err
 		}
-		defer m.unpause(ctx, id, c.ID)
+		letGo := sync.OnceFunc(func() { m.unpause(ctx, id, c.ID) })
+		defer letGo()
+		context.AfterFunc(measuring, letGo) // whatever Docker still keeps the count waiting for then
 	}
-	all, err := m.usage(ctx, []string{id})
-	u := all[id]
-	u.Busy = false // that is this call
-	return u, err
+	return m.measure(measuring, volumes[id])
 }
 
 func (m *manager) unpause(ctx context.Context, id, container string) {
@@ -196,12 +210,25 @@ var errRunTime = errors.New("it took too long")
 // and with errRunTime.
 func (m *manager) run(ctx context.Context, o runOptions) (string, error) {
 	name := o.name + rand.Text()
+	if _, err := m.create(ctx, name, labelMeasure, "1", o); err != nil {
+		return "", err
+	}
+	defer func() {
+		if _, err := m.docker.ContainerRemove(context.WithoutCancel(ctx), name, client.ContainerRemoveOptions{Force: true}); err != nil {
+			slog.Error("remove a container", "container", name, "error", err)
+		}
+	}()
+	return m.await(ctx, name)
+}
+
+// create makes the container of run, with one label.
+func (m *manager) create(ctx context.Context, name, label, value string, o runOptions) (id string, err error) {
 	pids := int64(64)
-	if _, err := m.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+	res, err := m.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name,
 		Config: &container.Config{
 			Image: m.image, User: "0:0", Entrypoint: o.cmd[:1], Cmd: o.cmd[1:], Env: o.env,
-			Labels: map[string]string{labelMeasure: "1"}, NetworkDisabled: true,
+			Labels: map[string]string{label: value}, NetworkDisabled: true,
 		},
 		HostConfig: &container.HostConfig{
 			NetworkMode: "none", ReadonlyRootfs: true, CapDrop: []string{"ALL"}, CapAdd: o.caps,
@@ -209,15 +236,12 @@ func (m *manager) run(ctx context.Context, o runOptions) (string, error) {
 			Mounts:      o.mounts,
 			Resources:   container.Resources{Memory: 1 << 30, MemorySwap: 1 << 30, PidsLimit: &pids},
 		},
-	}); err != nil {
-		return "", err
-	}
-	after := context.WithoutCancel(ctx)
-	defer func() {
-		if _, err := m.docker.ContainerRemove(after, name, client.ContainerRemoveOptions{Force: true}); err != nil {
-			slog.Error("remove a container", "container", name, "error", err)
-		}
-	}()
+	})
+	return res.ID, err
+}
+
+// await starts the container, unless it runs already, and returns what run does.
+func (m *manager) await(ctx context.Context, name string) (string, error) {
 	if _, err := m.docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
 		return "", err
 	}
@@ -231,7 +255,7 @@ func (m *manager) run(ctx context.Context, o runOptions) (string, error) {
 	case res := <-wait.Result:
 		code = res.StatusCode
 	}
-	logs, err := m.docker.ContainerLogs(after, name, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
+	logs, err := m.docker.ContainerLogs(context.WithoutCancel(ctx), name, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
 	if err != nil {
 		return "", err
 	}

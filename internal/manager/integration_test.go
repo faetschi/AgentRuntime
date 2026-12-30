@@ -314,6 +314,13 @@ func TestIntegration(t *testing.T) {
 	if !moves() {
 		t.Error("repair did not let it go on")
 	}
+	// opening it comes first: it is let go on too, and not replaced
+	if _, err := docker.ContainerPause(ctx, an, client.ContainerPauseOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if ensure(a); inspect(an).ID != id1 || !moves() {
+		t.Error("opening one that was held did not let it go on")
+	}
 	sh(an, "mv mv gone; sleep 1; rm -rf gone")
 	if left, err := docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelMeasure)}); err != nil || len(left.Items) != 0 {
 		t.Error("a measuring container is left:", err)
@@ -744,9 +751,15 @@ func TestIntegration(t *testing.T) {
 	if err != nil || len(stuck) != 1 {
 		t.Fatal("no half restore:", len(stuck), err)
 	}
-	for _, name := range []string{stuck[0].ID, bn} {
+	for _, name := range []string{bn, stuck[0].ID} {
+		if err := m.removeVolume(ctx, managerapi.VolumeName(b)); err == nil {
+			t.Fatal("removed a home that is used")
+		}
 		if _, err := docker.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true}); err != nil {
 			t.Fatal(err)
+		}
+		if c, err := m.inspect(ctx, bn); c != nil || err != nil {
+			t.Fatal("a refused removal keeps the instance closed:", err)
 		}
 	}
 	if err := m.removeVolume(ctx, managerapi.VolumeName(b)); err != nil {
@@ -786,6 +799,105 @@ func TestIntegration(t *testing.T) {
 	if got := sh(bn, "ls /tmp"); !strings.Contains(got, "x") {
 		t.Errorf("the /tmp in use was emptied: %q", got)
 	}
+
+	// while a home is being removed nothing else gets at it, also when the command is cut off, until it is all gone
+	homeB := managerapi.VolumeName(b)
+	removing := func() (cutOff context.CancelFunc, result chan error) {
+		t.Helper()
+		sh(bn, "mkdir many && cd many && seq 200000 | xargs touch")
+		if _, err := api.Stop(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := docker.ContainerRemove(ctx, bn, client.ContainerRemoveOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		command, cutOff := context.WithCancel(ctx)
+		result = make(chan error, 1)
+		go func() { result <- m.removeVolume(command, homeB) }()
+		for range 600 {
+			if _, err := docker.ContainerPause(ctx, bn, client.ContainerPauseOptions{}); err == nil {
+				return cutOff, result // held halfway
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("the emptying did not start")
+		return
+	}
+	closed := func() {
+		t.Helper()
+		_, ensureErr := api.Ensure(ctx, b)
+		_, backupErr := api.Backup(ctx, b)
+		for what, err := range map[string]error{
+			"start": ensureErr, "backup": backupErr, "restore": api.Restore(ctx, b, kept.File), "delete": api.Remove(ctx, b),
+			// as if it had looked for the container just before that was made
+			"helper": m.helper(ctx, b, restoring, "echo lost > /data/x", kept.File),
+		} {
+			var no *managerapi.Error
+			if !errors.As(err, &no) || no.Code != managerapi.CodeRemoval || no.Status != 503 {
+				t.Errorf("%s while the home is removed: %v", what, err)
+			}
+		}
+		if left, err := m.helpers(ctx, labelInstance+"="+b); err != nil || len(left) != 0 {
+			t.Error("a refused helper is left:", err)
+		}
+		if s, err := api.Status(ctx, b); err != nil || s.State != managerapi.Stopped {
+			t.Errorf("state while the home is removed: %+v %v", s, err)
+		}
+		if all, err := api.List(ctx); err != nil || all[b].State == managerapi.Running {
+			t.Errorf("listed while the home is removed: %+v %v", all[b], err)
+		}
+	}
+	reopened := func() {
+		t.Helper()
+		if c, err := m.inspect(ctx, bn); c != nil || err != nil {
+			t.Fatal("still closed:", err)
+		}
+		if err := api.Restore(ctx, b, kept.File); err != nil {
+			t.Fatal(err)
+		}
+		ensure(b)
+		if got := sh(bn, "ls -d many 2>/dev/null; echo new > new; sleep 2; cat new"); got != "new" {
+			t.Errorf("after the removal: %q", got)
+		}
+	}
+
+	cutOff, result := removing()
+	closed()
+	if err := m.removeVolume(ctx, homeB); err == nil {
+		t.Error("two removals at once")
+	}
+	m.repair(ctx)
+	if inspect(bn).Config.Labels[labelMeasure] != "" {
+		t.Error("the next manager would remove the container")
+	}
+	cutOff() // the manager is restarted, and the command with it
+	if err := <-result; err == nil {
+		t.Error("the command was cut off without an error")
+	}
+	closed()
+	if _, err := docker.ContainerUnpause(ctx, bn, client.ContainerUnpauseOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cut, err := m.removals(ctx)
+	if err != nil || len(cut) != 1 { // others' would be seen to as well
+		t.Fatal("removals:", len(cut), err)
+	}
+	m.finishRemovals(ctx, cut)
+	reopened()
+
+	// the container itself ends halfway, as when the server restarts
+	_, result = removing()
+	if _, err := docker.ContainerKill(ctx, bn, client.ContainerKillOptions{Signal: "KILL"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err == nil {
+		t.Error("half a removal without an error")
+	}
+	closed()
+	if err := m.removeVolume(ctx, homeB); err != nil {
+		t.Fatal(err)
+	}
+	reopened()
 }
 
 // hostile is a home folder made to trap the root helpers: our own names as a FIFO, a link and a folder, planted state,

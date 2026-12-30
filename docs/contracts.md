@@ -56,15 +56,15 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 
 | Call | Does |
 |---|---|
-| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full, 503 `network` when the subnet pool is used up, 503 `restore` as explained below. |
+| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full, 503 `network` when the subnet pool is used up, 503 `restore` and `removal` as explained below. |
 | `POST /v1/instances/{id}/stop` | Clean stop, up to 90 s |
 | `GET /v1/instances` | Every instance that has a container, by ID, with one look at Docker; a missing one is stopped. No start time, no workers. |
 | `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers and of programs besides Pi Roam. |
 | `DELETE /v1/instances/{id}` | Removes container and network, and in the background the `/tmp` volume. Keeps the data. |
 | `GET /v1/usage?id=…&id=…` | By ID, for each that has volumes: `{"home", "tmp", "busy"}`, each volume `{"used", "files", "limit", "enforced"}`. Counts every file, at most 2 minutes, without waiting for other calls. `used` (bytes) and `files` are -1 when the count did not come to its end, unless what it saw is over the limit already. Counting a volume ends with the first file over its limit, so then both are at least that. `busy`: a call is going on, a backup or restore among them. |
 | `POST /v1/instances/{id}/usage` | The same for this one, `{"home", "tmp", "busy"}`, with its programs held (`docker pause`) while it is counted, at most 2 minutes. If the manager is cut off meanwhile, it lets them go on when it is back. |
-| `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running. 503 `disk` when the disk is nearly full, 503 `restore` as explained below. |
-| `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content. 503 `restore` as explained below. |
+| `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running. 503 `disk` when the disk is nearly full, 503 `restore` and `removal` as explained below. |
+| `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content. 503 `restore` and `removal` as explained below. |
 | `GET /v1/limits` | `{"maxRunning", "diskFree", "diskTotal", "filesFree", "filesTotal"}`: bytes, and how many files the disk has room for. Both values of a pair are 0 when not known; btrfs has no number of files. |
 
 "Nearly full" is less than 5% free, at most 5 GB, or less than 5% of the files the disk has room for, at most 655,360 (one for each 8 KB of 5 GB). On XFS, which makes room for files out of free space, that total shrinks as the disk fills, but stays far above the level until the free space is below the other level too, or files have used up the share of the disk they may take (25% up to 1 TB). A restore keeps its state on the backup volume, as `.restore-<id>`, out of the instance's reach.
@@ -78,6 +78,8 @@ XFS counts by project ID, and a new file gets its folder's. A file's owner may c
 A restore that was cut off is finished when the manager starts, and before the instance is next started, backed up or restored. While that fails, those calls answer 503 `restore`: half restored data is never opened. Other instances are not affected. The restore's helper container, `ar-h-<id>`, is what tells of it, so it stays until the data is whole. An unfinished backup is deleted.
 
 **Removing volumes.** People can nest millions of folders in each other. Docker removes such a volume only after minutes or not at all, and nobody can make or remove a volume meanwhile. `rm` and `find -delete` would take hours or days. So the manager empties a volume first, in a container `ar-rm-…` (same label and memory, at most an hour) that moves the folders in each folder to the top before it deletes it, and calls Docker only for an empty one. An old `/tmp` volume goes that way in the background, after the new container was started or the instance deleted. One that is left, because that failed or was cut off, is tried again when the manager starts and at the instance's next new container; the manager's log names it. `usage` counts only the newest. A restore clears its folders the same way.
+
+The command `volume rm` runs beside the manager, without its turns. For a home, `ar-v-<id>`, the container that empties it (label `agentruntime.remove`, no time limit) therefore has the name of the instance's own, `ar-i-<id>`, and is there until the volume is gone. It is made first, and starts only if no container uses the volume then; a backup or restore makes its container first and then looks for this one. Meanwhile every call that changes the instance answers 503 `removal`, and its state is `stopped`. If the command is cut off or fails, the container stays and the instance stays closed. The manager goes on with it when it starts, and so does the same command.
 
 When a stopped instance starts and its image or settings changed, its container is recreated (volume kept). A running one is never replaced.
 
@@ -270,4 +272,4 @@ In the manager container, `docker exec agentruntime-manager agentruntime …`:
 volume rm <volume>
 ```
 
-It empties and removes a volume of an instance, unless a container uses it.
+It empties and removes a volume of an instance, unless a container uses it. Nobody can open the instance until its home is all gone, see [Manager API](#manager-api).

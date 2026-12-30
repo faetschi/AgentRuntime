@@ -121,8 +121,13 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("docker: %w", err)
 	}
+	removals, err := m.removals(ctx)
+	if err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
 	// Beside serving: one instance's trouble must not keep the others waiting.
 	go m.finishAll(ctx, left)
+	go m.finishRemovals(ctx, removals)
 	go func() {
 		m.removeMeasures(ctx)
 		m.dropLeftTmp(ctx)
