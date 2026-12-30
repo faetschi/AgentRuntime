@@ -654,6 +654,40 @@ func TestIntegration(t *testing.T) {
 	if _, err := docker.NetworkInspect(ctx, managerapi.NetworkName(c), client.NetworkInspectOptions{}); err == nil {
 		t.Error("network left behind")
 	}
+
+	// the guide's way out of a restore that can't be finished: delete the helper, the container and the data volume,
+	// which leaves the /tmp volume behind, and restore
+	ensure(b)
+	tmpB := tmpOf(bn)
+	kept, err := api.Backup(ctx, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.helper(ctx, b, restoring, unpack+lines[0]+"exit 9", kept.File); err == nil {
+		t.Fatal("the cut script succeeded")
+	}
+	stuck, err := m.helpers(ctx, labelInstance+"="+b)
+	if err != nil || len(stuck) != 1 {
+		t.Fatal("no half restore:", len(stuck), err)
+	}
+	for _, name := range []string{stuck[0].ID, bn} {
+		if _, err := docker.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := docker.VolumeRemove(ctx, managerapi.VolumeName(b), client.VolumeRemoveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Restore(ctx, b, kept.File); err != nil {
+		t.Fatal(err)
+	}
+	ensure(b)
+	if tmpOf(bn) == tmpB {
+		t.Error("the new container has the old /tmp")
+	}
+	if _, err := docker.VolumeInspect(ctx, tmpB, client.VolumeInspectOptions{}); err == nil {
+		t.Error("the old /tmp volume is left")
+	}
 }
 
 // hostile is a home folder made to trap the root helpers: our own names as a FIFO, a link and a folder, planted state,
