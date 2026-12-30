@@ -1,8 +1,11 @@
 package manager
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -103,7 +106,7 @@ func TestUsage(t *testing.T) {
 	}
 	var mu sync.Mutex
 	measured := map[string]string{} // by container
-	m := &manager{config: config{diskLimit: 2 << 30, image: "i"}, docker: fakeDocker(t, map[string]http.HandlerFunc{
+	m := &manager{config: config{diskLimit: 2 << 30, image: "i"}, places: make(chan struct{}, measuresAtOnce), docker: fakeDocker(t, map[string]http.HandlerFunc{
 		"GET /volumes": func(w http.ResponseWriter, _ *http.Request) {
 			answer(w, http.StatusOK, volume.ListResponse{Volumes: []volume.Volume{
 				// x1 is an older /tmp that waits to be removed
@@ -192,14 +195,199 @@ func (h inMemory) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 }
 
+// dockerInMemory is fakeDocker without a network, so that synctest's time passes.
+func dockerInMemory(t *testing.T, calls map[string]http.HandlerFunc) *client.Client {
+	t.Helper()
+	mux := http.NewServeMux()
+	for pattern, f := range calls {
+		method, path, _ := strings.Cut(pattern, " ")
+		mux.HandleFunc(method+" /v1.52"+path, f)
+	}
+	docker, err := client.New(client.WithHTTPClient(&http.Client{Transport: inMemory{mux}}), client.WithAPIVersion("1.52"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return docker
+}
+
+// hundred is a manager with 100 instances, i00 to i99, where counting one takes this long, and helpers that are there.
+// most is how many containers counted at once.
+func hundred(t *testing.T, takes time.Duration, helpers ...container.Summary) (m *manager, ids []string, most func() int) {
+	var mu sync.Mutex
+	now, high := 0, 0
+	count := func(n int) {
+		mu.Lock()
+		defer mu.Unlock()
+		now += n
+		high = max(high, now)
+	}
+	volumes := map[string]string{} // by container
+	var list []volume.Volume
+	for n := range 100 {
+		id := fmt.Sprintf("i%02d", n)
+		ids = append(ids, id)
+		list = append(list, volume.Volume{Name: managerapi.VolumeName(id), Labels: map[string]string{labelInstance: id}})
+	}
+	return &manager{config: config{image: "i", diskLimit: 1 << 30}, places: make(chan struct{}, measuresAtOnce), docker: dockerInMemory(t, map[string]http.HandlerFunc{
+		"GET /volumes": func(w http.ResponseWriter, _ *http.Request) {
+			answer(w, http.StatusOK, volume.ListResponse{Volumes: list})
+		},
+		"POST /containers/create": func(w http.ResponseWriter, r *http.Request) {
+			var in struct{ Cmd []string }
+			json.NewDecoder(r.Body).Decode(&in)
+			count(1)
+			mu.Lock()
+			defer mu.Unlock()
+			volumes[r.URL.Query().Get("name")], _, _ = strings.Cut(in.Cmd[3], ":")
+			answer(w, http.StatusCreated, map[string]string{"Id": "c"})
+		},
+		"POST /containers/{id}/start": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+		"POST /containers/{id}/wait": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(takes):
+			case <-r.Context().Done():
+			}
+			answer(w, http.StatusOK, map[string]int{"StatusCode": 0})
+		},
+		"GET /containers/{id}/logs": func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			if takes > measureTime {
+				return // it was killed before it printed anything
+			}
+			out := volumes[r.PathValue("id")] + " 0 2000000000 5\n" // over the limit
+			w.Write(append([]byte{1, 0, 0, 0, 0, 0, 0, byte(len(out))}, out...))
+		},
+		"DELETE /containers/{id}": func(w http.ResponseWriter, _ *http.Request) { count(-1); w.WriteHeader(http.StatusNoContent) },
+		"GET /containers/json": func(w http.ResponseWriter, r *http.Request) {
+			var filters struct{ Label map[string]bool }
+			json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
+			found := []container.Summary{}
+			for _, h := range helpers {
+				if task := h.Labels[labelHelper]; filters.Label[labelHelper] && !slices.ContainsFunc([]string{saving, restoring}, func(other string) bool {
+					return other != task && filters.Label[labelHelper+"="+other]
+				}) {
+					found = append(found, h)
+				}
+			}
+			answer(w, http.StatusOK, found)
+		},
+		"GET /containers/{name}/json": func(w http.ResponseWriter, r *http.Request) {
+			id := strings.TrimPrefix(r.PathValue("name"), managerapi.ContainerName(""))
+			answer(w, http.StatusOK, container.InspectResponse{ID: id, State: &container.State{Status: container.StateExited},
+				Config: &container.Config{Labels: map[string]string{labelInstance: id}}})
+		},
+	})}, ids, func() int { mu.Lock(); defer mu.Unlock(); return high }
+}
+
+// 100 instances of 6 seconds each are all measured in one call. Slower ones are skipped when the time is up, which is
+// not the same as one whose count did not end in its own 2 minutes.
+func TestHundredGetTheirTurn(t *testing.T) {
+	for takes, want := range map[time.Duration]struct {
+		measured, unmeasured int
+		ends                 time.Duration
+	}{
+		6 * time.Second:  {measured: 100, ends: 150 * time.Second},
+		50 * time.Second: {measured: 16, ends: 200 * time.Second},
+		time.Hour:        {unmeasured: 8, ends: 4 * time.Minute},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			m, ids, _ := hundred(t, takes)
+			began := time.Now()
+			all, err := m.usage(t.Context(), ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+			measured, unmeasured := 0, 0
+			for n, id := range ids {
+				switch u := all[id]; {
+				case u.Skipped:
+					if n < want.measured+want.unmeasured {
+						t.Error("skipped before its turn:", id)
+					}
+				case u.Unmeasured():
+					unmeasured++
+				case u.Home.Used == 2e9:
+					measured++
+				}
+			}
+			if took := time.Since(began); measured != want.measured || unmeasured != want.unmeasured || took != want.ends {
+				t.Errorf("%v each: %d measured, %d not, after %v", takes, measured, unmeasured, took)
+			}
+		})
+	}
+}
+
+// The admin page, the look while the disk is low, a start and one whose programs are held share the places, and nobody
+// waits for all the instances of another.
+func TestMeasuringSharesPlaces(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, ids, most := hundred(t, 6*time.Second)
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() { m.usage(t.Context(), ids) })
+		}
+		time.Sleep(time.Second)
+		for name, call := range map[string]func(context.Context) error{
+			"start": func(ctx context.Context) error { _, err := m.usage(ctx, ids[99:]); return err },
+			"held":  func(ctx context.Context) error { _, err := m.usageStill(ctx, ids[98]); return err },
+		} {
+			wg.Go(func() {
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second) // edge's measureStart
+				defer cancel()
+				if err := errors.Join(call(ctx), ctx.Err()); err != nil {
+					t.Error(name, err)
+				}
+			})
+		}
+		wg.Wait()
+		if n := most(); n != measuresAtOnce {
+			t.Error(n, "measured at once")
+		}
+	})
+}
+
+// What a backup left behind does not keep an instance from being stopped over its limit. Half a restore does.
+func TestLeftoverBackupIsNotBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, ids, _ := hundred(t, time.Second,
+			container.Summary{Labels: map[string]string{labelInstance: "i00", labelHelper: saving}},
+			container.Summary{Labels: map[string]string{labelInstance: "i01", labelHelper: restoring}})
+		m.lock("i02") <- struct{}{}
+		all, err := m.usage(t.Context(), ids[:4])
+		if err != nil || all["i00"].Busy || !all["i01"].Busy || !all["i02"].Busy || all["i03"].Busy {
+			t.Errorf("%+v %v", all, err)
+		}
+	})
+}
+
+// The containers a manager left are listed before it serves, so that none of its own is taken for one.
+func TestMeasuresListedBeforeServing(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("filters"), labelMeasure) {
+			answer(w, http.StatusInternalServerError, map[string]string{"message": "no list"})
+			return
+		}
+		answer(w, http.StatusOK, []any{})
+	}))
+	defer s.Close()
+	t.Setenv("DOCKER_HOST", "tcp://"+s.Listener.Addr().String())
+	t.Setenv("DOCKER_API_VERSION", "1.52")
+	t.Setenv("AGENTRUNTIME_SECRET", strings.Repeat("s", 32))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := Run(ctx); err == nil || !strings.Contains(err.Error(), "no list") {
+		t.Error("served without the list:", err)
+	}
+}
+
 // However long Docker takes for a call, an instance is held for 2 minutes at most.
 func TestUsageStillLetsGo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var held time.Time
 		var holds []time.Duration
 		slow := func() { time.Sleep(time.Hour) }
-		mux := http.NewServeMux()
-		for pattern, f := range map[string]http.HandlerFunc{
+		docker := dockerInMemory(t, map[string]http.HandlerFunc{
 			"GET /containers/ar-i-it/json": func(w http.ResponseWriter, _ *http.Request) {
 				answer(w, http.StatusOK, container.InspectResponse{ID: "it", State: &container.State{Status: container.StateRunning, Running: true},
 					Config: &container.Config{Labels: map[string]string{labelInstance: "it"}}})
@@ -225,15 +413,8 @@ func TestUsageStillLetsGo(t *testing.T) {
 			},
 			"GET /containers/{id}/logs": func(http.ResponseWriter, *http.Request) { slow() },
 			"DELETE /containers/{id}":   func(w http.ResponseWriter, _ *http.Request) { slow(); w.WriteHeader(http.StatusNoContent) },
-		} {
-			method, path, _ := strings.Cut(pattern, " ")
-			mux.HandleFunc(method+" /v1.52"+path, f)
-		}
-		docker, err := client.New(client.WithHTTPClient(&http.Client{Transport: inMemory{mux}}), client.WithAPIVersion("1.52"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		m := &manager{config: config{image: "i", diskLimit: 1 << 30}, docker: docker}
+		})
+		m := &manager{config: config{image: "i", diskLimit: 1 << 30}, places: make(chan struct{}, measuresAtOnce), docker: docker}
 		if u, err := m.usageStill(t.Context(), "it"); err != nil || !u.Unmeasured() {
 			t.Error(u, err)
 		}

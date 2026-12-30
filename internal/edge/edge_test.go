@@ -48,6 +48,8 @@ type fakeManager struct {
 	measuring, most      int           // Usage calls now, and the most at once
 	slow                 time.Duration // what a Usage call takes
 	usageErr             error
+	reach                int                         // if set, a Usage call has time for so many, and skips the others
+	reached              []string                    // by the last Usage call
 	onStop               func()                      // called by Stop, with mu held
 	still                map[string]managerapi.Usage // what UsageStill finds; an error if it is not there
 	held                 []string                    // whose programs were held for that
@@ -83,7 +85,13 @@ func (m *fakeManager) Usage(ctx context.Context, ids ...string) (map[string]mana
 		return nil, ctx.Err()
 	}
 	all := map[string]managerapi.Usage{}
-	for _, id := range ids {
+	m.reached = nil
+	for n, id := range ids {
+		if m.reach > 0 && n >= m.reach {
+			all[id] = managerapi.Usage{Skipped: true}
+			continue
+		}
+		m.reached = append(m.reached, id)
 		if u, ok := m.usage[id]; ok {
 			all[id] = u
 		}

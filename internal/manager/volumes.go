@@ -245,9 +245,10 @@ func (m *manager) removeHome(ctx context.Context, remover, name string) error {
 	return err
 }
 
-// removals lists the containers that empty a home. When the manager starts, the commands that made them are cut off.
-func (m *manager) removals(ctx context.Context) ([]container.Summary, error) {
-	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelRemove)})
+// labelled lists the containers with this label. When the manager starts, the calls and commands that made those that
+// measure or empty volumes are cut off.
+func (m *manager) labelled(ctx context.Context, label string) ([]container.Summary, error) {
+	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", label)})
 	return list.Items, err
 }
 

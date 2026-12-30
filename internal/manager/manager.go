@@ -48,8 +48,9 @@ type manager struct {
 	docker *client.Client
 	secret keys.Secret
 
-	locks     sync.Map // instance ID -> chan struct{} holding one
-	dropping  sync.Map // names of the volumes being removed
+	locks     sync.Map      // instance ID -> chan struct{} holding one
+	dropping  sync.Map      // names of the volumes being removed
+	places    chan struct{} // holds one for each instance being measured, measuresAtOnce at most
 	networkMu sync.Mutex
 	limitKind sync.Once // says once which kind of disk limit this server has
 	startMu   sync.Mutex
@@ -116,12 +117,16 @@ func Run(ctx context.Context) error {
 	defer docker.Close()
 	// The keys folder is a Docker volume, so its filesystem is the one all instance data is on.
 	cfg.disk = func() (managerapi.Limits, error) { return diskSpace(aikeys.Dir) }
-	m := &manager{config: cfg, docker: docker, secret: secret}
+	m := &manager{config: cfg, docker: docker, secret: secret, places: make(chan struct{}, measuresAtOnce)}
 	left, err := m.helpers(ctx)
 	if err != nil {
 		return fmt.Errorf("docker: %w", err)
 	}
-	removals, err := m.removals(ctx)
+	removals, err := m.labelled(ctx, labelRemove)
+	if err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
+	measures, err := m.labelled(ctx, labelMeasure)
 	if err != nil {
 		return fmt.Errorf("docker: %w", err)
 	}
@@ -129,7 +134,7 @@ func Run(ctx context.Context) error {
 	go m.finishAll(ctx, left)
 	go m.finishRemovals(ctx, removals)
 	go func() {
-		m.removeMeasures(ctx)
+		m.removeMeasures(ctx, measures)
 		m.dropLeftTmp(ctx)
 	}()
 	go func() {

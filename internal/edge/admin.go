@@ -440,12 +440,14 @@ func diskText(all map[string]managerapi.Usage, at time.Time, id string) diskRow 
 	switch {
 	case at.IsZero():
 		return diskRow{Use: "not measured yet"}
+	case u.Skipped:
+		return diskRow{Use: "unknown"}
 	case !ok || u.Home == (managerapi.VolumeUsage{}): // no volume for its data
 		return diskRow{Use: "no data"}
 	}
 	size := func(v managerapi.VolumeUsage) string {
 		if v.Used < 0 {
-			return "unknown (too many files)"
+			return "unknown"
 		}
 		if v.Limit > 0 && v.Files > v.FileLimit() {
 			return fmt.Sprintf("%s in too many files (limit %d)", gb(v.Used), v.FileLimit())

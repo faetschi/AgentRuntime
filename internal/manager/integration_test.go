@@ -77,7 +77,7 @@ func TestIntegration(t *testing.T) {
 	}
 
 	m := &manager{
-		docker: docker,
+		docker: docker, places: make(chan struct{}, measuresAtOnce),
 		secret: keys.Secret("integration-test-secret-0123456789"),
 		config: config{
 			image: image, backupVolume: run + "-backups", edge: run + "-edge", egress: run + "-egress",
@@ -878,7 +878,7 @@ func TestIntegration(t *testing.T) {
 	if _, err := docker.ContainerUnpause(ctx, bn, client.ContainerUnpauseOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	cut, err := m.removals(ctx)
+	cut, err := m.labelled(ctx, labelRemove)
 	if err != nil || len(cut) != 1 { // others' would be seen to as well
 		t.Fatal("removals:", len(cut), err)
 	}

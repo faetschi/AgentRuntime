@@ -83,6 +83,8 @@ type Usage struct {
 	Tmp  VolumeUsage `json:"tmp"`
 	// Busy means a call for the instance is going on, a backup or restore among them, so the sizes may be halfway.
 	Busy bool `json:"busy"`
+	// Skipped means its turn did not come, which says nothing about the instance. The sizes are then empty.
+	Skipped bool `json:"skipped,omitempty"`
 }
 
 // VolumeUsage is one of an instance's volumes.

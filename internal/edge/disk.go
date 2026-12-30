@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -18,7 +19,7 @@ import (
 // every file, so only then and for the admin page.
 
 const (
-	measureWait  = 3 * time.Minute  // longer than the manager takes at most
+	measureWait  = 6 * time.Minute  // longer than the manager takes at most
 	measureStart = 20 * time.Second // how long a start waits for it, its turn included
 	measureEvery = time.Minute      // how old the admin page's sizes get before they are measured again
 
@@ -138,11 +139,7 @@ func (e *edge) stopOverLimit(ctx context.Context) {
 		e.setUnmeasured(nil)
 		return
 	}
-	// Those that could not be measured the last time come last, so they don't use up the others' time.
-	slices.SortFunc(running, func(a, b string) int { return cmp.Compare(e.missed(a), e.missed(b)) })
-	measure, done := context.WithTimeout(ctx, measureWait)
-	defer done()
-	all, err := e.manager.Usage(measure, running...)
+	all, err := e.measure(ctx, running, true)
 	if err != nil {
 		slog.Error("measuring the instances", "error", err)
 		e.setUnmeasured(running)
@@ -150,10 +147,13 @@ func (e *edge) stopOverLimit(ctx context.Context) {
 	}
 	var unmeasured []string
 	for _, id := range running {
-		if all[id].Unmeasured() {
+		switch {
+		case all[id].Skipped:
+			unmeasured = append(unmeasured, id)
+		case all[id].Unmeasured():
 			unmeasured = append(unmeasured, id)
 			e.setMissed(id, e.missed(id)+1)
-		} else if e.missed(id) >= uncountable {
+		case e.missed(id) >= uncountable:
 			e.setMissed(id, 0)
 		}
 	}
@@ -194,6 +194,46 @@ func (e *edge) stopOverLimit(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// turn is what decides when an instance is measured, if there is not time for all.
+type turn struct {
+	at    time.Time // of its last one
+	share float64   // of its disk limit, then
+}
+
+// measure asks the manager for the sizes of these instances. The one whose last turn is longest ago comes first, so each
+// gets one; among equals the one that took most of its limit. With overFirst, those that were over it come before all.
+func (e *edge) measure(ctx context.Context, ids []string, overFirst bool) (map[string]managerapi.Usage, error) {
+	ctx, cancel := context.WithTimeout(ctx, measureWait)
+	defer cancel()
+	e.disk.mu.Lock()
+	turns := maps.Clone(e.disk.turns)
+	e.disk.mu.Unlock()
+	slices.SortFunc(ids, func(a, b string) int {
+		x, y := turns[a], turns[b]
+		if overFirst && (x.share > 1) != (y.share > 1) {
+			return cmp.Compare(y.share, x.share)
+		}
+		return cmp.Or(x.at.Compare(y.at), cmp.Compare(y.share, x.share))
+	})
+	all, err := e.manager.Usage(ctx, ids...)
+	if err != nil {
+		return nil, err
+	}
+	e.disk.mu.Lock()
+	defer e.disk.mu.Unlock()
+	if e.disk.turns == nil {
+		e.disk.turns = map[string]turn{}
+	}
+	now := time.Now()
+	for id, u := range all {
+		if !u.Skipped {
+			v, _ := u.Over()
+			e.disk.turns[id] = turn{now, v.Share()}
+		}
+	}
+	return all, nil
 }
 
 // missed is how many looks could not measure the instance since its programs were last held for one, or uncountable.
@@ -262,6 +302,7 @@ type diskSizes struct {
 	measuring  bool
 	unmeasured []string
 	missed     map[string]int
+	turns      map[string]turn
 }
 
 // sizes returns the last measurement and when it was made, the zero time if never. An old one is made anew in the
@@ -276,9 +317,7 @@ func (e *edge) sizes(instances []store.Instance) (map[string]managerapi.Usage, t
 			ids[n] = i.ID
 		}
 		e.jobs.wg.Go(func() {
-			ctx, cancel := context.WithTimeout(e.jobs.ctx, measureWait)
-			defer cancel()
-			all, err := e.manager.Usage(ctx, ids...)
+			all, err := e.measure(e.jobs.ctx, ids, false)
 			e.disk.mu.Lock()
 			defer e.disk.mu.Unlock()
 			e.disk.measuring, e.disk.tried = false, time.Now()
