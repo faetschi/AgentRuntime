@@ -150,7 +150,7 @@ func (m *manager) spec(id, imageID, networkID string) client.ContainerCreateOpti
 		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(managerapi.NetworkName(id)),
 			CapDrop:     []string{"ALL"},
-			SecurityOpt: []string{"no-new-privileges"},
+			SecurityOpt: append(seccompOptions(), "no-new-privileges"),
 			Init:        &init,
 			Mounts: []mount.Mount{
 				{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/home/pi"},
