@@ -1,7 +1,7 @@
 # AgentRuntime: technical overview
 
 **Status:** first working version
-**License:** Apache-2.0 for AgentRuntime's own code. Pi Roam is MIT.
+**License:** MIT for AgentRuntime's own code ([LICENSE](LICENSE)). Pi Roam is MIT.
 
 AgentRuntime runs **unmodified Pi Roam** for several people and departments on one Linux host, started with one `docker compose up`.
 

@@ -1,7 +1,7 @@
 # AgentRuntime Plan
 
 **Status:** the MVP for IT is built, with company login, an admin page and an optional AI gateway, 2026-12-29. Results of the checks are in [docs/m0-verification-spike.md](docs/m0-verification-spike.md).
-**License:** Apache-2.0 for our code. Pi Roam is MIT.
+**License:** MIT for our code ([LICENSE](LICENSE)). Pi Roam is MIT.
 **See also:** [README.md](README.md) (short version), [agent-runtime.md](agent-runtime.md) (technical overview), [architecture-diagrams.html](architecture-diagrams.html), [docs/m0-verification-spike.md](docs/m0-verification-spike.md) (checks before and during the build).
 
 Claims about Pi Roam come from its docs and source (1.12.0, repository commit `d5c6ac0`). Anything marked **(M0)** is an assumption we still have to test.
