@@ -78,7 +78,7 @@ func TestIntegration(t *testing.T) {
 		config: config{
 			image: image, backupVolume: run + "-backups", edge: run + "-edge", egress: run + "-egress",
 			aiKeys: aikeys.Store{Dir: t.TempDir(), Default: aikeys.Key{Provider: aikeys.OpenCode, Secret: "1"}}, maxRunning: 10,
-			memory: 256 << 20, nanoCPUs: 1e9, pids: 256,
+			memory: 256 << 20, nanoCPUs: 1e9, pids: 256, diskLimit: 1 << 30,
 			pool: netip.MustParsePrefix("10.231.77.0/24"),
 		},
 	}
@@ -199,6 +199,50 @@ func TestIntegration(t *testing.T) {
 	if got := sh(an, "cat /run/agentruntime/llm-token"); got != m.secret.LLMToken(a) {
 		t.Error("wrong token")
 	}
+
+	// /tmp is a volume of its own, made for this container and writable like any /tmp
+	tmpOf := func(name string) string {
+		t.Helper()
+		for _, mnt := range inspect(name).Mounts {
+			if mnt.Destination == "/tmp" {
+				return mnt.Name
+			}
+		}
+		t.Fatal(name, "has no /tmp volume")
+		return ""
+	}
+	if got := sh(an, "stat -c %a /tmp; echo x > /tmp/t && cat /tmp/t"); got != "1777\nx" {
+		t.Errorf("/tmp: %q", got)
+	}
+	tmp1 := tmpOf(an)
+	if !strings.HasPrefix(tmp1, managerapi.TmpVolumeName(a)+"-") {
+		t.Errorf("/tmp is %s", tmp1)
+	}
+
+	// measuring counts also what the user closed to others, and says whether the server holds the limit
+	sh(an, "mkdir hidden && head -c 5000000 /dev/urandom > hidden/f && chmod 000 hidden; head -c 3000000 /dev/urandom > /tmp/big")
+	home, err := docker.VolumeInspect(ctx, managerapi.VolumeName(a), client.VolumeInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quota := home.Volume.Options["size"] != "" // only on XFS with pquota
+	use, err := api.Usage(ctx, false, a, b, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := use[a]; u.Home.Used < 5e6 || u.Home.Used > 6e6 || u.Tmp.Used < 3e6 || u.Home.Limit != 1<<30 || u.Home.Enforced != quota || u.Tmp.Enforced != quota {
+		t.Errorf("use of a: %+v, quota %t", u, quota)
+	}
+	if _, has := use[c]; has || len(use) != 2 {
+		t.Errorf("use: %+v", use)
+	}
+	if use, err = api.Usage(ctx, true, a); err != nil || (use[a].Home.Used == -1) != quota {
+		t.Errorf("only the soft limited: %+v %v", use, err)
+	}
+	if left, err := docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelMeasure)}); err != nil || len(left.Items) != 0 {
+		t.Error("a measuring container is left:", err)
+	}
+	sh(an, "chmod 700 hidden && rm -rf hidden /tmp/big")
 
 	// isolation
 	an4, bn4 := managerapi.NetworkName(a), managerapi.NetworkName(b)
@@ -342,6 +386,12 @@ func TestIntegration(t *testing.T) {
 	if i := inspect(an); i.ID == id1 || *i.HostConfig.PidsLimit != 200 {
 		t.Error("not recreated after a settings change")
 	}
+	if got := sh(an, "ls /tmp"); got != "" || tmpOf(an) == tmp1 {
+		t.Errorf("/tmp was kept for the new container: %q %s", got, tmpOf(an))
+	}
+	if _, err := docker.VolumeInspect(ctx, tmp1, client.VolumeInspectOptions{}); err == nil {
+		t.Error("the old /tmp volume is left")
+	}
 	if got := sh(an, "cat link"); got != "keep" {
 		t.Errorf("data lost on recreate: %q", got)
 	}
@@ -464,6 +514,9 @@ func TestIntegration(t *testing.T) {
 		}
 		leftOver(1)
 	}
+	if use, err := api.Usage(ctx, false, a); err != nil || !use[a].Busy {
+		t.Errorf("a half restored instance is not busy: %+v %v", use, err)
+	}
 	for range 2 {
 		m.finishAll(ctx, leftOver(1))
 		_, err = api.Ensure(ctx, a)
@@ -578,7 +631,17 @@ func TestIntegration(t *testing.T) {
 	}
 	ensure(b)
 
-	// delete keeps the volume
+	// delete keeps the volume, not the temporary files
+	if _, err := api.Stop(ctx, b); err != nil { // it has the one place
+		t.Fatal(err)
+	}
+	ensure(c)
+	tmpC := tmpOf(managerapi.ContainerName(c))
+	defer func() {
+		if _, err := docker.VolumeInspect(ctx, tmpC, client.VolumeInspectOptions{}); err == nil {
+			t.Error("the /tmp volume of a deleted instance is left")
+		}
+	}()
 	if err := api.Remove(ctx, c); err != nil {
 		t.Fatal(err)
 	}
