@@ -87,10 +87,15 @@ func (s Store) read() (file, error) {
 
 var changing sync.Mutex // the admin page's assignments may arrive together
 
-// shortcut: a command in the same moment as another process could lose one change, add a file lock if that happens.
+// change reads, edits and writes the file, alone: the admin page (egress) and the command (another process) both do.
 func (s Store) change(edit func(*file) error) error {
 	changing.Lock()
 	defer changing.Unlock()
+	unlock, err := lockDir(s.Dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	f, err := s.read()
 	if err != nil {
 		return err
@@ -120,12 +125,17 @@ func (s Store) For(instance string) (name string, k Key, ok bool, err error) {
 	if err != nil {
 		return "", k, false, err
 	}
+	name, k, ok = s.of(f, instance)
+	return name, k, ok, nil
+}
+
+func (s Store) of(f file, instance string) (name string, k Key, ok bool) {
 	name, assigned := f.Instances[instance]
 	if !assigned {
-		return Default, s.Default, s.Default.Secret != "", nil
+		return Default, s.Default, s.Default.Secret != ""
 	}
 	k, ok = f.Keys[name] // None is never a key's name
-	return name, k, ok, nil
+	return name, k, ok
 }
 
 var validName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
@@ -136,7 +146,7 @@ func (s Store) Set(name string, k Key) error {
 		return errors.New("a key name has 1 to 40 of a-z 0-9 -, starts and ends with a letter or digit, and is not default or none")
 	}
 	if k.Provider != OpenCode && k.Provider != OpenCodeGo && k.Provider != Anthropic && k.Provider != Gateway {
-		return errors.New("the provider is opencode, opencode-go or anthropic")
+		return errors.New("the provider is opencode, opencode-go, anthropic or gateway")
 	}
 	if (k.Provider == Gateway) != (len(k.Use) > 0) || slices.ContainsFunc(k.Use, func(u string) bool { return !validUse.MatchString(u) }) {
 		return errors.New("a gateway key, and only it, needs --use anthropic, openai, google or <gateway provider>/<model>")
@@ -163,34 +173,33 @@ func (s Store) Remove(name string) error {
 
 // Assign gives an instance a key, Default or None.
 func (s Store) Assign(instance, name string) error {
-	if !keys.ValidInstanceID(instance) {
-		return fmt.Errorf("%q is not an instance ID", instance)
-	}
-	return s.change(func(f *file) error {
-		if name == Default {
-			delete(f.Instances, instance)
-			return nil
-		}
-		if _, ok := f.Keys[name]; !ok && name != None {
-			return fmt.Errorf("no key %q", name)
-		}
-		f.Instances[instance] = name
-		return nil
-	})
+	_, err := s.Reassign(instance, name)
+	return err
 }
+
+// Unassign forgets an instance's assignment, also when the instance is deleted. A later one of that ID starts afresh.
+func (s Store) Unassign(instance string) error { return s.Assign(instance, Default) }
 
 // Reassign is Assign, and reports whether a running instance must be stopped and opened again to show the right models.
 // The default key's presence may not be known to the caller, so moving to it counts as a change.
 func (s Store) Reassign(instance, name string) (reopen bool, err error) {
-	_, before, had, err := s.For(instance)
-	if err != nil {
-		return false, err
+	if !keys.ValidInstanceID(instance) {
+		return false, fmt.Errorf("%q is not an instance ID", instance)
 	}
-	if err := s.Assign(instance, name); err != nil {
-		return false, err
-	}
-	_, after, has, err := s.For(instance)
-	return had != has || before.Provider != after.Provider || !slices.Equal(before.Use, after.Use) || name == Default, err
+	err = s.change(func(f *file) error {
+		_, before, had := s.of(*f, instance)
+		if name == Default {
+			delete(f.Instances, instance)
+		} else if _, ok := f.Keys[name]; ok || name == None {
+			f.Instances[instance] = name
+		} else {
+			return fmt.Errorf("no key %q", name)
+		}
+		_, after, has := s.of(*f, instance)
+		reopen = had != has || before.Provider != after.Provider || !slices.Equal(before.Use, after.Use) || name == Default
+		return nil
+	})
+	return reopen && err == nil, err
 }
 
 func (f file) users(name string) []string {

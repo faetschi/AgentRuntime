@@ -40,6 +40,11 @@ func Restart(ctx context.Context, db *store.Store, m Manager, id string) (int, e
 	if err != nil || status.State != managerapi.Running {
 		return NotRunning, err
 	}
+	done, err := db.Changing(id)
+	if err != nil {
+		return NotRunning, err
+	}
+	defer done()
 	if _, err := m.Stop(ctx, id); err != nil {
 		return NotRunning, err
 	}
@@ -57,6 +62,11 @@ func Restart(ctx context.Context, db *store.Store, m Manager, id string) (int, e
 
 // Stop stops an instance.
 func Stop(ctx context.Context, db *store.Store, m Manager, id string) error {
+	done, err := db.Changing(id)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if _, err := m.Stop(ctx, id); err != nil {
 		return err
 	}
@@ -65,11 +75,29 @@ func Stop(ctx context.Context, db *store.Store, m Manager, id string) error {
 
 // Backup saves an instance and returns the file's name.
 func Backup(ctx context.Context, db *store.Store, m Manager, id string) (string, error) {
+	done, err := db.Changing(id)
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	backup, err := m.Backup(ctx, id)
 	if err != nil {
 		return "", err
 	}
 	return backup.File, db.Record("instance backup", id)
+}
+
+// Restore replaces an instance's data with a backup. It stays stopped.
+func Restore(ctx context.Context, db *store.Store, m *managerapi.Client, id, file string) error {
+	done, err := db.Changing(id)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := m.Restore(ctx, id, file); err != nil {
+		return err
+	}
+	return db.Record("instance restore "+file, id)
 }
 
 // Forget is the first half of deleting, the database: someone opening the instance meanwhile would start it again.

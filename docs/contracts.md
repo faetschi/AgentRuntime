@@ -9,18 +9,22 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `AGENTRUNTIME_SECRET` | edge, manager, egress | At least 32 characters. Every internal key is derived from it. |
 | `AGENTRUNTIME_DOMAIN` | edge, caddy | Portal host, for example `agentruntime.localhost`. Instances are at `<id>.<domain>`. |
 | `AGENTRUNTIME_HTTPS_PORT` | edge, caddy | Public port, default `443`. Part of every public address unless it is 443. |
+| `AGENTRUNTIME_HTTPS_LISTEN` | Compose | What Caddy is published on, if not the public port: `[address:]port` |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | edge, egress, gateway, image builds | Compose sets them from `AGENTRUNTIME_PROXY` and `AGENTRUNTIME_NO_PROXY`. egress accepts only `http://` and `https://` proxies. |
+| `AGENTRUNTIME_TRUSTED_PROXIES` | caddy | Addresses whose `X-Forwarded-For` Caddy believes; it hands edge one client address |
+| `AGENTRUNTIME_REGISTRY`, `_VERSION`, `_CADDY_IMAGE`, `_GATEWAY_IMAGE` | Compose | Where the images come from. Defaults: this machine's own, `dev`, and the pinned public ones |
 | `AGENTRUNTIME_DB` | edge, admin commands | SQLite file, default `/data/agentruntime.db` |
 | `AGENTRUNTIME_MANAGER_URL` | edge, admin commands | Default `http://manager:8081` |
 | `AGENTRUNTIME_IDLE_TIMEOUT` | edge | Go duration, default `15m` |
 | `AGENTRUNTIME_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | edge | Company login. All or none; the issuer starts with `https://`. |
 | `AGENTRUNTIME_PERSONAL_INSTANCES` | edge | `on` or `off` (default): a first company login makes a personal instance. Needs company login. |
 | `AGENTRUNTIME_LOCAL_LOGIN` | edge | `on` (default) or `off`: password logins. `off` needs company login. |
-| `AGENTRUNTIME_INSTANCE_IMAGE` | manager | Default `agentruntime-instance:dev` |
+| `AGENTRUNTIME_INSTANCE_IMAGE` | manager | Default `agentruntime-instance:dev`, with registry and version if set |
 | `AGENTRUNTIME_MAX_RUNNING` | manager | Default `20` |
 | `AGENTRUNTIME_INSTANCE_MEMORY_MB`, `_CPUS`, `_PIDS` | manager | Defaults `4096`, `2`, `1024` |
 | `AGENTRUNTIME_SUBNET_POOL` | manager | Default `10.200.0.0/16`, cut into `/29` networks |
 | `AGENTRUNTIME_BACKUP_VOLUME` | manager | Docker volume for backups, default `agentruntime-backups` |
-| `AGENTRUNTIME_COMPANY_AI` | manager | `1` when `OPENCODE_API_KEY` is set. The manager doesn't get the key itself. |
+| `AGENTRUNTIME_COMPANY_AI` | manager | `1` when `OPENCODE_API_KEY` is set. The manager needs only to know that. |
 | `AGENTRUNTIME_OPENCODE_PLAN` | manager, egress | Plan of `OPENCODE_API_KEY`: `zen` (default) or `go` |
 | `OPENCODE_API_KEY` | egress | Default key, for instances without an assigned one. Optional: without it, people sign in to their own plan inside the instance. |
 | `AGENTRUNTIME_GATEWAY_PASSWORD`, `_KEY`, `_PORT` | gateway | Only with the Compose profile `gateway`: admin password (16+), encryption key (32+), port on `127.0.0.1` (default `8090`) |
@@ -30,7 +34,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | Container | Listens on | Networks |
 |---|---|---|
 | `agentruntime-caddy` | 80, 443 (published) | `public` |
-| `agentruntime-edge` | 8080 | `public`, `control`, `keyadmin` (internal), every instance network |
+| `agentruntime-edge` | 8080; the portal only for Caddy | `public`, `control`, `keyadmin` (internal), every instance network |
 | `agentruntime-manager` | 8081 | `control` (internal) |
 | `agentruntime-egress` | 3128 (proxy), 3129 (AI and key list) | `outbound`, `gateway`, `keyadmin` as `egress-admin`, every instance network as `egress` |
 | `agentruntime-gateway` (optional) | 8080, published on `127.0.0.1:8090` | `gateway` only |
@@ -39,22 +43,30 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 - Instance network: `--internal`, `com.docker.network.bridge.gateway_mode_ipv4=isolated`, IPv6 off, explicit `/29`.
 - Volume `ar-v-<id>` is mounted at the instance user's home, `/home/pi`.
 - Everything the manager makes carries the label `agentruntime.instance=<id>`.
-- The manager attaches `edge` and `egress` to every running instance's network, and repairs that when either was recreated.
-- Instances can reach `edge:8080`, like anyone on the internet. `edge` must not trust a request for coming from there, or any `X-Forwarded-*` header.
+- The manager attaches `edge` and `egress` to every running instance's network, repairs that when either was recreated, and detaches them when the instance stops.
+- Instances can reach `edge:8080`. `edge` answers the portal host only to the address that the name `caddy` resolves to, and only from there believes `X-Forwarded-For`. Everyone else gets 404 there. Instance hosts need their session cookie from anywhere.
+- One address may have 16 connections to `edge` open, except Caddy's, which has no limit. `edge` looks Caddy's address up once a second. Request headers may have 64 KB, at Caddy too, and the headers of an instance's answer 16 KB, else 502.
+- With a company proxy, `egress` still refuses other ports, private addresses, names that resolve to one here, single-label names, internal endings such as `.local` and `.internal`, a dot at the end, characters outside plain ASCII and numeric spellings of addresses. A name that does not resolve here goes to the proxy, which then decides. Names in `NO_PROXY` are connected directly and must resolve to public addresses.
+- **The manager is as powerful as root on the server,** because it has the Docker socket. It also mounts the key volume read-only, to learn each instance's provider, so it can read every named AI key. Treat it as trusted with everything.
 
 ## Manager API
 
-`Authorization: Bearer <Secret.Manager()>`, JSON. Types and client in `internal/managerapi`. Calls for one instance run one after another. IDs must pass `keys.ValidInstanceID`. No call takes container settings.
+`Authorization: Bearer <Secret.Manager()>`, JSON. Types and client in `internal/managerapi`. Calls for one instance run one after another. A call still waiting for its turn is dropped when its caller goes away; one that began is finished. IDs must pass `keys.ValidInstanceID`. No call takes container settings.
 
 | Call | Does |
 |---|---|
-| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit. |
+| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full, 503 `network` when the subnet pool is used up, 503 `restore` as explained below. |
 | `POST /v1/instances/{id}/stop` | Clean stop, up to 90 s |
-| `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers. |
+| `GET /v1/instances` | Every instance that has a container, by ID, with one look at Docker; a missing one is stopped. No start time, no workers. |
+| `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers and of programs besides Pi Roam. |
 | `DELETE /v1/instances/{id}` | Removes container and network, keeps the volume |
-| `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running |
-| `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content |
-| `GET /v1/limits` | `{"maxRunning": n}` |
+| `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running. 503 `disk` when the disk is nearly full, 503 `restore` as explained below. |
+| `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content. 503 `restore` as explained below. |
+| `GET /v1/limits` | `{"maxRunning", "diskFree", "diskTotal"}`, bytes; both disk values 0 when not known |
+
+"Nearly full" is less than 5% free, at most 5 GB. A restore keeps its state on the backup volume, as `.restore-<id>`, out of the instance's reach.
+
+A restore that was cut off is finished when the manager starts, and before the instance is next started, backed up or restored. While that fails, those calls answer 503 `restore`: half restored data is never opened. Other instances are not affected. The restore's helper container, `ar-h-<id>`, is what tells of it, so it stays until the data is whole. An unfinished backup is deleted.
 
 When a stopped instance starts and its image or settings changed, its container is recreated (volume kept). A running one is never replaced.
 
@@ -103,29 +115,54 @@ OpenID Connect authorization code flow with PKCE, on the portal host only. `edge
 
 | Route | Does |
 |---|---|
-| `GET /oidc/login` | Starts a login: `state`, `nonce` and PKCE verifier kept in memory for 10 minutes, bound to the cookie `__Host-agentruntime-login`. A link, not a form: Chrome applies `form-action` to redirects after a form post. |
-| `GET /oidc/callback` | Uses up the `state`, exchanges the code, checks the ID token, starts a portal session |
+| `GET /oidc/login` | Starts a login: `nonce`, PKCE verifier and expiry (10 minutes) in the cookie `__Host-agentruntime-login-<state>`, encrypted. `edge` keeps nothing. A link, not a form: Chrome applies `form-action` to redirects after a form post. |
+| `GET /oidc/callback` | Opens the cookie of this `state` and deletes it, exchanges the code, checks the ID token, starts a portal session |
+
+- Nothing is kept for a started login, so starting logins without end fills no memory and pushes nobody out. A browser holds the newest 5, one per tab. The cookie key is made at start: restarting `edge` ends started logins.
+- Login CSRF: the callback works only in the browser that holds the cookie for its `state`. The state is bound into the encryption, and `__Host-` keeps instances from planting cookies.
+- Replay, without memory: the answer deletes the cookie, and a kept copy is useless because the provider redeems a code once, bound to the PKCE verifier; the ID token is bound to the nonce.
+- Mix-up: an `iss` in the answer must be the configured issuer.
+- Until a person is known, failures go to the service log only, never to the audit log.
 
 - A person is the pair of issuer and subject (table `identities`). Name and email never link them to an existing user. Their user has no password.
 - The first login creates the user and, if set, the personal instance, in one transaction.
-- A refresh token is stored per portal session (`refresh_tokens`), AES-GCM with `Secret.RefreshTokens()`, bound to the user ID. `edge` uses each at most every 15 minutes. `invalid_grant` ends all of that user's sessions. Any other failure leaves the session to run out (12 hours).
+- A refresh token is stored per portal session (`refresh_tokens`), AES-GCM with `Secret.RefreshTokens()`, bound to the user ID. `edge` uses each at most every 15 minutes, counted from when the check is really made. `invalid_grant` ends all of that user's sessions. Any other failure leaves the session to run out (12 hours).
 - At start, `edge` ends the sessions that the settings no longer allow: company users of another issuer, and local users when local login is off.
 - The database's `PRAGMA user_version` counts the schema migrations in `internal/store`.
 
 ### Opening an instance
 
-1. `POST https://<domain>/open/<id>` with a portal session: membership check, `ensure`, `sync` if needed.
-2. A small page posts a form with the ticket to `https://<id>.<domain>/_agentruntime/enter`, which only accepts a POST whose `Origin` is the portal. A ticket sent to someone else is therefore useless. A redirect would not do: Chrome then sends `Origin: null`. The ticket is random, stored hashed, works once, within 60 seconds.
+1. `POST https://<domain>/open/<id>` with a portal session: membership check, then in the background `ensure` and `sync` if needed, one attempt per instance at a time. If that takes more than a second, the answer is a "Starting" page that reloads `GET /open/<id>` every 2 seconds, without scripts. A `GET` never starts anything; without a start from the last minute it goes to the portal. A failure (full, disk, other) is shown, and the reloading stops.
+2. When ready, a small page posts a form with the ticket to `https://<id>.<domain>/_agentruntime/enter`, which only accepts a POST whose `Origin` is the portal. A ticket sent to someone else is therefore useless. A redirect would not do: Chrome then sends `Origin: null`. The ticket is random, stored hashed, works once, within 60 seconds.
 3. That sets the instance cookie (host only, `Secure`, `HttpOnly`, `SameSite=Lax`) and redirects to the bridge page with a login note in the fragment.
 4. Every later request needs that cookie, an enabled user and a current membership. Open connections are checked again at least once a second.
 5. A page visit without a valid cookie goes to the portal. Anything else gets 401.
-6. Only a page visit may start a stopped instance. Anything else gets 503, or background reconnects would keep instances awake.
+6. Only a page visit may start a stopped instance. It gets the same "Starting" page, which reloads itself. Anything else gets 503, or background reconnects would keep instances awake.
+
+`https://<domain>:443` is the same as without the port.
+
+### Restarts and stops
+
+- After a restart or stop, no request may reach the new run before `edge` synced the member list to it. The admin page and the commands may be another process, so they mark the instance in the database (`instances.run`, odd while it goes on) around every stop, restart, backup and restore. Then `edge` asks the manager again before it lets anything through.
+- An instance stops after the idle time when no connection is open and no session worker runs. If the workers can't be read, it stops after three idle checks in a row without a connection. `keep_running` instances are never stopped.
+- At the running limit, `edge` stops the longest-unused instance that has no connection for at least a minute, no worker, no other program (also no open terminal) and no `keep_running`, then tries once more. An instance in backup keeps its place.
+- `edge` reads states for lists and idle checks with one `GET /v1/instances`.
+
+### Password login
+
+The portal checks four passwords at once, and at most three for one client address (the last `X-Forwarded-For` entry from Caddy, the /64 for IPv6). So one address can't keep everyone waiting. Where Caddy sees one address for all (Docker Desktop), or against many addresses, this does not help. A user name is slowed after 5 failures, up to 30 s.
 
 ## Egress
 
 **Port 3128, proxy.** `CONNECT` and plain HTTP. Looks up the name itself, refuses the request if any address is not public, and connects to the address it checked. Ports 80 and 443 only.
 
-**Port 3129, AI.** Token from `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`. It must verify, and the caller's address must be that instance's container. The token is replaced in the same header, everything else passes unchanged and unbuffered.
+**Port 3129, AI.** Token from `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`. It must verify, and the caller's address must be that instance's container. The token is replaced in the same header, the rest passes unchanged, and answers stream.
+
+Only `POST`, and only these exact paths below a provider: `/v1/messages`, `/v1/messages/count_tokens`, `/chat/completions`, `/responses`, `/responses/compact`, `/systemone` and `/models/<model>:generateContent`, `streamGenerateContent` or `countTokens`. Nothing lists, reads, cancels or deletes what is stored under a key.
+
+Responses requests, and the gateway's Anthropic and OpenAI requests, are read whole (32 MB and 1000 names in the outer object at most), checked, and forwarded byte for byte. On Responses, `previous_response_id`, `conversation` and `background` are refused.
+
+Per instance: 256 tunnels and plain HTTP requests, 64 AI requests, 1024 connections at once. The headers of an answer may have 32 KB, else 502. That does not concern HTTPS through a tunnel, which `egress` can't read.
 
 `/etc/pi/models.json` in the instance:
 
@@ -133,12 +170,12 @@ OpenID Connect authorization code flow with PKCE, on the portal host only. `edge
 { "providers": { "opencode": { "baseUrl": "http://egress:3129/opencode", "apiKey": "!cat /run/agentruntime/llm-token" } } }
 ```
 
-Pi Roam takes one address per provider, but OpenCode has one per API style. `egress` picks it from the path. Everything else is 404.
+Pi Roam takes one address per provider, but OpenCode has one per API style. `egress` picks it from the path.
 
 | Path after `/opencode` | Goes to `https://opencode.ai/inference` + |
 |---|---|
-| `/v1/messages…` | `/anthropic/v1/messages…` |
-| `/chat/completions`, `/responses…` | `/openai/v1/…` |
+| `/v1/messages`, `…/count_tokens` | `/anthropic/v1/messages…` |
+| `/chat/completions`, `/responses`, `/responses/compact` | `/openai/v1/…` |
 | `/models/<model>:<method>` | `/google/v1beta/models/…` |
 | `/systemone` | `/systemone/v1/systemone` |
 
@@ -146,7 +183,7 @@ Pi Roam takes one address per provider, but OpenCode has one per API style. `egr
 
 An instance uses one key at most, and a key may serve many instances (`internal/aikeys`). Keys and assignments are in `/keys/ai-keys.json`, on a volume that `egress` can write and the manager can only read, to learn the provider. The file is read for every request, so a change works at once. An unassigned instance uses `OPENCODE_API_KEY`. If the file can't be read, requests are refused and never use another key.
 
-The provider in `models.json` is also the first part of the path. `opencode-go` goes to `https://opencode.ai/inference/go` in the same way. `anthropic` goes to `https://api.anthropic.com`, for `/v1/messages…` only.
+The provider in `models.json` is also the first part of the path. `opencode-go` goes to `https://opencode.ai/inference/go` in the same way. `anthropic` goes to `https://api.anthropic.com`, for `/v1/messages` and `/v1/messages/count_tokens` only.
 
 ### AI key list and assignment
 
@@ -172,9 +209,11 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 | `/admin/keys` | `/admin/keys` |
 | `/admin/audit?person=&instance=&page=` | |
 
-Stop, backup, delete and the restarts after disabling or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again and marks the others failed.
+The keys page can release the assignment of an instance that no longer exists, and nothing else for it. Deleting on the page releases it too; if that fails the deletion still happens and says so. The command can't reach the key file and prints the command to run.
 
-The commands and the page share `internal/store` and `internal/actions`. The audit log names the acting admin; commands are `command line`.
+Stop, backup, delete and the restarts after disabling or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again, waiting as long as the manager isn't there, and marks the others failed.
+
+The commands and the page share `internal/store` and `internal/actions`. The audit log names the acting admin; commands are `command line`. User names are written in lower case, as stored.
 
 ### AI gateway
 
@@ -186,17 +225,17 @@ A key of provider `gateway` holds a virtual key of the gateway (Bifrost) and `us
 | `/openai/chat/completions`, `/openai/responses`, `…/compact` | `/openai_passthrough/v1/…` |
 | `/google/models/<model>:generateContent`, `streamGenerateContent`, `countTokens` | `/genai_passthrough/v1beta/models/…` |
 
-Everything else is 404, as are WebSockets. `x-bf-*` headers from an instance are removed. This allowlist matters: by default the gateway's passthrough would forward any provider path, admin ones too, with the real key.
+The key's `use` is enforced, and a streamed Chat Completions request needs `stream_options.include_usage`, so that its use is counted. Everything else is 404, as are WebSockets. `x-bf-*` headers from an instance are removed. This allowlist matters: by default the gateway's passthrough would forward any provider path, admin ones too, with the real key.
 
 `models.json` gets one entry for each of `anthropic`, `openai`, `google` (Pi Roam's own providers, so its whole model list), and one `gw-<name>` entry per other gateway provider, with the named models and the header `x-model-provider: <name>`.
 
 ## Admin commands
 
-Run with `docker compose exec edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
+Run with `docker exec -it agentruntime-edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
 
 ```text
 user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | admin <name> on|off | list
-instance create <id> [--name <text>] [--reuse] | list | stop <id> | delete <id> | keep-running <id> on|off
+instance create <id> [--name <text>] [--reuse] | rename <id> <name> | list | stop <id> | delete <id> | keep-running <id> on|off
 instance backup <id> | restore <id> <file>
 member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 ```

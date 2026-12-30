@@ -45,7 +45,7 @@ func testGateway(t *testing.T, ada *person) {
 		if name == "office" { // an OpenAI-compatible server of one's own; closed until it says which routes
 			custom = `,"custom_provider_config":{"base_provider_type":"openai"},"passthrough":{"allowed_routes":[{"methods":["POST"],"path":"/v1/chat/completions"}]}`
 		}
-		gatewayAPI(t, "POST", "/api/providers", `{"provider":"`+name+`","network_config":{"base_url":"http://fakeai:8000`+path+`","allow_private_network":true}`+custom+`}`)
+		gatewayAPI(t, "POST", "/api/providers", `{"provider":"`+name+`","network_config":{"base_url":"https://fakeai:8000`+path+`","allow_private_network":true},"proxy_config":{"type":"environment"}`+custom+`}`)
 		gatewayAPI(t, "POST", "/api/providers/"+name+"/keys", `{"name":"e2e-`+name+`","value":"real-provider-key","models":["*"],"weight":1}`)
 	}
 	virtualKey := func(name, dollars string) string {
@@ -94,6 +94,11 @@ func testGateway(t *testing.T, ada *person) {
 			t.Errorf("%s: %s", m[1], out)
 		}
 	}
+	for _, name := range []string{"egress", "gateway"} {
+		if out, err := docker("", "exec", "agentruntime-"+name, "wget", "-T", "5", "-qO-", "--no-check-certificate", "https://fakeai:8000/v1/models"); err == nil {
+			t.Errorf("%s has a way around the company proxy: %s", name, out)
+		}
+	}
 	for _, secret := range []string{team, "real-provider-key"} {
 		if out, err := inside("it", "grep -rqsF "+secret+" /proc/*/environ /run/agentruntime /etc/pi ~"); err == nil {
 			t.Error("a gateway secret is in the instance", out)
@@ -105,9 +110,9 @@ func testGateway(t *testing.T, ada *person) {
 	if out, err := docker("", "exec", "agentruntime-edge", "wget", "-T", "5", "-qO-", "http://agentruntime-gateway:8080/health"); err == nil {
 		t.Error("edge reaches the gateway:", out)
 	}
-	if logs := gatewayAPI(t, "GET", "/api/logs?limit=50", ""); !strings.Contains(logs, `"virtual_key_name":"team"`) {
-		t.Error("the request log doesn't name the team")
-	}
+	eventually(t, 30*time.Second, "the request log names the team", func() bool {
+		return strings.Contains(gatewayAPI(t, "GET", "/api/logs?limit=50", ""), `"virtual_key_name":"team"`)
+	})
 	if out, _ := docker("", "exec", "agentruntime-gateway", "sh", "-c", "grep -l -a -F 'Run the check command' /app/data/*"); out != "" {
 		t.Error("a prompt is stored:", out)
 	}

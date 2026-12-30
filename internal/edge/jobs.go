@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/faetschi/agentruntime/internal/actions"
+	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 	"github.com/faetschi/agentruntime/internal/store"
 )
@@ -70,16 +71,19 @@ func (e *edge) launch(job store.Job, resumed bool) {
 	})
 }
 
-// awaitManager gives the manager, which may be starting along with edge, a minute to answer.
+// awaitManager waits for the manager, which may be starting along with edge or be down for longer: a restart or
+// deletion an earlier edge did not finish is still needed then.
 func (e *edge) awaitManager(ctx context.Context) {
-	for range 30 {
-		if _, err := e.manager.Limits(ctx); err == nil {
+	for {
+		_, err := e.manager.Limits(ctx)
+		var answered *managerapi.Error
+		if err == nil || errors.As(err, &answered) {
 			return
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(e.retry):
 		}
 	}
 }
@@ -114,6 +118,15 @@ func (e *edge) runJob(ctx context.Context, job store.Job) {
 		message = "Deleted. Its data is still in the Docker volume " + managerapi.VolumeName(job.Instance) + "."
 		err = e.manager.Remove(ctx, job.Instance)
 		failed = "Its container is still there. Delete it again to finish. "
+		if err == nil {
+			// A key that stays assigned would apply to a new instance with this ID. It must not stop the deletion.
+			if _, keyErr := e.keyStore.Assign(ctx, job.Instance, aikeys.Default); keyErr != nil {
+				slog.Warn("releasing the AI key of a deleted instance", "instance", job.Instance, "error", keyErr)
+				message += " Its AI key assignment could not be released: assign default to it on the AI keys page."
+			} else {
+				err, failed = db.Record("key assign "+aikeys.Default, job.Instance), ""
+			}
+		}
 	}
 	if err == nil {
 		set(store.JobDone, message)

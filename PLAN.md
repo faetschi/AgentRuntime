@@ -1,6 +1,6 @@
 # AgentRuntime Plan
 
-**Status:** Phase 1 (MVP for IT) is built, 2026-12-28. Results of the checks are in [docs/m0-verification-spike.md](docs/m0-verification-spike.md).
+**Status:** the MVP for IT is built, with company login, an admin page and an optional AI gateway, 2026-12-29. Results of the checks are in [docs/m0-verification-spike.md](docs/m0-verification-spike.md).
 **License:** Apache-2.0 for our code. Pi Roam is MIT.
 **See also:** [README.md](README.md) (short version), [agent-runtime.md](agent-runtime.md) (technical overview), [architecture-diagrams.html](architecture-diagrams.html), [docs/m0-verification-spike.md](docs/m0-verification-spike.md) (checks before and during the build).
 
@@ -24,13 +24,13 @@ A self-hosted platform that gives each person or department in one company its o
 | Customisable | Plugins, apps, documents, canvases, skills and instructions, per instance |
 | Controllable | A root-owned policy file (`/etc/pi/pi.json`) limits plugins and locks settings |
 | Pluggable login | A plugin can add its own sign-in method, including groups |
-| Useful beyond coding | Documents, files and approvals work without Git or a terminal |
+| Useful beyond coding | Documents and files work without Git or a terminal |
 
 ### What we accept
 
 | Risk | How we handle it |
 |---|---|
-| **No walls inside an instance.** Agents, plugins and the server run as one OS user. A shell command can create an owner login. | One container per instance is the real boundary. People in an instance must trust each other, or use the guarded profile (section 5). |
+| **No walls inside an instance.** Agents, plugins and the server run as one OS user. A shell command can create an owner login. | One container per instance is the real boundary. People in an instance must trust each other (section 5). |
 | **Very new.** First npm release 2026-12-21; calls itself experimental. | Pin the exact version. Test every upgrade. Keep our coupling to one small plugin. |
 | **No rollback** after a data migration. | Back up the whole volume before every upgrade. |
 | **Its built-in backup can't be switched on yet.** | We ship our own backup command. |
@@ -76,11 +76,11 @@ flowchart TB
 | Part | Job |
 |---|---|
 | **Caddy** | HTTPS for the portal and `*.<domain>` |
-| **edge** (Go, public, no Docker socket) | Login, instance list, membership check, routing, waking and idle detection, audit log |
+| **edge** (Go, public, no Docker socket) | Local and company login, instance list, admin page, membership check, routing, waking and idle detection, audit log |
 | **manager** (Go, internal, owns the Docker socket) | Creates, starts, stops and backs up known instances. Accepts instance IDs only, never container settings. |
-| **egress** (Go) | Outbound proxy with address filter. Swaps the instance token for the real AI key. |
+| **egress** (Go) | Outbound proxy with address filter. Swaps the instance token for the real AI key, or sends it to the optional AI gateway. |
 | **Instance** | Pinned Pi Roam, our bridge plugin, the policy file and dev tools, on one persistent volume |
-| **Bridge plugin** (TypeScript, small) | Signs people in from `edge`, ends their sign-ins, later runs the approval gate |
+| **Bridge plugin** (TypeScript, small) | Signs people in from `edge`, ends their sign-ins |
 
 `edge`, `manager` and `egress` are one Go program in one image, started with different subcommands.
 
@@ -89,7 +89,7 @@ flowchart TB
 - Each instance has its own Docker network: `--internal`, gateway mode `isolated`, explicit small subnet.
 - Only that instance, `edge` and `egress` are attached. Instances can't reach each other, the host or the internet directly.
 - `manager` is on a separate control network that instances can't reach.
-- `egress` resolves DNS itself and connects to the address it checked. Private, loopback, link-local and metadata addresses are refused.
+- `egress` resolves DNS itself and connects to the address it checked. Private, loopback, link-local and metadata addresses are refused. If the company forces a proxy, `egress` checks first and then passes the request on to it.
 - Tools must use the HTTP proxy. Node needs `NODE_USE_ENV_PROXY=1`, because Pi Roam has no proxy setting of its own **(M0)**. Git works over HTTPS, not SSH.
 
 ### HTTPS from the start
@@ -105,12 +105,11 @@ Behind a proxy, Pi Roam treats every request as HTTPS and only accepts host name
 | **User** | A person with an AgentRuntime login |
 | **Instance** | One Pi Roam container, volume and network, for example `it.<domain>` |
 | **Member** | A user who may open an instance. A personal instance simply has one member. |
-| **Profile** | How much people and agents may do in an instance: `trusted` or `guarded` |
-| **Department template** | Starting policy, instructions and allowed plugins, for example `it` or `legal` |
+| **Department template** (later) | Starting policy, instructions and allowed plugins, for example `it` or `legal` |
 
 ### Signing in
 
-1. The user logs in at the portal and sees the instances they belong to.
+1. The user logs in at the portal, with a password or the company account (OpenID Connect), and sees the instances they belong to.
 2. They open one. `edge` checks membership and asks `manager` to start it if needed.
 3. `edge` blocks Pi Roam's own owner login page, sets a cookie for that instance's address only, and passes a signed, single-use login note valid for 60 seconds.
 4. The bridge plugin checks the note and signs the person in to Pi Roam under their own name and role.
@@ -123,58 +122,25 @@ Behind a proxy, Pi Roam treats every request as HTTPS and only accepts host name
 ### Starting and stopping
 
 - An instance starts when a member opens it.
-- It stops after 15 minutes with no open connection and no running session worker (`pi-roam status` lists them).
+- It stops after 15 minutes with no open connection and no running session worker (`pi-roam status` lists them). If they can't be read, it stops after three such checks.
 - An open browser tab keeps it running.
 - `keep_running` keeps an instance up, for example for scheduled automations.
 
 ---
 
-## 5. Roles and approvals
-
-### Roles
+## 5. Roles and shared instances
 
 | Role | Can do |
 |---|---|
-| **Platform admin** | Create instances, assign members, choose the profile, add plugins |
-| **Instance admin** | Manage everything in their department's instance except plugins, approve requests |
+| **Platform admin** | Create instances, assign members, assign AI keys, add plugins |
+| **Instance admin** | Manage everything in their instance except plugins |
 | **Member** | Work with agents, documents and files in their instances |
 
 A member's role is stored in AgentRuntime and passed to Pi Roam at sign-in. Pi Roam's machine owner is a service account that no person uses. Instance admins get Pi Roam's Admin role, not ownership: Pi Roam lets only an owner create owners, and only owners install plugins. Plugins therefore come from the platform admin.
 
-### Two profiles
+**Inside an instance, roles are a convenience and not a security boundary.** Anyone whose agent can run shell commands could make themselves its owner. They still can't reach another instance, the host or the AI keys. So people in a shared instance must trust each other.
 
-| | `trusted` (IT) | `guarded` (other departments) |
-|---|---|---|
-| For | People who trust each other with everything in the instance | Members who should propose, not execute |
-| Files in the workspace | Allowed | Allowed |
-| Shell commands | Allowed | **Wait for an instance admin's approval** |
-| Terminals and SSH | Allowed | Off |
-| Plugins | Added by the platform admin | Added by the platform admin |
-| Real boundary | The container | The container, plus the approval gate |
-
-**In a `trusted` instance, roles are a convenience and not a security boundary.** Anyone whose agent can run shell commands could make themselves its owner. They still can't reach another instance, the host or the AI keys.
-
-### The approval gate (4-eyes)
-
-> **Update, 2026-12-29:** a prototype showed that approvals can control what agents do, but **do not protect members from each other**: terminals, the file browser and add-on tool servers never ask. The recommended replacement for `guarded` is in [docs/proposals/shared-instances.md](docs/proposals/shared-instances.md). Decided: personal instances for now, department instances later. Nothing we build until then may assume that an instance has only one member. The rest of this section is the earlier idea.
-
-Pi Roam lets a plugin pause an agent's action, ask a person, and continue or refuse based on the answer. It ships a working example (`rc-approvals`). Ours follows these rules:
-
-- **Allowlist, not blocklist.** Known harmless tools pass. Everything else waits, including tools from new plugins.
-- **Only instance admins can approve.** Whoever starts a session is automatically Admin of that session and could otherwise approve their own. Pi Roam refuses requests from an agent at instance level, so this needs a rule of our own that counts only instance admins.
-- **An approval covers one exact command.** A changed command needs a new approval.
-- **File tools stay in the workspace.** Reading, writing or editing anywhere else is refused, since Pi Roam's own data belongs to the same OS user.
-- **Requests appear in the Pi Roam inbox,** showing the person, the command and the reason.
-- **Decisions are logged.**
-
-Limits to be honest about:
-
-- An approved command runs with full access to that instance, so the admin's review is the protection.
-- An admin can approve their own agent's request. If that matters, we need a rule requiring a second admin **(M0)**.
-
-**Stronger option to test (M0):** run agent commands in a second container, or as a different OS user, using Pi Roam's support for working on another machine over SSH. A command could then never reach Pi Roam's own data. If this works well, it becomes the base of the `guarded` profile.
-
-No department outside IT goes live before the `guarded` profile works.
+An earlier idea, a `guarded` profile where an admin approves commands, was rejected: a prototype showed that approvals control what agents do but do not protect members from each other, since terminals, the file browser and add-on tool servers never ask. The recommended way for departments is in [docs/proposals/shared-instances.md](docs/proposals/shared-instances.md). Decided: personal instances for now, department instances later. Nothing built until then may assume that an instance has only one member.
 
 ---
 
@@ -207,7 +173,7 @@ Each instance gets a root-owned `/etc/pi/pi.json`, built from its department tem
 - `sources`: our bridge plugin, always on.
 - `ownFolder: false`: nobody, including an agent, can load a plugin by dropping in a file.
 - `allowSources`: empty, so nobody can add plugins inside Pi Roam. Approved plugins go into `sources`.
-- `deny`: switched off entirely, for example terminals and SSH in `guarded`.
+- `deny`: switched off entirely, for example terminals and SSH.
 - `kinds`: locked settings, for example shell commands off.
 
 A plugin's server part runs with full access to its instance's data. Approving a plugin therefore means trusting its author with that department's data. Pin exact versions.
@@ -218,17 +184,17 @@ Departments can freely customise workspaces, documents, instructions, skills and
 
 ## 8. Operations
 
-- **Install:** set the domain, a secret and the OpenCode key in `.env`, then run `docker compose up -d`.
-- **Users and instances:** managed by command in the MVP (`agentruntime user …`, `agentruntime instance …`). No default passwords.
+- **Install:** set the domain, a secret and the OpenCode key in `.env`, then start with Docker Compose ([setup guide](docs/setup.md)).
+- **Users and instances:** managed on the admin page or by command (`agentruntime user …`, `agentruntime instance …`). No default passwords.
 - **Backup:** stop the instance, copy its whole volume, start it again. The whole volume matters: Pi Roam keeps the key for its stored secrets next to its data folder, not in it. Store backups as carefully as passwords.
 - **Upgrade:** back up, change the pinned version, run the M0 checks, start. To go back, restore the backup.
 - **Limits per instance:** memory, CPU and process count, plus a maximum number of running instances. Defaults are set from M0 measurements.
-- **Disk:** Docker volumes have no built-in size limit. The MVP documents this. Warnings come in Phase 2.
+- **Disk:** Docker volumes have no built-in size limit. The admin page warns when the disk is nearly full, and starts and backups are refused before it is.
 - **Logs:** structured logs from all three parts, and an audit log of logins, access changes, starts and stops.
 
 ### RAM
 
-We have no measurements yet. Pi Roam's own target is at most 55 MiB per running session. The size of its server and of our own parts is unknown until M0. We publish no capacity numbers before that.
+Measured on 2026-12-29 on Docker Desktop: 20 running instances with 60 people used 5 GB when quiet and 9 GB with light test tasks. [The setup guide](docs/setup.md#how-big-a-server) plans 1 GB per running instance. Not yet measured on a real Linux server or with real work.
 
 ---
 
@@ -238,16 +204,16 @@ We have no measurements yet. Pi Roam's own target is at most 55 MiB per running 
 |---|---|
 | Bug in the public part leads to host takeover | `edge` has no Docker access; `manager` accepts only known instance IDs |
 | One department reads another's data | Separate containers, volumes and networks; membership checked at `edge` |
-| Someone makes themselves owner inside an instance | Accepted within `trusted`; approval gate in `guarded`; never affects other instances |
+| Someone makes themselves owner inside an instance | Accepted: members of one instance trust each other; never affects other instances |
 | Agent reaches company systems or cloud metadata | No direct route; `egress` filters by resolved address |
-| AI key leaks | Key exists only in `egress` |
+| AI key leaks | The key never enters an instance. `egress` uses it; `manager` can read the key file, and is as powerful as root on the server anyway |
 | Malicious plugin | Only the platform admin adds plugins; damage limited to one instance |
 | Former member keeps access | Refused at `edge` at once, open connections closed. The instance restarts, which ends programs they left running. Changes they made to its files stay. |
 
 Remaining risks:
 
 - Containers share the host's kernel. This fits colleagues in one company, not hostile strangers. Docker can switch to gVisor or Kata later through one setting.
-- With open internet access, someone with a shell can send data out or open a tunnel. An allowlist of permitted sites (Phase 2) closes most of that.
+- With open internet access, someone with a shell can send data out or open a tunnel. An allowlist of permitted sites (not built yet) closes most of that.
 - A stolen instance token can use the AI key's budget through that instance until the token is changed.
 
 ---
@@ -262,30 +228,29 @@ Details in [docs/m0-verification-spike.md](docs/m0-verification-spike.md). **If 
 2. Pi's agent completes tasks with OpenCode through `egress`, with no real key in the instance.
 3. All of it works in a locked-down container without direct internet access.
 
-Then: start, stop, backup and restore, and RAM measurements. The approval gate is tested separately and does not block the MVP.
+Then: start, stop, backup and restore, and RAM measurements.
 
-### Phase 1: MVP for IT
+### Built
 
 - `edge`, `manager`, `egress`, the bridge plugin and the instance image
-- Local logins and the instance list
-- One personal and one shared instance, both `trusted`
+- Local logins, company login through OIDC, and the instance list
+- Personal and shared instances
 - Start on demand, stop when idle, remove access immediately
 - Blocked internal network, protected AI key
-- OpenCode and Anthropic, one key per team or shared
+- OpenCode and Anthropic, one key per team or shared; optional gateway with budgets and costs
 - Backup and restore commands
+- Admin page for users, instances, members, keys and the audit log
 - Automated end-to-end test with two users and two instances
 
-### Phase 2: more departments
+### Next
 
-- `guarded` profile with admin approvals
-- Department templates (`it`, `legal`, `marketing`)
-- Company login through OIDC (Entra ID, Okta, Google, Keycloak)
-- Admin page for users, instances and members
-- Allowlist of permitted sites, disk warnings, spending limits
+- Prove it in use: a real Linux server, a paid OpenCode key, a few IT people doing real work
+- Spending limits without the gateway, and an allowlist of permitted sites
+- Department instances where members are protected from each other, and department templates
 
 ### Later, only when someone needs it
 
-More AI providers, Claude Code or Codex, gVisor or Kata, several hosts, native Pi Roam desktop apps.
+Claude Code or Codex, gVisor or Kata, several hosts, native Pi Roam desktop apps.
 
 ---
 
@@ -293,8 +258,8 @@ More AI providers, Claude Code or Codex, gVisor or Kata, several hosts, native P
 
 ```text
 cmd/agentruntime/       Go entrypoint: edge, manager, egress, user, instance
-internal/               edge, manager, egress, store
-plugins/bridge/         Pi Roam plugin: sign-in, sign-out, later approvals
+internal/               edge, manager, egress, store, admin commands, AI keys
+plugins/bridge/         Pi Roam plugin: sign-in, sign-out
 deploy/instance/        Instance image, policy and model templates
 deploy/                 docker-compose.yml, Caddyfile, .env.example
 test/e2e/               Two users, two instances
@@ -309,9 +274,8 @@ docs/                   M0 checks and notes
 |---|---|
 | Pi Roam changes quickly and breaks our plugin | Pin versions; the plugin uses only the public v1 API; M0 checks run on every upgrade |
 | The project stalls (most commits come from one person) | MIT licence, data on our own volumes, small coupling |
-| IT is unhappy without Claude Code or Codex | Have two IT people do real work on the MVP before Phase 2 |
-| The approval gate can be bypassed | Test it as an attacker before any `guarded` instance goes live |
-| Cold start feels slow | Measure in M0; show a "starting" page |
+| IT is unhappy without Claude Code or Codex | Have two IT people do real work on the MVP |
+| Cold start feels slow (15 to 20 seconds) | A "Starting" page that goes on by itself |
 
 ---
 
@@ -323,7 +287,6 @@ Paths are inside <https://github.com/earendil-works/pi/tree/main/apps/roam>.
 - Proxy, host names, OS-user trust, policy files: `README.md`
 - Policy format: `docs/target-api.md` section 28
 - Roles: `docs/target-api.md` section 11
-- Approvals and requests: `docs/target-api.md` sections 12-13, `docs/recipes/rc-approvals`
 - Sign-in extension points: `plugins/sign-in/contract.server.ts`
 - Owner links: `plugins/sign-in/owner.ts`
 - Model providers and `models.json`: `plugins/providers/README.md`

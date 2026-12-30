@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -156,21 +157,23 @@ func companySetup(t *testing.T, change ...func(*config)) (*env, *idp) {
 
 // attempt is a company login that the browser has started and the provider not yet answered.
 type attempt struct {
+	name   string // of the login cookie
 	cookie string
 	params url.Values // what the browser was sent to the provider with
 }
 
-func (v *env) start(cookies ...string) attempt {
+func (v *env) start(cookies ...attempt) attempt {
 	v.t.Helper()
 	var opts []opt
 	for _, c := range cookies {
-		opts = append(opts, cookie(loginCookie, c))
+		opts = append(opts, cookie(c.name, c.cookie))
 	}
 	res := v.want(v.do("GET", host, "/oidc/login", "", opts...), 303)
 	to, err := url.Parse(res.Header.Get("Location"))
 	v.must(err)
-	c := res.Cookies()[0]
-	if c.Name != loginCookie || !c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 600 {
+	set := res.Cookies()
+	c := set[len(set)-1]
+	if c.Name != loginCookie+to.Query().Get("state") || !c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 600 {
 		v.t.Fatalf("login cookie %v", c)
 	}
 	q := to.Query()
@@ -178,7 +181,7 @@ func (v *env) start(cookies ...string) attempt {
 		q.Get("response_type") != "code" || q.Get("scope") != "openid profile email offline_access" || q.Get("prompt") != "" {
 		v.t.Fatal("authorization request:", to)
 	}
-	return attempt{c.Value, q}
+	return attempt{c.Name, c.Value, q}
 }
 
 // code is what the provider hands the browser once the person has logged in. change spoils the ID token.
@@ -197,11 +200,11 @@ func (p *idp) code(a attempt, person claims, change ...func(claims, *string, **r
 	return code
 }
 
-func (v *env) callback(query url.Values, loginValue string) *http.Response {
+func (v *env) callback(query url.Values, logins ...attempt) *http.Response {
 	v.t.Helper()
 	var opts []opt
-	if loginValue != "" {
-		opts = append(opts, cookie(loginCookie, loginValue))
+	for _, a := range logins {
+		opts = append(opts, cookie(a.name, a.cookie))
 	}
 	return v.do("GET", host, "/oidc/callback?"+query.Encode(), "", opts...)
 }
@@ -224,7 +227,7 @@ var carl = claims{"sub": "1", "preferred_username": "carl", "name": "Carl C"}
 func (v *env) companyLogin(p *idp, person claims) string {
 	v.t.Helper()
 	a := v.start()
-	res := v.want(v.callback(answer(a, p.code(a, person)), a.cookie), 303)
+	res := v.want(v.callback(answer(a, p.code(a, person)), a), 303)
 	if res.Header.Get("Location") != "/" || sessionOf(res) == "" {
 		v.t.Fatal("no session", res.Header)
 	}
@@ -299,17 +302,17 @@ func TestCompanyLoginRefused(t *testing.T) {
 		return func(c claims, _ *string, _ **rsa.PrivateKey) { c[k] = val }
 	}
 	with := func(f func(claims, *string, **rsa.PrivateKey)) func(attempt) *http.Response {
-		return func(a attempt) *http.Response { return v.callback(answer(a, p.code(a, carl, f)), a.cookie) }
+		return func(a attempt) *http.Response { return v.callback(answer(a, p.code(a, carl, f)), a) }
 	}
 	for name, try := range map[string]func(attempt) *http.Response{
 		"wrong state": func(a attempt) *http.Response {
 			q := answer(a, p.code(a, carl))
 			q.Set("state", "other")
-			return v.callback(q, a.cookie)
+			return v.callback(q, a)
 		},
-		"missing cookie": func(a attempt) *http.Response { return v.callback(answer(a, p.code(a, carl)), "") },
+		"missing cookie": func(a attempt) *http.Response { return v.callback(answer(a, p.code(a, carl))) },
 		"another browser's cookie": func(a attempt) *http.Response {
-			return v.callback(answer(a, p.code(a, carl)), v.start().cookie)
+			return v.callback(answer(a, p.code(a, carl)), v.start())
 		},
 		"wrong nonce":    with(change("nonce", "other")),
 		"wrong audience": with(change("aud", "someone-else")),
@@ -320,24 +323,25 @@ func TestCompanyLoginRefused(t *testing.T) {
 		"alg none":       with(func(_ claims, alg *string, _ **rsa.PrivateKey) { *alg = "none" }),
 		"alg HS256":      with(func(_ claims, alg *string, _ **rsa.PrivateKey) { *alg = "HS256" }),
 		"provider error": func(a attempt) *http.Response {
-			return v.callback(url.Values{"state": {a.params.Get("state")}, "error": {"access_denied"}}, a.cookie)
+			return v.callback(url.Values{"state": {a.params.Get("state")}, "error": {"access_denied"}}, a)
 		},
 		"another provider's answer": func(a attempt) *http.Response {
 			q := answer(a, p.code(a, carl))
 			q.Set("iss", "https://evil.test")
-			return v.callback(q, a.cookie)
+			return v.callback(q, a)
 		},
 		"code of another login": func(a attempt) *http.Response {
-			b := v.start(a.cookie)
-			return v.callback(answer(a, p.code(b, carl)), a.cookie)
+			b := v.start(a)
+			return v.callback(answer(a, p.code(b, carl)), a)
 		},
 		"expired login": func(a attempt) *http.Response {
-			v.e.sso.pmu.Lock()
-			l := v.e.sso.pending[a.params.Get("state")]
-			l.expires = time.Now().Add(-time.Second)
-			v.e.sso.pending[a.params.Get("state")] = l
-			v.e.sso.pmu.Unlock()
-			return v.callback(answer(a, p.code(a, carl)), a.cookie)
+			state := a.params.Get("state")
+			a.cookie = v.e.sso.sealLogin(state, pendingLogin{a.params.Get("nonce"), "v", time.Now().Add(-time.Second).UnixNano()})
+			return v.callback(answer(a, p.code(a, carl)), a)
+		},
+		"another login's cookie under this name": func(a attempt) *http.Response {
+			a.cookie = v.start().cookie
+			return v.callback(answer(a, p.code(a, carl)), a)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -348,6 +352,9 @@ func TestCompanyLoginRefused(t *testing.T) {
 			if _, ok := v.user("carl"); ok {
 				t.Fatal("user created")
 			}
+			if log := v.log(); strings.Contains(strings.Join(log, "\n"), "company") {
+				t.Fatal("in the audit log before anyone is known:", log)
+			}
 		})
 	}
 }
@@ -356,21 +363,55 @@ func TestCompanyCallbackOnce(t *testing.T) {
 	v, p := companySetup(t)
 	// Two tabs of one browser, finished in either order.
 	first := v.start()
-	second := v.start(first.cookie)
-	if second.cookie != first.cookie || second.params.Get("state") == first.params.Get("state") {
+	second := v.start(first)
+	if second.name == first.name {
 		t.Fatal("tabs")
 	}
 	q := answer(second, p.code(second, carl))
-	v.want(v.callback(q, second.cookie), 303)
-	v.want(v.callback(answer(first, p.code(first, carl)), first.cookie), 303)
-	if res := v.want(v.callback(q, second.cookie), 401); sessionOf(res) != "" {
+	res := v.want(v.callback(q, first, second), 303)
+	if c := res.Cookies()[0]; c.Name != second.name || c.MaxAge >= 0 {
+		t.Fatal("the used login's cookie stays:", res.Cookies())
+	}
+	v.want(v.callback(answer(first, p.code(first, carl)), first), 303)
+	// Replayed with a kept cookie, the provider refuses the code.
+	if res := v.want(v.callback(q, second), 401); sessionOf(res) != "" {
 		t.Fatal("callback used twice")
 	}
 	// A foreign cookie does not use up someone's login.
 	a := v.start()
 	q = answer(a, p.code(a, carl))
-	v.want(v.callback(q, v.start().cookie), 401)
-	v.want(v.callback(q, a.cookie), 303)
+	v.want(v.callback(q, v.start()), 401)
+	v.want(v.callback(q, a), 303)
+}
+
+// A started login takes no memory, so a flood displaces nobody, and a browser keeps only its newest few.
+func TestCompanyLoginFlood(t *testing.T) {
+	v, p := companySetup(t)
+	a := v.start()
+	for range 200 {
+		v.start()
+	}
+	v.want(v.callback(answer(a, p.code(a, carl)), a), 303)
+
+	var tabs []attempt
+	for range loginsPerBrowser {
+		tabs = append(tabs, v.start(tabs...))
+	}
+	var opts []opt
+	for _, c := range tabs {
+		opts = append(opts, cookie(c.name, c.cookie))
+	}
+	opts = append(opts, cookie(loginCookie+"junk", "x"))
+	res := v.want(v.do("GET", host, "/oidc/login", "", opts...), 303)
+	var dropped []string
+	for _, c := range res.Cookies() {
+		if c.MaxAge < 0 {
+			dropped = append(dropped, c.Name)
+		}
+	}
+	if !slices.Equal(dropped, []string{loginCookie + "junk", tabs[0].name}) {
+		t.Fatal("dropped", dropped)
+	}
 }
 
 func TestCompanyDisabledUser(t *testing.T) {
@@ -378,7 +419,7 @@ func TestCompanyDisabledUser(t *testing.T) {
 	session := v.companyLogin(p, carl)
 	v.must(v.db.SetDisabled("carl", true))
 	a := v.start()
-	res := v.want(v.callback(answer(a, p.code(a, carl)), a.cookie), 403)
+	res := v.want(v.callback(answer(a, p.code(a, carl)), a), 403)
 	if sessionOf(res) != "" || v.loggedIn(session) {
 		t.Fatal("disabled user got in")
 	}

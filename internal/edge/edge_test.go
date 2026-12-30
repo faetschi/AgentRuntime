@@ -2,6 +2,7 @@ package edge
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,12 +35,19 @@ type fakeManager struct {
 	err                  error
 	backups, removes     int
 	hold                 chan struct{} // if set, a backup waits for it
+	startHold            chan struct{} // if set, a start waits for it
+	limits               managerapi.Limits
+	downFor, asked       int // Limits fails this often; Status calls so far
+	lists                int
 	backupErr            error
+	max                  int // if set, so many may run
+	programs             int
+	lacks                string // what a start beyond max is refused for, if not capacity
 }
 
 func (m *fakeManager) status(id string) managerapi.Status {
 	if at, ok := m.running[id]; ok {
-		return managerapi.Status{ID: id, State: managerapi.Running, StartedAt: at, Workers: m.workers}
+		return managerapi.Status{ID: id, State: managerapi.Running, StartedAt: at, Workers: m.workers, Programs: m.programs}
 	}
 	return managerapi.Status{ID: id, State: managerapi.Stopped}
 }
@@ -46,16 +55,41 @@ func (m *fakeManager) status(id string) managerapi.Status {
 func (m *fakeManager) Status(_ context.Context, id string) (managerapi.Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.asked++
 	return m.status(id), m.err
+}
+
+func (m *fakeManager) List(context.Context) (map[string]managerapi.Status, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lists++
+	all := map[string]managerapi.Status{}
+	for id := range m.running {
+		all[id] = managerapi.Status{ID: id, State: managerapi.Running, Workers: -1}
+	}
+	return all, m.err
 }
 
 func (m *fakeManager) StatusWithWorkers(ctx context.Context, id string) (managerapi.Status, error) {
 	return m.Status(ctx, id)
 }
 
-func (m *fakeManager) Ensure(_ context.Context, id string) (managerapi.Status, error) {
+func (m *fakeManager) Ensure(ctx context.Context, id string) (managerapi.Status, error) {
+	m.mu.Lock()
+	hold := m.startHold
+	m.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return managerapi.Status{}, ctx.Err()
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.max > 0 && m.running[id] == "" && len(m.running) >= m.max {
+		return managerapi.Status{}, &managerapi.Error{Status: 503, Code: cmp.Or(m.lacks, managerapi.CodeCapacity)}
+	}
 	if m.err != nil {
 		return managerapi.Status{}, m.err
 	}
@@ -101,7 +135,15 @@ func (m *fakeManager) Remove(_ context.Context, id string) error {
 }
 
 func (m *fakeManager) Limits(context.Context) (managerapi.Limits, error) {
-	return managerapi.Limits{MaxRunning: 7}, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.downFor > 0 {
+		m.downFor--
+		return managerapi.Limits{}, errors.New("connection refused")
+	}
+	l := m.limits
+	l.MaxRunning = 7
+	return l, nil
 }
 
 func (m *fakeManager) set(f func()) {
@@ -217,6 +259,9 @@ func (v *env) backend(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "script-src https://"+internalHost+"/x/; connect-src wss://"+internalHost)
 		w.WriteHeader(http.StatusFound)
 		return
+	}
+	if n, _ := strconv.Atoi(r.FormValue("header")); n > 0 {
+		w.Header().Set("X-Long", strings.Repeat("x", n))
 	}
 	io.WriteString(w, "from instance")
 }
@@ -608,8 +653,6 @@ func TestIdleStop(t *testing.T) {
 	v.manager.set(func() { v.manager.workers = 1 })
 	c.Close()
 	stays("a worker is running")
-	v.manager.set(func() { v.manager.workers = -1 })
-	stays("workers are unknown")
 	v.manager.set(func() { v.manager.workers = 0 })
 	eventually(t, func() bool { return stops() == 1 })
 
@@ -639,4 +682,106 @@ func TestDeletedInstanceIsStopped(t *testing.T) {
 	v.e.instances["it"].active = time.Now().Add(-2 * v.e.idle)
 	v.e.mu.Unlock()
 	eventually(t, func() bool { return v.manager.count(&v.manager.stops) == 1 })
+}
+
+func TestRoomForTheNext(t *testing.T) {
+	v := setup(t)
+	v.must(v.db.CreateInstance("ops", "Ops", false))
+	v.must(v.db.CreateInstance("kept", "Kept", false))
+	v.must(v.db.SetKeepRunning("kept", true))
+	v.must(v.db.CreateInstance("fresh", "Fresh", false))
+	unusedFor := func(id string, d time.Duration) {
+		i := v.e.instance(id)
+		v.e.mu.Lock()
+		i.active = time.Now().Add(-d)
+		v.e.mu.Unlock()
+	}
+	reset := func(running ...string) {
+		v.manager.set(func() {
+			v.manager.running = map[string]string{}
+			for _, id := range running {
+				v.manager.running[id] = "earlier"
+			}
+			v.manager.max = len(running)
+		})
+	}
+	running := func(id string) (ok bool) {
+		v.manager.set(func() { _, ok = v.manager.running[id] })
+		return ok
+	}
+	open := func() error { return v.e.admit(t.Context(), "it", true) }
+
+	reset("kept", "legal", "ops", "fresh")
+	unusedFor("kept", 40*time.Minute)
+	unusedFor("legal", 10*time.Minute)
+	unusedFor("ops", 20*time.Minute)
+	v.manager.set(func() { v.manager.lacks = managerapi.CodeNetwork })
+	if err := open(); err == nil || !running("ops") || !running("legal") {
+		t.Error("stopped an instance for want of a network, which that does not free:", err)
+	}
+	v.manager.set(func() { v.manager.lacks = "" })
+	v.must(open())
+	if running("ops") || !running("legal") || !running("kept") || !running("fresh") {
+		t.Error("not the one unused for longest was stopped")
+	}
+
+	refused := func(why string) {
+		t.Helper()
+		var no *managerapi.Error
+		if err := open(); !errors.As(err, &no) || no.Code != managerapi.CodeCapacity {
+			t.Errorf("made room although %s: %v", why, err)
+		}
+	}
+	reset("legal")
+	unusedFor("legal", 10*time.Second)
+	refused("it was just used")
+	unusedFor("legal", 10*time.Minute)
+	v.manager.set(func() { v.manager.workers = 1 })
+	refused("a worker is running")
+	v.manager.set(func() { v.manager.workers = -1 })
+	refused("its workers can't be read")
+	v.manager.set(func() { v.manager.workers = 0 })
+	v.manager.set(func() { v.manager.programs = 1 })
+	refused("a program is running")
+	v.manager.set(func() { v.manager.programs = 0 })
+	c := &conn{cancel: func() {}}
+	i := v.e.instance("legal")
+	v.e.mu.Lock()
+	i.conns[c] = struct{}{}
+	v.e.mu.Unlock()
+	refused("someone is connected")
+	v.e.mu.Lock()
+	delete(i.conns, c)
+	v.e.mu.Unlock()
+	i.mu.Lock()
+	refused("it is being started or stopped")
+	i.mu.Unlock()
+	v.must(open())
+}
+
+func TestDeletedWhileWaiting(t *testing.T) {
+	v := setup(t)
+	i := v.e.instance("it")
+	i.mu.Lock()
+	done := make(chan error)
+	go func() { done <- v.e.admit(t.Context(), "it", true) }()
+	v.must(v.db.DeleteInstance("it"))
+	i.mu.Unlock()
+	if err := <-done; err == nil || v.manager.count(&v.manager.ensures) != 0 {
+		t.Errorf("a deleted instance was started: %v", err)
+	}
+}
+
+func TestDeletedWhileStarting(t *testing.T) {
+	v := setup(t)
+	hold := make(chan struct{})
+	v.manager.set(func() { v.manager.startHold = hold })
+	done := make(chan error)
+	go func() { done <- v.e.admit(t.Context(), "it", true) }()
+	eventually(t, func() bool { return v.manager.count(&v.manager.asked) > 0 })
+	v.must(v.db.DeleteInstance("it"))
+	close(hold)
+	if err := <-done; err == nil || v.manager.count(&v.manager.removes) != 1 {
+		t.Errorf("a deleted instance was left running: %v", err)
+	}
 }

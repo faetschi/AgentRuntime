@@ -18,6 +18,7 @@ var _ = template.Must(pages.Parse(`
 
 {{define "overview"}}{{template "admin"}}
 <h1>Overview</h1>
+{{with .Disk}}<p class="warn" role="alert">{{.}}</p>{{end}}
 <dl>
 <div><dt>People</dt><dd>{{.People}}{{with .Disabled}} <small>{{.}} disabled</small>{{end}}</dd></div>
 <div><dt>Instances running</dt><dd>{{.Running}} <small>at most {{.Limit}}{{with .Unknown}}, {{.}} unknown{{end}}</small></dd></div>
@@ -148,7 +149,7 @@ var _ = template.Must(pages.Parse(`
 <p id="id-help"><small>a-z, 0-9 and -, at most 30. It becomes part of the address and can't be changed.</small></p>
 <label>Name (optional) <input name="name" value="{{.F.Get "name"}}" maxlength="80" autocomplete="off"></label>
 <label class="check"><input type="checkbox" name="reuse" value="1"{{if .F.Get "reuse"}} checked{{end}}> Use an old ID again</label>
-<p><small>Only needed for the ID of a deleted instance. Its data and backups still exist, and the new members can read them. Its AI key assignment also still applies.</small></p>
+<p><small>Only needed for the ID of a deleted instance. Its data and backups still exist, and the new members can read them. If it was deleted by command, check the AI keys page: it may still have a key assigned.</small></p>
 <button>Create instance</button>
 </form>{{end}}
 
@@ -237,7 +238,7 @@ var _ = template.Must(pages.Parse(`
 <thead><tr><th scope="col">Key</th><th scope="col">Provider</th><th scope="col">Instances</th></tr></thead>
 <tbody>{{range .Listing.Keys}}<tr>
 <td data-label="Key">{{.Name}}</td><td data-label="Provider">{{if .Provider}}{{.Provider}}{{else}}own plan{{end}}{{range .Use}}<br><small>{{.}}</small>{{end}}</td>
-<td data-label="Instances"><div>{{range .Instances}}<a class="item" href="/admin/instances/{{.}}">{{.}}</a> {{else}}none{{end}}</div></td>
+<td data-label="Instances"><div>{{range .Instances}}{{if index $.Known .}}<a class="item" href="/admin/instances/{{.}}">{{.}}</a> {{else}}<form method="post" action="/admin/keys" class="row"><span>{{.}} (no such instance)</span><input type="hidden" name="instance" value="{{.}}"><input type="hidden" name="key" value="default"><button class="quiet" aria-label="Release the key of {{.}}">Release</button></form>{{end}}{{else}}none{{end}}</div></td>
 </tr>{{end}}<tr>
 <td data-label="Key">default</td><td data-label="Provider">{{with .Listing.DefaultProvider}}{{.}}{{else}}not set{{end}}</td><td data-label="Instances">all others</td>
 </tr></tbody>

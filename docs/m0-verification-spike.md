@@ -108,6 +108,6 @@ Try to get around it as a member:
 | 3. Locked-down container | MVP | **Passed on Docker Desktop** | Repeat on the Linux server |
 | 4. Start, stop, backup | MVP release | **Mostly passed** | Open: 10 stop/start cycles with a data check, a task running during a stop |
 | 5. Memory | Capacity claims | Partly measured | Open: people connected, running tasks |
-| 6. Approval gate | Phase 2 | Not started | |
+| 6. Approval gate | Nothing | **Rejected, 2026-12-29** | It does not protect members from each other: [shared-instances.md](proposals/shared-instances.md) |
 
 The automated checks are in `test/e2e`. [setup.md](setup.md) says how to run them.

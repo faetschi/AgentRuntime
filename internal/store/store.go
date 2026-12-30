@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"regexp"
 	"slices"
@@ -195,6 +196,7 @@ func (s *Store) AddUser(name, display, password string) error {
 
 // SetPassword changes the password and ends the user's sessions.
 func (s *Store) SetPassword(name, password string) error {
+	name = strings.ToLower(name) // the audit log has names as they are stored
 	hash, err := hashPassword(password)
 	if err != nil {
 		return err
@@ -219,6 +221,7 @@ func (s *Store) SetPassword(name, password string) error {
 
 // SetDisabled disables or enables a user. Disabling ends their sessions.
 func (s *Store) SetDisabled(name string, disabled bool) error {
+	name = strings.ToLower(name) // the audit log has names as they are stored
 	action := "user enable"
 	if disabled {
 		action = "user disable"
@@ -261,12 +264,13 @@ func (s *Store) Users() ([]User, error) {
 
 // SetPlatformAdmin makes a user a platform admin, or no longer one. Only the command line does this.
 func (s *Store) SetPlatformAdmin(name string, on bool) error {
+	name = strings.ToLower(name) // the audit log has names as they are stored
 	action := "user admin off"
 	if on {
 		action = "user admin on"
 	}
-	return s.change(action, strings.ToLower(name), func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE users SET admin = ? WHERE name = ?`, on, strings.ToLower(name))
+	return s.change(action, name, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE users SET admin = ? WHERE name = ?`, on, name)
 		return one(res, err, fmt.Sprintf("no user %q", name))
 	})
 }
@@ -356,10 +360,15 @@ func (s *Store) WasDeleted(id string) (bool, error) {
 func (s *Store) HasInstance(id string) error {
 	err := s.db.QueryRow(`SELECT id FROM instances WHERE id = ?`, id).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("no instance %q", id)
+		return NoInstance(id)
 	}
 	return err
 }
+
+// NoInstance is the ID of an instance that does not exist.
+type NoInstance string
+
+func (n NoInstance) Error() string { return fmt.Sprintf("no instance %q", string(n)) }
 
 // DeleteInstance forgets the instance, its members and their sessions there.
 func (s *Store) DeleteInstance(id string) error {
@@ -379,8 +388,35 @@ func (s *Store) SetKeepRunning(id string, on bool) error {
 	})
 }
 
+// Changing marks that an instance's run is about to be stopped or replaced, also for edge when this is another
+// process, and returns how to say that this is over. Run is odd in between, and different afterwards.
+func (s *Store) Changing(id string) (done func(), err error) {
+	mark := func(q string) error {
+		_, err := s.db.Exec(q, id)
+		return err
+	}
+	if err := mark(`UPDATE instances SET run = run | 1 WHERE id = ?`); err != nil {
+		return nil, err
+	}
+	return func() {
+		if err := mark(`UPDATE instances SET run = (run | 1) + 1 WHERE id = ?`); err != nil {
+			slog.Error("marking an instance's run", "instance", id, "error", err)
+		}
+	}, nil
+}
+
+// Run is the mark Changing leaves, 0 for an instance never changed or not there.
+func (s *Store) Run(id string) (run int64, err error) {
+	err = s.db.QueryRow(`SELECT run FROM instances WHERE id = ?`, id).Scan(&run)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return run, err
+}
+
 // AddMember adds a member or changes their role. A change ends their sessions there, so the new role applies.
 func (s *Store) AddMember(instance, name string, admin bool) error {
+	name = strings.ToLower(name) // the audit log has names as they are stored
 	return s.change(fmt.Sprintf("member add admin=%t", admin), instance+" "+name, func(tx *sql.Tx) error {
 		id, err := userID(tx, name)
 		if err != nil {
@@ -404,6 +440,7 @@ func (s *Store) AddMember(instance, name string, admin bool) error {
 
 // RemoveMember removes a member and ends their sessions there.
 func (s *Store) RemoveMember(instance, name string) error {
+	name = strings.ToLower(name) // the audit log has names as they are stored
 	return s.change("member remove", instance+" "+name, func(tx *sql.Tx) error {
 		id, err := userID(tx, name)
 		if err != nil {

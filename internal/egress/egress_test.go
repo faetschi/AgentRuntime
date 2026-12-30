@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -343,7 +344,14 @@ func send(t *testing.T, base, method, target string, header ...string) (int, str
 	for i := 0; i < len(header); i += 2 {
 		req += header[i] + ": " + header[i+1] + "\r\n"
 	}
-	io.WriteString(c, req+"Content-Length: 0\r\n\r\n")
+	body := ""
+	if method == "POST" && strings.Contains(target, "/responses") {
+		body = `{"model":"m"}`
+	}
+	if strings.HasPrefix(target, "/gateway/openai/") || strings.HasPrefix(target, "/gateway/anthropic/") {
+		body = `{"model":"m"}`
+	}
+	io.WriteString(c, fmt.Sprintf("%sContent-Length: %d\r\n\r\n%s", req, len(body), body))
 	res, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -367,7 +375,7 @@ func TestAIRoutes(t *testing.T) {
 		"/opencode/chat/completions":                                    "/openai/v1/chat/completions",
 		"/opencode/responses":                                           "/openai/v1/responses",
 		"/opencode/systemone":                                           "/systemone/v1/systemone",
-		"/opencode/responses/resp_1?x=%2F..&y=;":                        "/openai/v1/responses/resp_1?x=%2F..&y=;",
+		"/opencode/responses/compact?x=%2F..&y=;":                       "/openai/v1/responses/compact?x=%2F..&y=;",
 		"/opencode/models/gemini-3.0-pro:streamGenerateContent?alt=sse": "/google/v1beta/models/gemini-3.0-pro:streamGenerateContent?alt=sse",
 		"/opencode-go/v1/messages":                                      "/go/anthropic/v1/messages",
 		"/opencode-go/chat/completions":                                 "/go/openai/v1/chat/completions",
@@ -407,31 +415,47 @@ func TestAIRoutes(t *testing.T) {
 	}
 
 	for target, want := range map[string]int{
-		"/":                                      404,
-		"/opencode":                              404,
-		"/opencode/v1/models":                    404,
-		"/opencode/v1/messagesx":                 404,
-		"/opencode/chat/completions/x":           404,
-		"/opencodex/responses":                   404,
-		"/openai/v1/responses":                   404,
-		"/opencode/responses/../../keys":         404,
-		"/opencode/responses/./x":                404,
-		"/opencode/responses/%2e%2e/x":           404,
-		"/opencode/responses/..%2f..%2fx":        404,
-		"/opencode/responses/%252e%252e":         404,
-		"/opencode/responses/..%5cx":             404,
-		"/opencode/responses/..;/x":              404,
-		"/opencode/responses/..\\x":              404,
-		"/opencode/models/../x:y":                404,
-		"/opencode/models/a/b:generate":          404,
-		"http://evil.example/opencode/responses": 404,
-		"/opencode/responses?key=" + token:       400,
-		"/opencode/responses?a=1&%6bey=x":        400,
-		"/opencode/responses?a=1;KEY=x":          400,
+		"/":                                       404,
+		"/opencode":                               404,
+		"/opencode/v1/models":                     404,
+		"/opencode/v1/messagesx":                  404,
+		"/opencode/chat/completions/x":            404,
+		"/opencode/responses/resp_1":              404,
+		"/opencode/responses/resp_1/cancel":       404,
+		"/opencode/responses/input_tokens":        404,
+		"/opencode/v1/messages/batches":           404,
+		"/opencode/v1/messages/batches/b_1":       404,
+		"/opencode/models/g:batchGenerateContent": 404,
+		"/opencode/models/g:delete":               404,
+		"/opencodex/responses":                    404,
+		"/openai/v1/responses":                    404,
+		"/opencode/responses/../../keys":          404,
+		"/opencode/responses/./x":                 404,
+		"/opencode/responses/%2e%2e/x":            404,
+		"/opencode/responses/..%2f..%2fx":         404,
+		"/opencode/responses/%252e%252e":          404,
+		"/opencode/responses/..%5cx":              404,
+		"/opencode/responses/..;/x":               404,
+		"/opencode/responses/..\\x":               404,
+		"/opencode/models/../x:y":                 404,
+		"/opencode/models/a/b:generate":           404,
+		"http://evil.example/opencode/responses":  404,
+		"/opencode/responses?key=" + token:        400,
+		"/opencode/responses?a=1&%6bey=x":         400,
+		"/opencode/responses?a=1;KEY=x":           400,
 	} {
 		got = nil
-		if status, _ := send(t, base, "GET", target, "x-api-key", token); status != want || got != nil {
+		if status, _ := send(t, base, "POST", target, "x-api-key", token); status != want || got != nil {
 			t.Errorf("%s: %d, forwarded %v", target, status, got != nil)
+		}
+	}
+
+	for _, method := range []string{"GET", "DELETE", "PUT", "PATCH", "HEAD", "OPTIONS"} {
+		for _, path := range []string{"/opencode/responses", "/opencode/v1/messages"} {
+			got = nil
+			if status, _ := send(t, base, method, path, "x-api-key", token); status != 404 || got != nil {
+				t.Errorf("%s %s: %d", method, path, status)
+			}
 		}
 	}
 
@@ -458,7 +482,7 @@ func TestAIRoutes(t *testing.T) {
 	}
 
 	l := logs.String()
-	for _, secretText := range []string{realKey, token, "count_tokens", "gemini", "resp_1", "alt=sse"} {
+	for _, secretText := range []string{realKey, token, "count_tokens", "gemini", "compact", "alt=sse"} {
 		if strings.Contains(l, secretText) {
 			t.Errorf("log contains %q", secretText)
 		}
@@ -526,7 +550,7 @@ func TestAIGateway(t *testing.T) {
 	var got *http.Request
 	e, f := setup(t, realKey, "", func(w http.ResponseWriter, r *http.Request) { got = r })
 	base, token := aiServer(t, e), secret.LLMToken("it")
-	if err := errors.Join(e.keys.Set("legal", aikeys.Key{Provider: aikeys.Gateway, Secret: "sk-bf-virtual", Use: []string{"openai"}}), e.keys.Assign("it", "legal")); err != nil {
+	if err := errors.Join(e.keys.Set("legal", aikeys.Key{Provider: aikeys.Gateway, Secret: "sk-bf-virtual", Use: []string{"openai", "anthropic", "google", "office/m"}}), e.keys.Assign("it", "legal")); err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
@@ -537,11 +561,16 @@ func TestAIGateway(t *testing.T) {
 		"/gateway/google/models/g-1:streamGenerateContent?alt=sse": "/genai_passthrough/v1beta/models/g-1:streamGenerateContent?alt=sse",
 	} {
 		got, f.dialed = nil, nil
-		status, answer := send(t, base, "POST", path, "x-api-key", token, "x-model-provider", "office", "x-bf-vk", "sk-bf-other", "x-bf-direct-key", "1")
+		extra := []string{"x-api-key", token, "x-bf-vk", "sk-bf-other", "x-bf-direct-key", "1"}
+		custom := strings.HasSuffix(path, "openai/chat/completions")
+		if custom {
+			extra = append(extra, "x-model-provider", "office")
+		}
+		status, answer := send(t, base, "POST", path, extra...)
 		if status != 200 || got == nil || got.URL.RequestURI() != want || got.Host != "agentruntime-gateway:8080" {
 			t.Fatalf("%s: %d %s %+v", path, status, answer, got)
 		}
-		if got.Header.Get("X-Api-Key") != "sk-bf-virtual" || got.Header.Get("X-Model-Provider") != "office" || got.Header.Get("X-Bf-Vk") != "" || got.Header.Get("X-Bf-Direct-Key") != "" {
+		if got.Header.Get("X-Api-Key") != "sk-bf-virtual" || custom != (got.Header.Get("X-Model-Provider") == "office") || got.Header.Get("X-Bf-Vk") != "" || got.Header.Get("X-Bf-Direct-Key") != "" {
 			t.Errorf("%s: %v", path, got.Header)
 		}
 		if len(f.dialed) > 1 || len(f.dialed) == 1 && f.dialed[0] != "agentruntime-gateway:8080" {
@@ -625,7 +654,7 @@ func TestStreaming(t *testing.T) {
 		client *http.Client
 		url    string
 	}{
-		"ai":    {http.DefaultClient, aiServer(t, e) + "/opencode/responses"},
+		"ai":    {http.DefaultClient, aiServer(t, e) + "/opencode/chat/completions"},
 		"proxy": {proxied, "http://example.com/"},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

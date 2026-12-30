@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/faetschi/agentruntime/internal/actions"
 	"github.com/faetschi/agentruntime/internal/aikeys"
+	"github.com/faetschi/agentruntime/internal/managerapi"
 	"github.com/faetschi/agentruntime/internal/store"
 )
 
@@ -42,6 +44,7 @@ var done = map[string]string{
 	"saved":    "Saved.",
 	"added":    "Added.",
 	"removed":  "Removed.",
+	"released": "Key assignment released.",
 	"restarts": "Disabled. Their running instances are restarting, see each instance.",
 	"enabled":  "Enabled.",
 	"disabled": "Disabled.",
@@ -134,18 +137,22 @@ func sentence(err error) string {
 	return strings.ToUpper(s[:1]) + s[1:] + "."
 }
 
-// states asks the manager how each instance is.
-func (a *admin) states(instances []store.Instance) map[string]string {
-	ctx, cancel := context.WithTimeout(a.r.Context(), 5*time.Second)
+const unknownState = "unknown"
+
+// states asks the manager, once, how each instance is.
+func (e *edge) states(ctx context.Context, instances []store.Instance) map[string]string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	all, err := e.manager.List(ctx)
+	if err != nil {
+		slog.Warn("reading instance states", "error", err)
+	}
 	states := map[string]string{}
 	for _, i := range instances {
-		status, err := a.manager.Status(ctx, i.ID)
+		states[i.ID] = cmp.Or(all[i.ID].State, managerapi.Stopped)
 		if err != nil {
-			slog.Warn("reading instance state", "instance", i.ID, "error", err)
-			status.State = "unknown"
+			states[i.ID] = unknownState
 		}
-		states[i.ID] = status.State
 	}
 	return states
 }
@@ -170,11 +177,11 @@ func (a *admin) overview() {
 		return
 	}
 	running, unknown, disabled := 0, 0, 0
-	for _, state := range a.states(instances) {
+	for _, state := range a.states(a.r.Context(), instances) {
 		switch state {
 		case "running":
 			running++
-		case "unknown":
+		case unknownState:
 			unknown++
 		}
 	}
@@ -183,16 +190,20 @@ func (a *admin) overview() {
 			disabled++
 		}
 	}
-	limit := "unknown"
+	limit, disk := "unknown", ""
 	ctx, cancel := context.WithTimeout(a.r.Context(), 5*time.Second)
 	defer cancel()
 	if l, err := a.manager.Limits(ctx); err == nil {
 		limit = strconv.Itoa(l.MaxRunning)
+		// Before the manager refuses starts, at half of this.
+		if l.DiskTotal > 0 && l.DiskFree < min(l.DiskTotal/10, 10<<30) {
+			disk = fmt.Sprintf("The disk is nearly full: %d of %d GB are free.", l.DiskFree>>30, l.DiskTotal>>30)
+		}
 	} else {
 		slog.Warn("reading the manager's limits", "error", err)
 	}
 	a.page(http.StatusOK, "overview", data{"People": len(users), "Disabled": disabled, "Instances": len(instances),
-		"Running": running, "Unknown": unknown, "Limit": limit, "Log": latest})
+		"Running": running, "Unknown": unknown, "Limit": limit, "Disk": disk, "Log": latest})
 }
 
 // People.
@@ -455,7 +466,7 @@ func (a *admin) instanceList() {
 		fail(a.w, err)
 		return
 	}
-	states := a.states(instances)
+	states := a.states(a.r.Context(), instances)
 	listing, keyErr := a.listKeys()
 	rows := make([]instanceRow, len(instances))
 	for n, i := range instances {
@@ -506,7 +517,7 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 		return
 	}
 	listing, keyErr := a.listKeys()
-	row := instanceRow{instances[n], a.states(instances[n : n+1])[id], keyName(listing, keyErr, id), membersOf(memberships, id)}
+	row := instanceRow{instances[n], a.states(a.r.Context(), instances[n:n+1])[id], keyName(listing, keyErr, id), membersOf(memberships, id)}
 	others := slices.DeleteFunc(users, func(u store.User) bool {
 		return slices.ContainsFunc(row.Members, func(m store.Membership) bool { return m.User == u.Name })
 	})
@@ -687,15 +698,21 @@ func (a *admin) keys(status int, message string) {
 		return
 	}
 	listing, keyErr := a.listKeys()
-	a.page(status, "keys", data{"Listing": listing, "KeysDown": keyErr != nil, "Instances": instances, "Error": message})
+	known := map[string]bool{}
+	for _, i := range instances {
+		known[i.ID] = true
+	}
+	a.page(status, "keys", data{"Listing": listing, "KeysDown": keyErr != nil, "Instances": instances, "Known": known, "Error": message})
 }
 
 func (a *admin) assign(instance, back string, refuse func(string)) {
-	if err := a.store.HasInstance(instance); err != nil {
-		refuse(sentence(err))
+	key := cmp.Or(a.r.PostFormValue("key"), aikeys.Default)
+	// An instance that no longer exists can only have its assignment released.
+	missing := a.store.HasInstance(instance)
+	if missing != nil && key != aikeys.Default {
+		refuse(sentence(missing))
 		return
 	}
-	key := cmp.Or(a.r.PostFormValue("key"), aikeys.Default)
 	reopen, err := a.keyStore.Assign(a.r.Context(), instance, key)
 	if err != nil {
 		refuse(sentence(err))
@@ -706,7 +723,9 @@ func (a *admin) assign(instance, back string, refuse func(string)) {
 		return
 	}
 	what := "assigned"
-	if reopen {
+	if missing != nil {
+		what = "released"
+	} else if reopen {
 		what = "reopen"
 	}
 	a.to(back, what)

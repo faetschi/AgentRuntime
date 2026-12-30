@@ -28,6 +28,9 @@ var migrations = []string{
 		id INTEGER PRIMARY KEY, instance TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
 		state TEXT NOT NULL, message TEXT NOT NULL, at TEXT NOT NULL);
 	CREATE INDEX jobs_instance ON jobs (instance);`,
+	// 3: the audit log is searched by what a line is about; run marks an instance being restarted (see Changing).
+	`CREATE INDEX audit_target ON audit (target, action);
+	ALTER TABLE instances ADD COLUMN run INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func migrate(db *sql.DB) error {
@@ -217,23 +220,20 @@ func (s *Store) SetRefresh(portalToken string, sealed []byte) error {
 	return err
 }
 
-// DueRefreshes are the live sessions not checked for every, and marks them checked now.
+// DueRefreshes are the live sessions not checked for every.
 func (s *Store) DueRefreshes(every time.Duration) ([]Refresh, error) {
 	now := s.Now()
-	due, err := query(s.db, func(r *sql.Rows, f *Refresh) error {
+	return query(s.db, func(r *sql.Rows, f *Refresh) error {
 		return r.Scan(&f.Session, &f.User, &f.Name, &f.Token)
 	}, `SELECT t.session, u.id, u.name, t.token FROM refresh_tokens t
 		JOIN sessions s ON s.hash = t.session JOIN users u ON u.id = s.user
 		WHERE t.checked <= ? AND s.expires > ? AND u.disabled = 0`, now.Add(-every).UnixMilli(), now.UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range due {
-		if _, err := s.db.Exec(`UPDATE refresh_tokens SET checked = ? WHERE session = ?`, now.UnixMilli(), f.Session); err != nil {
-			return nil, err
-		}
-	}
-	return due, nil
+}
+
+// Checked records that a session's check with the provider is being made now.
+func (s *Store) Checked(session string) error {
+	_, err := s.db.Exec(`UPDATE refresh_tokens SET checked = ? WHERE session = ?`, s.Now().UnixMilli(), session)
+	return err
 }
 
 // SaveRefresh replaces the token of a session, if the session is still there.

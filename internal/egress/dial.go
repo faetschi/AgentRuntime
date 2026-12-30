@@ -13,6 +13,12 @@ type refused string
 
 func (r refused) Error() string { return string(r) }
 
+// The log tells these apart; the caller must not, or it could ask which names exist inside the company.
+const (
+	unresolved = refused("name does not resolve")
+	notPublic  = refused("address is not public")
+)
+
 func prefixes(list ...string) (out []netip.Prefix) {
 	for _, p := range list {
 		out = append(out, netip.MustParsePrefix(p))
@@ -61,29 +67,39 @@ func lookupDNS(ctx context.Context, host string) ([]netip.Addr, error) {
 	return addrs, err
 }
 
+// publicAddrs resolves an address with an allowed port, and refuses it unless every result is public.
+func publicAddrs(ctx context.Context, lookup lookupFunc, hostport string) ([]netip.Addr, error) {
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil || host == "" {
+		return nil, refused("bad address")
+	}
+	if port != "80" && port != "443" {
+		return nil, refused("port not allowed")
+	}
+	var addrs []netip.Addr
+	if a, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{a}
+	} else if addrs, err = lookup(ctx, host); err != nil || len(addrs) == 0 {
+		return nil, unresolved
+	}
+	for _, a := range addrs {
+		if !public(a) {
+			return nil, notPublic
+		}
+	}
+	return addrs, nil
+}
+
 // publicDialer resolves once and dials only the addresses it checked, never the name.
 func publicDialer(lookup lookupFunc, dial dialFunc) dialFunc {
 	return func(ctx context.Context, network, hostport string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(hostport)
-		if err != nil || host == "" {
-			return nil, refused("bad address")
-		}
-		if port != "80" && port != "443" {
-			return nil, refused("port not allowed")
-		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		var addrs []netip.Addr
-		if a, err := netip.ParseAddr(host); err == nil {
-			addrs = []netip.Addr{a}
-		} else if addrs, err = lookup(ctx, host); err != nil || len(addrs) == 0 {
-			return nil, refused("name does not resolve")
+		addrs, err := publicAddrs(ctx, lookup, hostport)
+		if err != nil {
+			return nil, err
 		}
-		for _, a := range addrs {
-			if !public(a) {
-				return nil, refused("address is not public")
-			}
-		}
+		_, port, _ := net.SplitHostPort(hostport)
 		for _, a := range addrs {
 			var c net.Conn
 			if c, err = dial(ctx, network, net.JoinHostPort(a.String(), port)); err == nil {

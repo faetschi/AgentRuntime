@@ -1,6 +1,6 @@
 # AgentRuntime: technical overview
 
-**Status:** first working version (Phase 1)
+**Status:** first working version
 **License:** Apache-2.0 for AgentRuntime's own code. Pi Roam is MIT.
 
 AgentRuntime runs **unmodified Pi Roam** for several people and departments on one Linux host, started with one `docker compose up`.
@@ -9,9 +9,9 @@ AgentRuntime runs **unmodified Pi Roam** for several people and departments on o
 
 One Go program (`agentruntime`) runs in three containers with different privileges, behind Caddy for HTTPS:
 
-- **`edge`** (public, no Docker socket): login, instance list, membership check on every request, routing to `<instance>.<domain>`, waking and idle detection, audit log.
+- **`edge`** (public, no Docker socket): local and company login, instance list, admin page, membership check on every request, routing to `<instance>.<domain>`, waking and idle detection, audit log.
 - **`manager`** (internal, owns `/var/run/docker.sock`): creates, starts, stops and backs up known instances, and sets their limits, network and policy files.
-- **`egress`** (attached to every instance network): the only way out. Blocks host, private and cloud metadata addresses, and swaps the instance token for the real AI key.
+- **`egress`** (attached to every instance network): the only way out. Blocks host, private and cloud metadata addresses, and swaps the instance token for the real AI key, or sends the request to the optional AI gateway.
 - **Instance** (one container per person or department): pinned Pi Roam, our bridge plugin, a root-owned policy and one persistent volume.
 
 ## Where we depend on Pi Roam
@@ -24,19 +24,18 @@ Login, routing, networking, address filtering, key protection and container life
 | Lock settings and plugins | `/etc/pi/pi.json` |
 | Point models at `egress` | `/etc/pi/models.json` |
 | Know when it is idle | `pi-roam status` (running session workers) |
-| Admin approvals (Phase 2) | Bridge plugin using `beforeTool` hooks and requests |
 
 Keeping the list this short makes Pi Roam upgrades easier to test.
 
 ## Trust boundaries
 
 - **Between instances:** separate container, volume and network. This is the real boundary.
-- **Inside an instance:** none by default. Agents, plugins and the Pi Roam server share one OS user. Roles inside an instance only become meaningful protection in the `guarded` profile.
+- **Inside an instance:** none by default. Agents, plugins and the Pi Roam server share one OS user. Roles inside an instance are a convenience, so its members must trust each other.
 
 ## Documents
 
-- [PLAN.md](PLAN.md): full plan, roles, security and phases
-- [architecture-diagrams.html](architecture-diagrams.html): topology, login and approval diagrams
+- [PLAN.md](PLAN.md): full plan, roles, security and what comes next
+- [architecture-diagrams.html](architecture-diagrams.html): topology, login and AI access diagrams
 - [docs/setup.md](docs/setup.md): install, everyday commands, troubleshooting
 - [docs/contracts.md](docs/contracts.md): settings, APIs and rules between the parts
 - [docs/m0-verification-spike.md](docs/m0-verification-spike.md): checks to pass before building on an assumption

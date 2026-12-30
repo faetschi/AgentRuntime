@@ -4,5 +4,7 @@
 !cmd
 !internal
 !deploy/instance
+!deploy/ca
+!deploy/trust-ca.sh
 !plugins/bridge
 plugins/bridge/test

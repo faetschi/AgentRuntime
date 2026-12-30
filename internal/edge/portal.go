@@ -1,7 +1,6 @@
 package edge
 
 import (
-	"context"
 	"crypto/rand"
 	"html/template"
 	"io"
@@ -66,7 +65,7 @@ var pages = template.Must(template.New("").Parse(`
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentRuntime</title>
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/_agentruntime/style.css">
 <main>{{end}}
 
 {{define "login"}}{{template "head"}}
@@ -88,6 +87,11 @@ var pages = template.Must(template.New("").Parse(`
 <li>You have no instances yet. Ask your administrator.</li>{{end}}
 </ul>
 <form method="post" action="/logout"><button class="quiet">Log out</button></form>{{end}}
+
+{{define "starting"}}{{template "head"}}
+{{if .}}<meta http-equiv="refresh" content="2;url={{.}}">{{else}}<meta http-equiv="refresh" content="2">{{end}}
+<h1>Starting the instance…</h1>
+<p role="status">This usually takes 20 seconds, and longer after an update. This page goes on by itself.</p>{{end}}
 
 {{define "enter"}}{{template "head"}}
 <h1>Opening the instance…</h1>
@@ -115,10 +119,7 @@ func fail(w http.ResponseWriter, err error) {
 func (e *edge) portalHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", e.home)
-	mux.HandleFunc("GET /style.css", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		io.WriteString(w, style)
-	})
+	mux.HandleFunc("GET "+stylePath, serveStyle)
 	mux.HandleFunc("POST /login", e.login)
 	if e.sso != nil {
 		mux.HandleFunc("GET /oidc/login", e.startCompanyLogin)
@@ -126,6 +127,7 @@ func (e *edge) portalHandler() http.Handler {
 	}
 	mux.HandleFunc("POST /logout", e.logout)
 	mux.HandleFunc("POST /open/{id}", e.openInstance)
+	mux.HandleFunc("GET /open/{id}", e.openInstance)
 	admin := e.adminHandler()
 	mux.Handle("/admin", admin)
 	mux.Handle("/admin/", admin)
@@ -150,6 +152,11 @@ func (e *edge) portalHandler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func serveStyle(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	io.WriteString(w, style)
 }
 
 // csp is the portal's policy. Opening an instance posts a form to its host, which form-action must allow.
@@ -189,15 +196,12 @@ func (e *edge) home(w http.ResponseWriter, r *http.Request) {
 	}
 	type row struct{ ID, Name, State string }
 	rows := make([]row, len(mine))
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
+	states := e.states(r.Context(), mine)
 	for n, i := range mine {
-		status, err := e.manager.Status(ctx, i.ID)
-		if err != nil {
-			slog.Warn("reading instance state", "instance", i.ID, "error", err)
-			status.State = "state unknown"
+		rows[n] = row{i.ID, i.Name, states[i.ID]}
+		if states[i.ID] == unknownState {
+			rows[n].State = "state unknown"
 		}
-		rows[n] = row{i.ID, i.Name, status.State}
 	}
 	render(w, http.StatusOK, "list", map[string]any{"User": u.Display, "Admin": u.Admin, "Instances": rows})
 }
@@ -228,6 +232,14 @@ func (e *edge) login(w http.ResponseWriter, r *http.Request) {
 	if len(name) > 64 {
 		name = name[:64]
 	}
+	// One client never gets all the password checks at once, so it can't keep the others waiting behind it.
+	release, ok := e.clients.acquire(r.Context(), clientAddress(r))
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		e.loginPage(w, http.StatusTooManyRequests, "Too many logins from your network at once. Try again in a moment.")
+		return
+	}
+	defer release()
 	if wait := e.throttle.attempt(name); wait > 0 {
 		seconds := strconv.Itoa(int(math.Ceil(wait.Seconds())))
 		w.Header().Set("Retry-After", seconds)
@@ -307,9 +319,20 @@ func (e *edge) openInstance(w http.ResponseWriter, r *http.Request) {
 		render(w, http.StatusNotFound, "error", "No such instance, or you are not a member")
 		return
 	}
-	if err := e.admit(r.Context(), id, true); err != nil {
-		slog.Error("opening instance", "instance", id, "error", err)
-		render(w, http.StatusServiceUnavailable, "error", unavailableMessage(err))
+	var s *start
+	if r.Method == http.MethodPost {
+		s = e.startInstance(id, 0)
+	} else if s = e.lastStart(id); s == nil {
+		// A GET only reports on a start: any site can send someone to this address.
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if !e.await(r.Context(), s) {
+		render(w, http.StatusOK, "starting", "/open/"+id)
+		return
+	}
+	if s.err != nil {
+		render(w, http.StatusServiceUnavailable, "error", unavailableMessage(s.err))
 		return
 	}
 	ticket, err := e.store.NewTicket(token, id)

@@ -21,7 +21,7 @@ spin() {
 sum() { (cd "$data" && find . -type f ! -path './.agentruntime-*' -path './kill/*' -exec sha256sum {} + | sort -k2 | sha256sum); }
 recovered() {
 	check "the manager comes back healthy" wait_until 90 healthy
-	check "no helper container is left" sh -c '! docker ps -a --format "{{.Names}}" | grep -q ar-h-'
+	check "no helper container is left" wait_until 60 sh -c '! docker ps -a --format "{{.Names}}" | grep -q ar-h-'
 }
 
 ar instance keep-running it off >/dev/null

@@ -15,6 +15,10 @@ func TestCommands(t *testing.T) {
 	var calls []string
 	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.URL.Path == "/v1/instances" {
+			w.Write([]byte(`{"it":{"state":"running"}}`))
+			return
+		}
 		w.Write([]byte(`{"state":"running","file":"it-x.tar.gz"}`))
 	}))
 	defer manager.Close()
@@ -64,6 +68,11 @@ func TestCommands(t *testing.T) {
 		{"instance keep-running it on", "", "", true},
 		{"instance keep-running it maybe", "", "", false},
 		{"instance list", "", "running", true},
+		{"instance list", "", "cys  cys   stopped", true}, // no container
+		{"instance rename it Renamed", "", "", true},
+		{"instance list", "", "Renamed", true},
+		{"instance rename nope x", "", "", false},
+		{"instance rename it", "", "", false},
 		{"instance stop it", "", "", true},
 		{"instance backup it", "", "it-x.tar.gz", true},
 		{"instance restore it it-x.tar.gz", "", "", true},
@@ -86,6 +95,7 @@ func TestCommands(t *testing.T) {
 		{"key remove team", "", "", true},
 		{"member remove it ann", "", "", false},
 		{"instance delete it", "", "docker volume rm ar-v-it", true},
+		{"instance delete it", "", "key assign it default", true},
 		{"instance delete it", "", "Deleted", true}, // finishes an interrupted one
 		{"instance delete typo", "", "", false},
 		{"instance create it", "", "", false}, // its data may still be there
