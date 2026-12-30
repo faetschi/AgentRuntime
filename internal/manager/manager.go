@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ type config struct {
 	memory       int64
 	nanoCPUs     int64
 	pids         int64
+	diskLimit    int64 // of each of an instance's volumes, in bytes; 0 none
 	pool         netip.Prefix
 }
 
@@ -48,6 +50,7 @@ type manager struct {
 
 	locks     sync.Map // instance ID -> chan struct{} holding one
 	networkMu sync.Mutex
+	limitKind sync.Once // says once which kind of disk limit this server has
 	startMu   sync.Mutex
 	reserved  map[string]bool // containers stopped for a backup that keep their place; guarded by startMu
 }
@@ -78,6 +81,11 @@ func configFromEnv(getenv func(string) string) (config, error) {
 	c.maxRunning = int(number("AGENTRUNTIME_MAX_RUNNING", 20))
 	c.memory = number("AGENTRUNTIME_INSTANCE_MEMORY_MB", 4096) << 20
 	c.pids = number("AGENTRUNTIME_INSTANCE_PIDS", 1024)
+	disk, err := strconv.ParseInt(get("AGENTRUNTIME_INSTANCE_DISK_GB", "20"), 10, 32)
+	if err != nil || disk < 0 {
+		errs = append(errs, errors.New("AGENTRUNTIME_INSTANCE_DISK_GB must be a whole number, 0 for no limit"))
+	}
+	c.diskLimit = disk << 30
 	cpus, err := strconv.ParseFloat(get("AGENTRUNTIME_INSTANCE_CPUS", "2"), 64)
 	if err != nil || !(cpus > 0 && cpus <= 1024) {
 		errs = append(errs, errors.New("AGENTRUNTIME_INSTANCE_CPUS must be a positive number"))
@@ -114,6 +122,7 @@ func Run(ctx context.Context) error {
 	}
 	// Beside serving: one instance's trouble must not keep the others waiting.
 	go m.finishAll(ctx, left)
+	go m.removeMeasures(ctx)
 	go func() {
 		for {
 			m.repair(ctx)
@@ -211,6 +220,20 @@ func (m *manager) handler() http.Handler {
 
 	api.HandleFunc("GET /v1/instances", func(w http.ResponseWriter, r *http.Request) {
 		out, err := m.list(r.Context())
+		if err != nil {
+			slog.Error("failed", "call", r.Pattern, "error", err)
+			reply(w, http.StatusInternalServerError, &managerapi.Error{Code: managerapi.CodeInternal, Message: "internal error, see the manager log"})
+			return
+		}
+		reply(w, http.StatusOK, out)
+	})
+	api.HandleFunc("GET /v1/usage", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if slices.ContainsFunc(q["id"], func(id string) bool { return !keys.ValidInstanceID(id) }) {
+			reply(w, http.StatusBadRequest, &managerapi.Error{Code: managerapi.CodeInvalid, Message: "invalid instance ID"})
+			return
+		}
+		out, err := m.usage(r.Context(), q["id"], q.Has("soft"))
 		if err != nil {
 			slog.Error("failed", "call", r.Pattern, "error", err)
 			reply(w, http.StatusInternalServerError, &managerapi.Error{Code: managerapi.CodeInternal, Message: "internal error, see the manager log"})

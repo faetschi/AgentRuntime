@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -26,6 +27,10 @@ func ContainerName(id string) string { return "ar-i-" + id }
 
 // VolumeName is the instance's data.
 func VolumeName(id string) string { return "ar-v-" + id }
+
+// TmpVolumeName begins the name of the instance's temporary files (/tmp). Each new container gets a volume of its own:
+// Docker puts no limit on a volume with the name of one it had before.
+func TmpVolumeName(id string) string { return "ar-t-" + id }
 
 // NetworkName is the instance's own network.
 func NetworkName(id string) string { return "ar-n-" + id }
@@ -55,6 +60,37 @@ type Limits struct {
 	DiskFree  int64 `json:"diskFree"`
 	DiskTotal int64 `json:"diskTotal"`
 }
+
+// Usage is how much of the disk an instance takes.
+type Usage struct {
+	Home VolumeUsage `json:"home"`
+	Tmp  VolumeUsage `json:"tmp"`
+	// Busy means a call for the instance is going on, a backup or restore among them, so the sizes may be halfway.
+	Busy bool `json:"busy"`
+}
+
+// VolumeUsage is one of an instance's volumes.
+type VolumeUsage struct {
+	// Used is in bytes, -1 when not measured, and 0 when there is no such volume.
+	Used int64 `json:"used"`
+	// Limit is in bytes, 0 when there is none.
+	Limit int64 `json:"limit"`
+	// Enforced means the filesystem itself stops writes at Limit.
+	Enforced bool `json:"enforced"`
+}
+
+// Over returns the volume that holds more than its limit, which only one that is not enforced can.
+func (u Usage) Over() (VolumeUsage, bool) {
+	for _, v := range []VolumeUsage{u.Home, u.Tmp} {
+		if !v.Enforced && v.Limit > 0 && v.Used > v.Limit {
+			return v, true
+		}
+	}
+	return VolumeUsage{}, false
+}
+
+// Size is all that was measured.
+func (u Usage) Size() int64 { return max(u.Home.Used, 0) + max(u.Tmp.Used, 0) }
 
 // Error codes.
 const (
@@ -113,7 +149,17 @@ func (c *Client) Limits(ctx context.Context) (Limits, error) {
 	return call[Limits](ctx, c, http.MethodGet, "/v1/limits", nil)
 }
 
-// Remove deletes the instance's container and network. Its volume stays.
+// Usage measures the volumes of these instances, those that have any. It reads every file, so it takes a while, and
+// takes no instance's turn. With soft it leaves out the volumes the filesystem limits itself.
+func (c *Client) Usage(ctx context.Context, soft bool, ids ...string) (map[string]Usage, error) {
+	q := url.Values{"id": ids}
+	if soft {
+		q.Set("soft", "1")
+	}
+	return call[map[string]Usage](ctx, c, http.MethodGet, "/v1/usage?"+q.Encode(), nil)
+}
+
+// Remove deletes the instance's container, network and temporary files. Its data stays.
 func (c *Client) Remove(ctx context.Context, id string) error {
 	_, err := call[struct{}](ctx, c, http.MethodDelete, "/v1/instances/"+id, nil)
 	return err

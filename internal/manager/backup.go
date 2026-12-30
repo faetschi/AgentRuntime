@@ -42,7 +42,7 @@ sync`
 ` + restoreNames + `
 tar -tzf "/backup/$1" >/dev/null || exit 3
 rm -rf $new $old
-mkdir $new $old
+mkdir $new $old || { rm -rf $new $old; exit 4; }
 tar -C $new -xzpf "/backup/$1" && sync || { rm -rf $new $old; exit 4; }
 echo clearing >"$state.tmp" && mv "$state.tmp" "$state" && sync || exit 5
 ` + swapScript
@@ -133,7 +133,7 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 	if err := m.stop(ctx, id); err != nil {
 		return err
 	}
-	if err := m.createVolume(ctx, id); err != nil {
+	if err := m.createVolume(ctx, id, managerapi.VolumeName(id)); err != nil {
 		return err
 	}
 	// Finishes also what an older version left without a helper to tell of it, before its folders are cleared away.
@@ -148,7 +148,15 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 	}
 	if errors.As(err, &exit) && exit.code == noSpace {
 		slog.Warn("restore failed", "instance", id, "error", err)
-		return invalid("the backup could not be unpacked, probably for lack of disk space; nothing was changed")
+		message := "the backup could not be unpacked, probably for lack of disk space; nothing was changed"
+		if v, err := m.docker.VolumeInspect(ctx, managerapi.VolumeName(id), client.VolumeInspectOptions{}); err == nil && v.Volume.Options["size"] != "" {
+			limit, _ := strconv.ParseInt(v.Volume.Options["size"], 10, 64)
+			message += fmt.Sprintf(". A restore needs room for a second copy of the data within the instance's limit of %d GB. "+
+				"To restore without the old data in the way: back up the instance, then on the server run `docker rm %s` and `docker volume rm %s`, "+
+				"restart Docker (without that the new volume has no limit), and restore again. If the backup alone is larger than the limit, "+
+				"raise AGENTRUNTIME_INSTANCE_DISK_GB first", limit>>30, managerapi.ContainerName(id), managerapi.VolumeName(id))
+		}
+		return invalid(message)
 	}
 	if err != nil {
 		return errors.Join(err, m.helper(ctx, id, restoring, resumeScript, file))

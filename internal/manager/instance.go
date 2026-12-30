@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -151,8 +152,12 @@ func (m *manager) spec(id, imageID, networkID string) client.ContainerCreateOpti
 			CapDrop:     []string{"ALL"},
 			SecurityOpt: []string{"no-new-privileges"},
 			Init:        &init,
-			Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/home/pi"}},
-			LogConfig:   container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
+			Mounts: []mount.Mount{
+				{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/home/pi"},
+				// The source is completed when the container is made: the hash of the settings must not change with it.
+				{Type: mount.TypeVolume, Source: managerapi.TmpVolumeName(id), Target: "/tmp"},
+			},
+			LogConfig: container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
 			Resources: container.Resources{
 				Memory: m.memory, MemorySwap: m.memory, NanoCPUs: m.nanoCPUs, PidsLimit: &pids,
 			},
@@ -201,12 +206,45 @@ func running(c *container.InspectResponse) bool {
 	return c != nil && c.State.Status == container.StateRunning
 }
 
-func (m *manager) createVolume(ctx context.Context, id string) error {
-	_, err := m.docker.VolumeCreate(ctx, client.VolumeCreateOptions{
-		Name:   managerapi.VolumeName(id),
-		Labels: map[string]string{labelInstance: id},
-	})
+// createVolume makes a volume of the instance, limited to diskLimit where the server can do that. An existing one stays
+// as it is, with the limit it was made with: none, if it is from before there were limits.
+func (m *manager) createVolume(ctx context.Context, id, name string) error {
+	opts := client.VolumeCreateOptions{Name: name, Labels: map[string]string{labelInstance: id}}
+	if m.diskLimit == 0 {
+		_, err := m.docker.VolumeCreate(ctx, opts)
+		return err
+	}
+	opts.DriverOpts = map[string]string{"size": strconv.FormatInt(m.diskLimit, 10)}
+	res, err := m.docker.VolumeCreate(ctx, opts)
+	if err != nil && strings.Contains(err.Error(), "no quota support") {
+		m.limitKind.Do(func() {
+			slog.Warn("this server can't limit volumes (that needs XFS with pquota): an instance over its disk limit is only stopped when the disk runs low")
+		})
+		opts.DriverOpts = nil
+		_, err = m.docker.VolumeCreate(ctx, opts)
+		return err
+	}
+	if err == nil && res.Volume.Options["size"] != "" {
+		m.limitKind.Do(func() { slog.Info("the server enforces the disk limit of each instance") })
+	}
 	return err
+}
+
+// dropTmp removes the instance's volumes of temporary files.
+func (m *manager) dropTmp(ctx context.Context, id string) error {
+	list, err := m.docker.VolumeList(ctx, client.VolumeListOptions{Filters: make(client.Filters).Add("label", labelInstance+"="+id)})
+	if err != nil {
+		return err
+	}
+	for _, v := range list.Items {
+		if !strings.HasPrefix(v.Name, managerapi.TmpVolumeName(id)) {
+			continue
+		}
+		if _, err := m.docker.VolumeRemove(ctx, v.Name, client.VolumeRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, error) {
@@ -218,7 +256,7 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	if err != nil {
 		return none, fmt.Errorf("instance image %s: %w", m.image, err)
 	}
-	if err := m.createVolume(ctx, id); err != nil {
+	if err := m.createVolume(ctx, id, managerapi.VolumeName(id)); err != nil {
 		return none, fmt.Errorf("volume: %w", err)
 	}
 	networkID, err := m.ensureNetwork(ctx, id)
@@ -252,6 +290,15 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	isRunning := running(c)
 	if c == nil {
 		spec.Config.Labels[labelConfig] = hash
+		// /tmp starts empty in every new container.
+		if err := m.dropTmp(ctx, id); err != nil {
+			return none, fmt.Errorf("temporary files: %w", err)
+		}
+		tmp := managerapi.TmpVolumeName(id) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		if err := m.createVolume(ctx, id, tmp); err != nil {
+			return none, fmt.Errorf("temporary files: %w", err)
+		}
+		spec.HostConfig.Mounts[1].Source = tmp
 		if _, err := m.docker.ContainerCreate(ctx, spec); err != nil {
 			return none, fmt.Errorf("create container: %w", err)
 		}
@@ -604,6 +651,9 @@ func (m *manager) repair(ctx context.Context) {
 
 func (m *manager) remove(ctx context.Context, id string) error {
 	if err := m.removeContainer(ctx, id); err != nil {
+		return err
+	}
+	if err := m.dropTmp(ctx, id); err != nil {
 		return err
 	}
 	name := managerapi.NetworkName(id)
