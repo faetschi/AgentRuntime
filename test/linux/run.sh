@@ -3,7 +3,8 @@
 # networks and firewall rules are its own. Everything AgentRuntime makes lives inside it.
 #   test/linux/run.sh                        everything on HEAD, then clean up
 #   test/linux/run.sh -v <commit> up setup   that version, only these steps; the server stays
-# Steps: up copy integration e2e setup isolation perms nftables restart kill disk down
+# Steps: up copy integration e2e setup isolation perms nftables restart kill disk logs down
+# AR_CPUS: the server's CPUs, 12 by default; Docker refuses more than the machine has.
 # disk runs in a second server of its own, <server>-disk, which it removes again.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1 # Git Bash would rewrite the paths inside the server
@@ -41,7 +42,7 @@ up() {
 	if ! docker container inspect "$server" >/dev/null 2>&1; then
 		docker volume create "$volume" >/dev/null
 		docker run -d --privileged --name "$server" --hostname "$server" --restart no \
-			--memory 20g --memory-swap 20g --cpus 12 -e DOCKER_TLS_CERTDIR= \
+			--memory 20g --memory-swap 20g --cpus "${AR_CPUS:-12}" -e DOCKER_TLS_CERTDIR= \
 			-v "$volume:/var/lib/docker" "$image" >/dev/null
 	fi
 	wait_for_docker
@@ -100,7 +101,7 @@ disk() (
 	trap down EXIT
 	down
 	docker volume create "$volume" >/dev/null
-	docker run -d --privileged --name "$server" --hostname "$server" --restart no --memory 20g --memory-swap 20g --cpus 12 \
+	docker run -d --privileged --name "$server" --hostname "$server" --restart no --memory 20g --memory-swap 20g --cpus "${AR_CPUS:-12}" \
 		-e DOCKER_TLS_CERTDIR= -v "$volume:/var/lib/docker" --entrypoint sh "$image" -c "$xfs_boot" >/dev/null
 	wait_for_docker
 	docker exec "$server" apk add --no-cache -q curl python3
@@ -112,8 +113,16 @@ disk() (
 	docker exec "$server" sh -c 'echo noquota >/var/lib/docker/options'
 	reboot_disk
 	inside disk soft || ok=1
+	[ $ok = 0 ] || logs
 	exit $ok
 )
+
+# What to read after a failure. Not the instances' logs: they show a sign-in link.
+logs() {
+	docker exec "$server" sh -c 'df -h /var/lib/docker; df -i /var/lib/docker; docker ps -a
+		for c in caddy edge manager egress; do echo "--- agentruntime-$c"; docker logs --tail 200 agentruntime-$c 2>&1; done
+		for f in /root/integration.log /root/e2e.log; do [ ! -f $f ] || { echo "--- $f"; grep -E -B20 -A5 -e "--- FAIL|^panic" $f | head -300; }; done'
+}
 
 down() {
 	docker rm -f "$server" >/dev/null 2>&1 || true
@@ -129,7 +138,7 @@ failed=0
 for step in "${steps[@]}"; do
 	echo "=== $step"
 	case $step in
-	up | down | restart | nftables | copy | harness) "$step" ;;
+	up | down | restart | nftables | copy | harness | logs) "$step" ;;
 	disk) disk || failed=1 ;;
 	integration | e2e) inside gotests "$step" || failed=1 ;;
 	*) inside "$step" || failed=1 ;;
