@@ -41,9 +41,9 @@ sync`
 	restoreScript = `set -e
 ` + restoreNames + `
 tar -tzf "/backup/$1" >/dev/null || exit 3
-rm -rf $new $old $room
-mkdir $new $old && head -c 16M /dev/zero >$room || { rm -rf $new $old $room; exit 4; }
-tar -C $new -xzpf "/backup/$1" && sync || { rm -rf $new $old $room; exit 4; }
+remove $new $old $room
+mkdir $new $old && head -c 16M /dev/zero >$room || { remove $new $old $room; exit 4; }
+tar -C $new -xzpf "/backup/$1" && sync || { remove $new $old $room; exit 4; }
 # The renames need room for the folders' entries, also when the data fills the disk: without it they stop halfway.
 rm $room
 echo clearing >"$state.tmp" && mv "$state.tmp" "$state" && sync || exit 5
@@ -51,11 +51,12 @@ echo clearing >"$state.tmp" && mv "$state.tmp" "$state" && sync || exit 5
 
 	resumeScript = `set -e
 ` + restoreNames + `
-[ -e "$state" ] || { rm -rf $new $old $room; exit 0; }
+[ -e "$state" ] || { remove $new $old $room; exit 0; }
 ` + swapScript
 
 	restoreNames = `cd /data
-new=.agentruntime-new old=.agentruntime-old room=.agentruntime-room state="/backup/.restore-$2"`
+new=.agentruntime-new old=.agentruntime-old room=.agentruntime-room state="/backup/.restore-$2"
+remove() { node -e '` + emptyProgram + `' "$@" && rm -rf "$@"; }`
 
 	// Each step can be repeated.
 	swapScript = `if [ "$(cat "$state")" = clearing ]; then
@@ -67,7 +68,7 @@ if [ -d $new ]; then
 	chown --reference=$new . && chmod --reference=$new .
 fi
 sync
-rm -rf $new $old
+remove $new $old
 rm -f "$state"
 sync`
 )
@@ -154,9 +155,9 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 		if v, err := m.docker.VolumeInspect(ctx, managerapi.VolumeName(id), client.VolumeInspectOptions{}); err == nil && v.Volume.Options["size"] != "" {
 			limit, _ := strconv.ParseInt(v.Volume.Options["size"], 10, 64)
 			message += fmt.Sprintf(". A restore needs room for a second copy of the data within the instance's limit of %d GB. "+
-				"To restore without the old data in the way: stop the instance and back it up, then on the server run `docker rm %s` and `docker volume rm %s`, "+
+				"To restore without the old data in the way: stop the instance and back it up, then on the server run `docker rm %s` and `docker exec %s agentruntime volume rm %s`, "+
 				"restart Docker (without that the new volume has no limit; it stops everyone's instances), and restore again. If the backup alone is larger than the limit, "+
-				"raise AGENTRUNTIME_INSTANCE_DISK_GB first", limit>>30, managerapi.ContainerName(id), managerapi.VolumeName(id))
+				"raise AGENTRUNTIME_INSTANCE_DISK_GB first", limit>>30, managerapi.ContainerName(id), managerapi.ManagerContainer, managerapi.VolumeName(id))
 		}
 		return invalid(message)
 	}

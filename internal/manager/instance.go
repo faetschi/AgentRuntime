@@ -202,8 +202,9 @@ func (m *manager) instance(ctx context.Context, id string) (*container.InspectRe
 	return c, err
 }
 
+// running is true also while the instance is held to be measured.
 func running(c *container.InspectResponse) bool {
-	return c != nil && c.State.Status == container.StateRunning
+	return c != nil && (c.State.Status == container.StateRunning || c.State.Status == container.StatePaused)
 }
 
 // createVolume makes a volume of the instance, limited to diskLimit where the server can do that. An existing one stays
@@ -228,23 +229,6 @@ func (m *manager) createVolume(ctx context.Context, id, name string) error {
 		m.limitKind.Do(func() { slog.Info("the server enforces the disk limit of each instance") })
 	}
 	return err
-}
-
-// dropTmp removes the instance's volumes of temporary files.
-func (m *manager) dropTmp(ctx context.Context, id string) error {
-	list, err := m.docker.VolumeList(ctx, client.VolumeListOptions{Filters: make(client.Filters).Add("label", labelInstance+"="+id)})
-	if err != nil {
-		return err
-	}
-	for _, v := range list.Items {
-		if !strings.HasPrefix(v.Name, managerapi.TmpVolumeName(id)) {
-			continue
-		}
-		if _, err := m.docker.VolumeRemove(ctx, v.Name, client.VolumeRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
-			return err
-		}
-	}
-	return nil
 }
 
 func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, error) {
@@ -291,9 +275,11 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	if c == nil {
 		spec.Config.Labels[labelConfig] = hash
 		// /tmp starts empty in every new container.
-		if err := m.dropTmp(ctx, id); err != nil {
+		old, err := m.tmpVolumes(ctx, id)
+		if err != nil {
 			return none, fmt.Errorf("temporary files: %w", err)
 		}
+		defer func() { go m.dropTmp(context.WithoutCancel(ctx), old) }()
 		tmp := managerapi.TmpVolumeName(id) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 		if err := m.createVolume(ctx, id, tmp); err != nil {
 			return none, fmt.Errorf("temporary files: %w", err)
@@ -599,7 +585,7 @@ func (m *manager) list(ctx context.Context) (map[string]managerapi.Status, error
 	for _, c := range list.Items {
 		id := c.Labels[labelInstance]
 		s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1, Programs: -1}
-		if c.State == container.StateRunning {
+		if c.State == container.StateRunning || c.State == container.StatePaused {
 			s.State = managerapi.Running
 		}
 		out[id] = s
@@ -638,6 +624,9 @@ func (m *manager) repair(ctx context.Context) {
 		// Looked at again: a call may have started or stopped it since the list.
 		c, err := m.instance(ctx, id)
 		if err == nil && running(c) {
+			if c.State.Paused { // left by a manager that was cut off
+				m.unpause(ctx, id, c.ID)
+			}
 			err = m.attach(ctx, id)
 		} else if err == nil {
 			m.detach(ctx, id)
@@ -653,9 +642,11 @@ func (m *manager) remove(ctx context.Context, id string) error {
 	if err := m.removeContainer(ctx, id); err != nil {
 		return err
 	}
-	if err := m.dropTmp(ctx, id); err != nil {
+	old, err := m.tmpVolumes(ctx, id)
+	if err != nil {
 		return err
 	}
+	go m.dropTmp(context.WithoutCancel(ctx), old)
 	name := managerapi.NetworkName(id)
 	res, err := m.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
 	if errdefs.IsNotFound(err) {

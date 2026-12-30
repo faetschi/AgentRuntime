@@ -14,9 +14,10 @@ import (
 
 // Names shared by the services and docker-compose.yml.
 const (
-	EdgeContainer   = "agentruntime-edge"
-	EgressContainer = "agentruntime-egress"
-	EgressAlias     = "egress"
+	EdgeContainer    = "agentruntime-edge"
+	ManagerContainer = "agentruntime-manager"
+	EgressContainer  = "agentruntime-egress"
+	EgressAlias      = "egress"
 	// EgressAdminAlias is egress's name on the network only it and edge share.
 	EgressAdminAlias = "egress-admin"
 	InstancePort     = 8799
@@ -86,7 +87,7 @@ type Usage struct {
 
 // VolumeUsage is one of an instance's volumes.
 type VolumeUsage struct {
-	// Used is in bytes, and Files counts files and folders. Both are -1 when not measured, and 0 when there is no such
+	// Used is in bytes, and Files counts files and folders. Both are -1 when the count did not come to its end, and 0 when there is no such
 	// volume. Counting ends with the first file over the limit, so then there may be more of both.
 	Used  int64 `json:"used"`
 	Files int64 `json:"files"`
@@ -117,8 +118,10 @@ func (u Usage) Over() (VolumeUsage, bool) {
 	return v, v.Share() > 1
 }
 
-// Unmeasured reports whether the instance may hold more than is known.
-func (u Usage) Unmeasured() bool { return u.Home.Used < 0 || u.Tmp.Used < 0 }
+// Unmeasured reports whether the instance may be over a limit without anyone knowing.
+func (u Usage) Unmeasured() bool {
+	return u.Home.Used < 0 && u.Home.Limit > 0 || u.Tmp.Used < 0 && u.Tmp.Limit > 0
+}
 
 // Error codes.
 const (
@@ -181,6 +184,12 @@ func (c *Client) Limits(ctx context.Context) (Limits, error) {
 // takes no instance's turn.
 func (c *Client) Usage(ctx context.Context, ids ...string) (map[string]Usage, error) {
 	return call[map[string]Usage](ctx, c, http.MethodGet, "/v1/usage?"+url.Values{"id": ids}.Encode(), nil)
+}
+
+// UsageStill is Usage for one instance whose programs are held meanwhile, so nothing can move away from the count. Like
+// other calls it takes the instance's turn.
+func (c *Client) UsageStill(ctx context.Context, id string) (Usage, error) {
+	return call[Usage](ctx, c, http.MethodPost, "/v1/instances/"+id+"/usage", nil)
 }
 
 // Remove deletes the instance's container, network and temporary files. Its data stays.

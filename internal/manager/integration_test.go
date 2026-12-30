@@ -34,6 +34,7 @@ var standIn = map[string]string{
 RUN userdel -r node && useradd -u 1000 -m -d /home/pi pi
 COPY server.js /opt/server.js
 COPY --chmod=755 pi-roam /usr/local/bin/pi-roam
+COPY --chmod=755 find /opt/fake/find
 USER pi
 WORKDIR /home/pi
 CMD ["node", "/opt/server.js"]
@@ -44,6 +45,7 @@ CMD ["node", "/opt/server.js"]
 process.on('SIGTERM', () => process.exit(0))
 `,
 	"pi-roam": "#!/bin/sh\nprintf 'running\\n  pid             1\\n  workers         %s\\n' \"$(cat /home/pi/workers 2>/dev/null || echo none)\"\n",
+	"find":    "#!/bin/sh\nprintf \"$FOUND\"\nexit $EXIT\n",
 }
 
 // dial prints "open" or the error code of a TCP connection attempt.
@@ -86,10 +88,25 @@ func TestIntegration(t *testing.T) {
 	}
 	ids := []string{run + "-a", run + "-b", run + "-c"}
 	a, b, c := ids[0], ids[1], ids[2]
+	// goes waits until a volume of temporary files is removed, which nothing else waits for.
+	goes := func(name string) {
+		t.Helper()
+		for range 60 {
+			if _, err := docker.VolumeInspect(ctx, name, client.VolumeInspectOptions{}); err != nil {
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		t.Error("the old /tmp volume is left: ", name)
+	}
 	t.Cleanup(func() {
 		for _, id := range ids {
 			if err := m.remove(ctx, id); err != nil {
 				t.Errorf("cleanup %s: %v", id, err)
+			}
+			tmp, _ := m.tmpVolumes(ctx, id)
+			for _, v := range tmp {
+				goes(v.Name)
 			}
 			left, _ := m.helpers(ctx, labelInstance+"="+id)
 			for _, h := range left {
@@ -258,10 +275,46 @@ func TestIntegration(t *testing.T) {
 	if v, over := use[a].Over(); !over || v != use[a].Tmp || v.Files != 1<<30/managerapi.BytesPerFile+1 {
 		t.Errorf("too many files: %+v", use)
 	}
-	// a volume that can't be looked at
-	if got, err := m.measure(ctx, []string{"none:1000"}, nil); err != nil || got != "none 0 -1 -1\n" {
-		t.Errorf("measuring nothing: %q %v", got, err)
+	// a count that broke off only counts if it is over the limit, which is 4 files or 32 KB here
+	for _, c := range []struct{ found, exit, want string }{
+		{`d 2 1:1 0\nf 1 1:2 8\n`, "0", "x 0 4096 2"},
+		{`d 2 1:1 0\nf 1 1:2 8\n`, "1", "x 0 -1 -1"},
+		{``, "1", "x 0 -1 -1"},
+		{`d 2 1:1 0\nf 1 1:2 65\n`, "1", "x 0 33280 2"},
+		{`d 2 1:1 0\nf 1 1:2 0\nf 1 1:3 0\nf 1 1:4 0\n`, "1", "x 0 -1 -1"},
+		{`d 2 1:1 0\nf 1 1:2 0\nf 1 1:3 0\nf 1 1:4 0\nf 1 1:5 0\n`, "1", "x 0 0 5"},
+		{`f 2 1:2 8\nf 2 1:2 8\nf 2 2:2 8\n`, "0", "x 0 8192 2"}, // two names of one file, and another btrfs subvolume's
+	} {
+		got, err := m.run(ctx, runOptions{name: "ar-du-", cmd: []string{"sh", "-c", measureScript, "sh", "x:0"}, env: []string{
+			"LIMIT=32768", "BYTES_PER_FILE=8192", "FOUND=" + c.found, "EXIT=" + c.exit, "PATH=/opt/fake:/usr/bin:/bin"}})
+		if err != nil || got != c.want+"\n" {
+			t.Errorf("find printed %q and ended with %s: %q %v", c.found, c.exit, got, err)
+		}
 	}
+	// what moves while it is counted holds still, and goes on after that
+	sh(an, `mkdir -p mv/a/x mv/b && touch mv/a/x/f && (setsid sh -c 'while mv mv/a/x mv/b/x && mv mv/b/x mv/a/x; do echo >> mv/n; done' >/dev/null 2>&1 &)`)
+	moves := func() bool {
+		t.Helper()
+		return sh(an, "n=$(stat -c %s mv/n); sleep 1; [ $(stat -c %s mv/n) = $n ] || echo moves") == "moves"
+	}
+	if u, err := api.UsageStill(ctx, a); err != nil || u.Unmeasured() || u.Busy || u.Home.Used < 5e6 {
+		t.Errorf("held: %+v %v", u, err)
+	}
+	if !moves() {
+		t.Error("the program does not go on")
+	}
+	// a manager that was cut off meanwhile left it held
+	if _, err := docker.ContainerPause(ctx, an, client.ContainerPauseOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := api.Status(ctx, a); err != nil || s.State != managerapi.Running || s.StartedAt != first.StartedAt {
+		t.Errorf("state while held: %+v %v", s, err)
+	}
+	m.repair(ctx)
+	if !moves() {
+		t.Error("repair did not let it go on")
+	}
+	sh(an, "mv mv gone; sleep 1; rm -rf gone")
 	if left, err := docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelMeasure)}); err != nil || len(left.Items) != 0 {
 		t.Error("a measuring container is left:", err)
 	}
@@ -412,9 +465,7 @@ func TestIntegration(t *testing.T) {
 	if got := sh(an, "ls /tmp"); got != "" || tmpOf(an) == tmp1 {
 		t.Errorf("/tmp was kept for the new container: %q %s", got, tmpOf(an))
 	}
-	if _, err := docker.VolumeInspect(ctx, tmp1, client.VolumeInspectOptions{}); err == nil {
-		t.Error("the old /tmp volume is left")
-	}
+	goes(tmp1)
 	if got := sh(an, "cat link"); got != "keep" {
 		t.Errorf("data lost on recreate: %q", got)
 	}
@@ -664,17 +715,13 @@ func TestIntegration(t *testing.T) {
 	}
 	ensure(c)
 	tmpC := tmpOf(managerapi.ContainerName(c))
-	defer func() {
-		if _, err := docker.VolumeInspect(ctx, tmpC, client.VolumeInspectOptions{}); err == nil {
-			t.Error("the /tmp volume of a deleted instance is left")
-		}
-	}()
 	if err := api.Remove(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if err := api.Remove(ctx, c); err != nil {
 		t.Errorf("second delete: %v", err)
 	}
+	goes(tmpC)
 	if _, err := docker.VolumeInspect(ctx, managerapi.VolumeName(c), client.VolumeInspectOptions{}); err != nil {
 		t.Errorf("volume gone: %v", err)
 	}
@@ -702,7 +749,7 @@ func TestIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := docker.VolumeRemove(ctx, managerapi.VolumeName(b), client.VolumeRemoveOptions{}); err != nil {
+	if err := m.removeVolume(ctx, managerapi.VolumeName(b)); err != nil {
 		t.Fatal(err)
 	}
 	if err := api.Restore(ctx, b, kept.File); err != nil {
@@ -712,8 +759,32 @@ func TestIntegration(t *testing.T) {
 	if tmpOf(bn) == tmpB {
 		t.Error("the new container has the old /tmp")
 	}
-	if _, err := docker.VolumeInspect(ctx, tmpB, client.VolumeInspectOptions{}); err == nil {
-		t.Error("the old /tmp volume is left")
+	goes(tmpB)
+
+	// removing a volume by command: not one that is used, nor one that is no instance's
+	for _, name := range []string{managerapi.VolumeName(b), m.backupVolume} {
+		if err := m.removeVolume(ctx, name); err == nil {
+			t.Error("removed", name)
+		}
+	}
+	// what an earlier manager did not get to, and not the one in use
+	left := managerapi.TmpVolumeName(b) + "-0"
+	if err := m.createVolume(ctx, b, left); err != nil {
+		t.Fatal(err)
+	}
+	sh(bn, "touch /tmp/x")
+	for _, id := range []string{a, b} { // not dropLeftTmp: that would see to every instance on this Docker
+		old, err := m.leftTmp(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.dropTmp(ctx, old)
+	}
+	if _, err := docker.VolumeInspect(ctx, left, client.VolumeInspectOptions{}); err == nil {
+		t.Error("the volume of an earlier manager is left")
+	}
+	if got := sh(bn, "ls /tmp"); !strings.Contains(got, "x") {
+		t.Errorf("the /tmp in use was emptied: %q", got)
 	}
 }
 

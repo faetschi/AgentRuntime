@@ -49,6 +49,7 @@ type manager struct {
 	secret keys.Secret
 
 	locks     sync.Map // instance ID -> chan struct{} holding one
+	dropping  sync.Map // names of the volumes being removed
 	networkMu sync.Mutex
 	limitKind sync.Once // says once which kind of disk limit this server has
 	startMu   sync.Mutex
@@ -122,7 +123,10 @@ func Run(ctx context.Context) error {
 	}
 	// Beside serving: one instance's trouble must not keep the others waiting.
 	go m.finishAll(ctx, left)
-	go m.removeMeasures(ctx)
+	go func() {
+		m.removeMeasures(ctx)
+		m.dropLeftTmp(ctx)
+	}()
 	go func() {
 		for {
 			m.repair(ctx)
@@ -203,6 +207,9 @@ func (m *manager) handler() http.Handler {
 	})
 	handle("GET /v1/instances/{id}", func(ctx context.Context, id string, r *http.Request) (any, error) {
 		return m.status(ctx, id, r.URL.Query().Has("workers"))
+	})
+	handle("POST /v1/instances/{id}/usage", func(ctx context.Context, id string, _ *http.Request) (any, error) {
+		return m.usageStill(ctx, id)
 	})
 	handle("DELETE /v1/instances/{id}", func(ctx context.Context, id string, _ *http.Request) (any, error) {
 		return struct{}{}, m.remove(ctx, id)

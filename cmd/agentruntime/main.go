@@ -34,6 +34,11 @@ func run(ctx context.Context, args []string) error {
 		return manager.Run(ctx)
 	case "egress":
 		return egress.Run(ctx)
+	case "volume":
+		if len(args) != 3 || args[1] != "rm" {
+			return cli.Usage()
+		}
+		return manager.RemoveVolume(ctx, args[2])
 	default:
 		return cli.Run(ctx, args)
 	}

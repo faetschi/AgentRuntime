@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/moby/moby/api/types/volume"
@@ -83,7 +84,6 @@ func TestVolumeLimit(t *testing.T) {
 // An old volume has no limit of the filesystem's own, so the setting applies to it. One with such a limit is measured
 // too, and over it by what it really holds.
 func TestUsage(t *testing.T) {
-	var args []string
 	vol := func(name, id, size string) volume.Volume {
 		v := volume.Volume{Name: name, Mountpoint: "/var/lib/docker/volumes/" + name + "/_data", Labels: map[string]string{labelInstance: id}}
 		if size != "" {
@@ -91,11 +91,22 @@ func TestUsage(t *testing.T) {
 		}
 		return v
 	}
+	// What the script prints: one without a limit that holds, one with, one that holds more than its limit all the same,
+	// and one it could not count.
+	prints := map[string]string{
+		"ar-v-old:0 ar-t-old-x2:1073741824": "ar-v-old 0 3000000000 7\nar-t-old-x2 1 500 8\n",
+		"ar-v-new:1073741824":               "ar-v-new 1 1073741825 9\n",
+		"ar-v-many:1073741824":              "ar-v-many 1 -1 -1\n",
+	}
+	var mu sync.Mutex
+	measured := map[string]string{} // by container
 	m := &manager{config: config{diskLimit: 2 << 30, image: "i"}, docker: fakeDocker(t, map[string]http.HandlerFunc{
 		"GET /volumes": func(w http.ResponseWriter, _ *http.Request) {
 			answer(w, http.StatusOK, volume.ListResponse{Volumes: []volume.Volume{
-				vol("ar-v-old", "old", ""), vol("ar-t-old-x1", "old", "1073741824"),
+				// x1 is an older /tmp that waits to be removed
+				vol("ar-v-old", "old", ""), vol("ar-t-old-x2", "old", "1073741824"), vol("ar-t-old-x1", "old", "1073741824"),
 				vol("ar-v-new", "new", "1073741824"), vol("ar-v-other", "other", ""), vol("ar-v-many", "many", "1073741824"),
+				vol("ar-v-gone", "gone", ""),
 			}})
 		},
 		"POST /containers/create": func(w http.ResponseWriter, r *http.Request) {
@@ -104,20 +115,30 @@ func TestUsage(t *testing.T) {
 				HostConfig struct{ Memory, MemorySwap, PidsLimit int64 }
 			}
 			json.NewDecoder(r.Body).Decode(&in)
-			args = in.Cmd
+			volumes := strings.Join(in.Cmd[3:], " ")
 			if h := in.HostConfig; h.Memory <= 0 || h.MemorySwap != h.Memory || h.PidsLimit <= 0 {
 				t.Errorf("no limits for the measuring container: %+v", h)
 			}
+			if volumes == "ar-v-gone:0" {
+				answer(w, http.StatusBadRequest, map[string]string{"message": "bind source path does not exist"})
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			measured[r.URL.Query().Get("name")] = volumes
 			answer(w, http.StatusCreated, map[string]string{"Id": "c"})
 		},
 		"POST /containers/{id}/start": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
 		"POST /containers/{id}/wait": func(w http.ResponseWriter, _ *http.Request) {
 			answer(w, http.StatusOK, map[string]int{"StatusCode": 0})
 		},
-		"GET /containers/{id}/logs": func(w http.ResponseWriter, _ *http.Request) {
-			// What the script prints: one without a limit that holds, one with, one that holds more than its limit all the
-			// same, and one not reached in time.
-			out := "ar-v-old 0 3000000000 7\nar-t-old-x1 1 500 8\nar-v-new 1 1073741825 9\nar-v-many 1 -1 -1\n"
+		"GET /containers/{id}/logs": func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			out, ok := prints[measured[r.PathValue("id")]]
+			if !ok {
+				t.Error("measured together:", measured[r.PathValue("id")])
+			}
 			header := [8]byte{1}
 			binary.BigEndian.PutUint32(header[4:], uint32(len(out)))
 			w.Write(append(header[:], out...))
@@ -125,18 +146,15 @@ func TestUsage(t *testing.T) {
 		"DELETE /containers/{id}": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
 		"GET /containers/json":    func(w http.ResponseWriter, _ *http.Request) { answer(w, http.StatusOK, []any{}) },
 	})}
-	got, err := m.usage(t.Context(), []string{"old", "new", "many"})
+	got, err := m.usage(t.Context(), []string{"old", "new", "many", "gone", "none"})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if want := []string{"ar-v-old:0", "ar-t-old-x1:1073741824", "ar-v-new:1073741824", "ar-v-many:1073741824"}; !slices.Equal(args, want) {
-		t.Error("measured:", args)
 	}
 	old := managerapi.Usage{
 		Home: managerapi.VolumeUsage{Used: 3000000000, Files: 7, Limit: 2 << 30},
 		Tmp:  managerapi.VolumeUsage{Used: 500, Files: 8, Limit: 1 << 30, Enforced: true},
 	}
-	if got["old"] != old || len(got) != 3 ||
+	if got["old"] != old || len(got) != 4 ||
 		got["new"].Home != (managerapi.VolumeUsage{Used: 1073741825, Files: 9, Limit: 1 << 30, Enforced: true}) ||
 		got["many"].Home != (managerapi.VolumeUsage{Used: -1, Files: -1, Limit: 1 << 30, Enforced: true}) {
 		t.Errorf("%+v", got)
@@ -149,5 +167,36 @@ func TestUsage(t *testing.T) {
 	}
 	if _, over := got["many"].Over(); over || !got["many"].Unmeasured() || got["old"].Unmeasured() {
 		t.Error("one not measured:", over)
+	}
+	if !got["gone"].Unmeasured() {
+		t.Error("one that failed is not named")
+	}
+	if _, err := m.usage(t.Context(), []string{"gone"}); err == nil {
+		t.Error("no error where nothing could be measured")
+	}
+}
+
+// Docker makes everyone wait while it removes a volume with many nested folders, so it only gets empty ones.
+func TestDropVolume(t *testing.T) {
+	for code, removes := range map[int]int{0: 1, 1: 0} {
+		removed := 0
+		m := &manager{config: config{image: "i"}, docker: fakeDocker(t, map[string]http.HandlerFunc{
+			"POST /containers/create": func(w http.ResponseWriter, _ *http.Request) {
+				answer(w, http.StatusCreated, map[string]string{"Id": "c"})
+			},
+			"POST /containers/{id}/start": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+			"POST /containers/{id}/wait": func(w http.ResponseWriter, _ *http.Request) {
+				answer(w, http.StatusOK, map[string]int{"StatusCode": code})
+			},
+			"GET /containers/{id}/logs": func(w http.ResponseWriter, _ *http.Request) {},
+			"DELETE /containers/{id}":   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+			"DELETE /volumes/{name}": func(w http.ResponseWriter, _ *http.Request) {
+				removed++
+				w.WriteHeader(http.StatusNoContent)
+			},
+		})}
+		if err := m.dropVolume(t.Context(), volume.Volume{Name: "ar-t-it-x1"}); (err == nil) != (code == 0) || removed != removes {
+			t.Errorf("emptying ended with %d: removed %d times, %v", code, removed, err)
+		}
 	}
 }
