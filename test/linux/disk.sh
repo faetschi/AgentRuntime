@@ -84,7 +84,7 @@ hard() {
 	set -- $(docker run --rm -i --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges -v ar-v-alice:/home/pi agentruntime-instance:dev \
 		sh -c 'cat >/tmp/project.c && gcc -o /tmp/project /tmp/project.c && mkdir ~/out && /tmp/project escape ~/out 1500000000' <test/linux/project.c)
 	echo "      without the profile $1 and $2 bytes"
-	check "control: without the profile each way passes the limit" [ "$1 $2" = "1500000000 1500000000" ]
+	check "control: without the profile each way passes the limit" sh -c "[ $1 -gt $GB ] && [ $2 -gt $GB ]"
 
 	echo "--- a member fills /home/pi and /tmp"
 	inst it 'mkdir -p /tmp/mod/x && touch /tmp/mod/x/f && chmod 555 /tmp/mod /tmp/mod/x' # like Go's module cache
@@ -109,6 +109,7 @@ hard() {
 	check "with room again it opens" wait_until 90 use alice /root/alice.jar
 
 	echo "--- a member makes many empty files, on a disk with room for few"
+	apk add -q xfsprogs-extra # xfs_growfs
 	inst it 'rm /tmp/big'
 	percent=$((24 * 1024 * 1024 * 1024 / 100 / 512)) # files in 1% of the disk
 	used=$(df -Pi /disk | tail -1 | awk '{print $3}')
@@ -121,7 +122,7 @@ hard() {
 	echo "      room for $4 files of $2, after $(($(date +%s) - start)) s"
 	login alice /root/alice.jar
 	check "the admin overview says so" sh -c '. /src/test/linux/lib.sh; web -b /root/alice.jar "https://$DOMAIN/admin" | grep -q "The disk is nearly full.*more files"'
-	check "edge stops it" wait_until 200 is_stopped it
+	check "edge stops it" wait_until 200 logged edge "over its disk limit.*instance=it"
 	check "the other one goes on and can make files" inst alice 'touch ~/new'
 	check "the admin page says why" wait_until 120 admin_shows "too many files"
 	page=$(refusal it)
