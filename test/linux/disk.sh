@@ -15,6 +15,7 @@ fill() { inst "$1" "head -c ${3:-3000000000} /dev/urandom >$2 2>/dev/null; stat 
 size_of() { inst "$1" "df -B1 --output=size $2 | tail -1 | tr -d ' '"; }
 backups() { ls "$(docker volume inspect -f '{{.Mountpoint}}' agentruntime-backups)" | grep "^$1-.*tar.gz$" | tail -1; }
 remove() { docker rm -f "ar-i-$1" >/dev/null && docker volume rm "ar-v-$1" >/dev/null; }
+audited() { web -b /root/alice.jar "https://$DOMAIN/admin/audit" | grep -q "$1"; }
 logged() { docker logs "agentruntime-$1" 2>&1 | grep -q "$2"; }
 # admin_shows <text...>: the instance list, once it has measured, says all of this
 admin_shows() {
@@ -148,7 +149,7 @@ soft() {
 	start=$(date +%s)
 	check "edge stops the one over its limit" wait_until 200 sh -c '[ "$(docker inspect -f "{{.State.Running}}" ar-i-it)" = false ]'
 	echo "      after $(($(date +%s) - start)) s"
-	check "with its reason" logged edge "over its disk limit"
+	check "with its reason in the audit log" wait_until 120 audited "stop over its disk limit"
 	check "the one under its limit goes on" is_running ar-i-alice
 	page=$(web -b /root/alice.jar -H "Origin: https://$DOMAIN" -X POST "https://$DOMAIN/open/it")
 	for _ in $(seq 30); do
@@ -158,8 +159,8 @@ soft() {
 	check "it is not started while the disk is low" sh -c "echo \"\$1\" | grep -q 'disk limit' && ! docker inspect -f '{{.State.Running}}' ar-i-it | grep -q true" sh "$page"
 	check "the admin page says so" admin_shows "not enforced"
 	sed 's/^/  /' /root/admin.txt
-	rm /disk/filler
-	check "with room again it opens" use it /root/alice.jar
+	rm /disk/filler # XFS frees the space in the background
+	check "with room again it opens" wait_until 90 use it /root/alice.jar
 	check "its data is all there" inst it '[ $(stat -c %s ~/big) = 1500000000 ]'
 	check "and can be cleaned up" inst it 'rm ~/big'
 	finish
