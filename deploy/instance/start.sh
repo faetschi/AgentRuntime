@@ -3,8 +3,8 @@
 bytes() { df -B1 --output="$1" "$2" | tail -1 | tr -d ' '; }
 room=67108864 # 64 MB
 
-# Temporary files can go.
-[ "$(bytes avail /tmp)" -ge $room ] || find /tmp -mindepth 1 -delete
+# Temporary files can go, also from folders nobody may write to, as Go's module cache has.
+[ "$(bytes avail /tmp)" -ge $room ] || { chmod -R u+rwX /tmp 2>/dev/null; find /tmp -mindepth 1 -delete; }
 
 # Where the home has a limit of its own, some of it is held back. The start gets it, and it is taken back as soon as Pi
 # Roam answers, before anything else in the instance can use it up. /etc/hosts is on Docker's own disk, so the sizes
