@@ -25,6 +25,18 @@ COPY deploy/instance/pi-roam/package.json deploy/instance/pi-roam/package-lock.j
 RUN cd /opt/pi-roam && npm ci --no-audit --no-fund && npm cache clean --force \
 	&& ln -s /opt/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js /usr/local/bin/pi-roam
 
+# Maui, a look people can switch on (docs/setup.md). Not under plugins/: what is there is always on.
+# The checksum is of the archive without its compression, which GitHub may change.
+RUN mkdir -p /opt/agentruntime/optional/maui && cd /opt/agentruntime/optional/maui \
+	&& curl -fsSL --retry 3 https://codeload.github.com/tanishqkancharla/pi-roam-maui/tar.gz/c35fba77494ed99f6cb9fa0a069b4faaa830d279 | gunzip >/tmp/maui.tar \
+	&& echo "652265f6f5fe0337c824ad5f6ca844f60e53bae20d3ac73c428b1e0815e389a9  /tmp/maui.tar" | sha256sum -c \
+	&& tar -xf /tmp/maui.tar --strip-components=1 --no-same-owner \
+		--exclude=.github --exclude=screenshots --exclude=test --exclude=tools --exclude=AGENTS.md --exclude=README.md \
+	&& rm /tmp/maui.tar \
+	&& printf '%s\n' "Commit Mono, the font in fonts.ts, under the licence in OFL.txt:" \
+		"Copyright (c) 2023 Eigil Nikolajsen (eigi0088@gmail.com)" \
+		"Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)" >OFL-COPYRIGHT.txt
+
 # uid and gid 1000: the manager starts the container as 1000:1000.
 RUN userdel -r node && useradd --create-home --uid 1000 --user-group --shell /bin/bash pi
 

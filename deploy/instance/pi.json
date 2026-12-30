@@ -3,7 +3,7 @@
 	"plugins": {
 		"ownFolder": false,
 		"sources": ["/opt/agentruntime/plugins"],
-		"allowSources": [],
+		"allowSources": [{ "folder": "/opt/agentruntime/optional/maui" }], // off until someone installs it
 		"deny": ["pi.radius"]
 	}
 }

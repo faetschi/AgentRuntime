@@ -430,6 +430,31 @@ func TestStack(t *testing.T) {
 		}
 	})
 
+	t.Run("optional look", func(t *testing.T) {
+		maui := regexp.MustCompile(`tk\.maui +on `)
+		listed := func() string {
+			t.Helper()
+			out, err := inside("it", "pi-roam plugin list")
+			if err != nil {
+				t.Fatal(err, out)
+			}
+			return out
+		}
+		if out := listed(); strings.Contains(out, "tk.maui") {
+			t.Error("not off by default:", out)
+		}
+		// Also fails if the server or the page can't load it.
+		if out, err := inside("it", "pi-roam plugin install /opt/agentruntime/optional/maui --yes"); err != nil || !maui.MatchString(listed()) {
+			t.Error("on:", err, out)
+		}
+		if out, err := inside("it", "cp -r /opt/agentruntime/optional/maui ~/own && pi-roam plugin install ~/own --yes"); err == nil || !strings.Contains(out, "not allowed by device policy") {
+			t.Error("a member's own plugin:", err, out)
+		}
+		if out, err := inside("it", "pi-roam plugin remove /opt/agentruntime/optional/maui"); err != nil || strings.Contains(listed(), "tk.maui") {
+			t.Error("off:", err, out)
+		}
+	})
+
 	t.Run("company AI key", func(t *testing.T) {
 		ask := "curl -sN -m 10 -H \"Authorization: Bearer $(cat /run/agentruntime/llm-token)\" -d '{\"messages\":[]}' http://egress:3129/opencode/chat/completions"
 		// The fake AI refuses anything but the real key at the real path.
