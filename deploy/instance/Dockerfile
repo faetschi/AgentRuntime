@@ -38,6 +38,11 @@ COPY plugins/bridge/plugin.json plugins/bridge/package.json plugins/bridge/*.ts 
 # Both must be root's and writable by no one else, or Pi Roam refuses the policy.
 RUN chmod -R u=rwX,go=rX /etc/pi /opt/agentruntime
 
+# The user writes only to the home and to /tmp, which are volumes with the disk limit. A new /tmp volume gets what the
+# image has there, and could not delete root's files.
+RUN find /tmp -mindepth 1 -delete && rm -rf /var/tmp && ln -s /tmp /var/tmp && chmod 755 /run/lock
+COPY --chmod=755 deploy/instance/start.sh /usr/local/bin/agentruntime-start
+
 ENV NPM_CONFIG_PREFIX=/home/pi/.local \
 	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/pi/.local/bin:/home/pi/go/bin \
 	SHELL=/bin/bash \
@@ -45,4 +50,4 @@ ENV NPM_CONFIG_PREFIX=/home/pi/.local \
 USER 1000:1000
 WORKDIR /home/pi
 EXPOSE 8799
-CMD ["/usr/local/bin/pi-roam", "server", "--host", "0.0.0.0", "--port", "8799", "--public-host", "pi.agentruntime.internal"]
+CMD ["/usr/local/bin/agentruntime-start"]

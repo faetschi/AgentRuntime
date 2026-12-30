@@ -27,7 +27,7 @@ inst() { # inst <id> <script>
 
 PASSWORD='correct horse battery'
 DOMAIN=agentruntime.localhost
-web() { curl -sk --resolve "$DOMAIN:443:127.0.0.1" --resolve "it.$DOMAIN:443:127.0.0.1" --resolve "alice.$DOMAIN:443:127.0.0.1" "$@"; }
+web() { curl -sk --resolve "$DOMAIN:443:127.0.0.1" --resolve "it.$DOMAIN:443:127.0.0.1" --resolve "alice.$DOMAIN:443:127.0.0.1" --resolve "ops.$DOMAIN:443:127.0.0.1" "$@"; }
 
 # login <name> <jar>
 login() {
@@ -45,8 +45,10 @@ open_instance() {
 	done
 	ticket=$(echo "$page" | sed -n 's/.*name="t" value="\([A-Z0-9]*\)".*/\1/p')
 	[ -n "$ticket" ] || { echo "no ticket: $page" | tail -c 300; return 1; }
-	[ "$(web -b "$2" -c "$2" -o /dev/null -w '%{http_code}' -H "Origin: https://$DOMAIN" \
-		-d "t=$ticket" "https://$1.$DOMAIN/_agentruntime/enter")" = 303 ]
+	entered=$(web -b "$2" -c "$2" -o /dev/null -w '%{http_code} %{redirect_url}' -H "Origin: https://$DOMAIN" \
+		-d "t=$ticket" "https://$1.$DOMAIN/_agentruntime/enter")
+	note=${entered#*#} # for the bridge page
+	[ "${entered%% *}" = 303 ]
 }
 
 page_ok() {

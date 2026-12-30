@@ -31,7 +31,7 @@ const (
 	backupScript = `set -e
 umask 077
 trap 'rm -f "/backup/$1.tmp"' EXIT
-tar -C /data --sparse --anchored --exclude=./.agentruntime-new --exclude=./.agentruntime-old -czf "/backup/$1.tmp" . || exit 4
+tar -C /data --sparse --anchored --exclude=./.agentruntime-new --exclude=./.agentruntime-old --exclude=./.agentruntime-spare -czf "/backup/$1.tmp" . || exit 4
 mv "/backup/$1.tmp" "/backup/$1"
 sync`
 
@@ -41,19 +41,22 @@ sync`
 	restoreScript = `set -e
 ` + restoreNames + `
 tar -tzf "/backup/$1" >/dev/null || exit 3
-rm -rf $new $old
-mkdir $new $old
-tar -C $new -xzpf "/backup/$1" && sync || { rm -rf $new $old; exit 4; }
+remove $new $old $room
+mkdir $new $old && head -c 16M /dev/zero >$room || { remove $new $old $room; exit 4; }
+tar -C $new -xzpf "/backup/$1" && sync || { remove $new $old $room; exit 4; }
+# The renames need room for the folders' entries, also when the data fills the disk: without it they stop halfway.
+rm $room
 echo clearing >"$state.tmp" && mv "$state.tmp" "$state" && sync || exit 5
 ` + swapScript
 
 	resumeScript = `set -e
 ` + restoreNames + `
-[ -e "$state" ] || { rm -rf $new $old; exit 0; }
+[ -e "$state" ] || { remove $new $old $room; exit 0; }
 ` + swapScript
 
 	restoreNames = `cd /data
-new=.agentruntime-new old=.agentruntime-old state="/backup/.restore-$2"`
+new=.agentruntime-new old=.agentruntime-old room=.agentruntime-room state="/backup/.restore-$2"
+remove() { node -e '` + emptyProgram + `' "$@" && rm -rf "$@"; }`
 
 	// Each step can be repeated.
 	swapScript = `if [ "$(cat "$state")" = clearing ]; then
@@ -65,7 +68,7 @@ if [ -d $new ]; then
 	chown --reference=$new . && chmod --reference=$new .
 fi
 sync
-rm -rf $new $old
+remove $new $old
 rm -f "$state"
 sync`
 )
@@ -133,7 +136,7 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 	if err := m.stop(ctx, id); err != nil {
 		return err
 	}
-	if err := m.createVolume(ctx, id); err != nil {
+	if err := m.createVolume(ctx, id, managerapi.VolumeName(id)); err != nil {
 		return err
 	}
 	// Finishes also what an older version left without a helper to tell of it, before its folders are cleared away.
@@ -148,7 +151,15 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 	}
 	if errors.As(err, &exit) && exit.code == noSpace {
 		slog.Warn("restore failed", "instance", id, "error", err)
-		return invalid("the backup could not be unpacked, probably for lack of disk space; nothing was changed")
+		message := "the backup could not be unpacked, probably for lack of disk space; nothing was changed"
+		if v, err := m.docker.VolumeInspect(ctx, managerapi.VolumeName(id), client.VolumeInspectOptions{}); err == nil && v.Volume.Options["size"] != "" {
+			limit, _ := strconv.ParseInt(v.Volume.Options["size"], 10, 64)
+			message += fmt.Sprintf(". A restore needs room for a second copy of the data within the instance's limit of %d GB. "+
+				"To restore without the old data in the way: stop the instance and back it up, then on the server run `docker rm %s` and `docker exec %s agentruntime volume rm %s`, "+
+				"restart Docker (without that the new volume has no limit; it stops everyone's instances), and restore again. If the backup alone is larger than the limit, "+
+				"raise AGENTRUNTIME_INSTANCE_DISK_GB first", limit>>30, managerapi.ContainerName(id), managerapi.ManagerContainer, managerapi.VolumeName(id))
+		}
+		return invalid(message)
 	}
 	if err != nil {
 		return errors.Join(err, m.helper(ctx, id, restoring, resumeScript, file))
@@ -222,6 +233,10 @@ func (m *manager) helper(ctx context.Context, id, task, script, file string) (er
 	})
 	if err != nil {
 		return err
+	}
+	// Looked at again now that this container uses the home: a removal sees that, or is seen here.
+	if _, err := m.instance(ctx, id); err != nil {
+		return errors.Join(err, remove(name))
 	}
 	defer func() {
 		var exit exitError

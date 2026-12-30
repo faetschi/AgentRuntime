@@ -7,15 +7,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
 // Names shared by the services and docker-compose.yml.
 const (
-	EdgeContainer   = "agentruntime-edge"
-	EgressContainer = "agentruntime-egress"
-	EgressAlias     = "egress"
+	EdgeContainer    = "agentruntime-edge"
+	ManagerContainer = "agentruntime-manager"
+	EgressContainer  = "agentruntime-egress"
+	EgressAlias      = "egress"
 	// EgressAdminAlias is egress's name on the network only it and edge share.
 	EgressAdminAlias = "egress-admin"
 	InstancePort     = 8799
@@ -26,6 +28,10 @@ func ContainerName(id string) string { return "ar-i-" + id }
 
 // VolumeName is the instance's data.
 func VolumeName(id string) string { return "ar-v-" + id }
+
+// TmpVolumeName begins the name of the instance's temporary files (/tmp). Each new container gets a volume of its own:
+// Docker puts no limit on a volume with the name of one it had before.
+func TmpVolumeName(id string) string { return "ar-t-" + id }
 
 // NetworkName is the instance's own network.
 func NetworkName(id string) string { return "ar-n-" + id }
@@ -54,6 +60,67 @@ type Limits struct {
 	// DiskFree and DiskTotal are bytes of the disk all data is on, both 0 when not known.
 	DiskFree  int64 `json:"diskFree"`
 	DiskTotal int64 `json:"diskTotal"`
+	// FilesFree and FilesTotal are how many files that disk can hold, both 0 when not known or not limited (btrfs).
+	// XFS makes room for files as needed, so there the total shrinks with the free space.
+	FilesFree  int64 `json:"filesFree"`
+	FilesTotal int64 `json:"filesTotal"`
+}
+
+// BytesPerFile turns a limit in bytes into one for the number of files, which Docker can't set, and a level of free
+// bytes into one of free files. Real files take more on average: 10 KB in node_modules, 14 to 17 KB for Go, Python and
+// all of the instance image. So normal work reaches its limit in bytes first.
+const BytesPerFile = 8 << 10
+
+// Low reports whether less than one part in so many of the disk is free, in bytes or files, and less than most bytes.
+func (l Limits) Low(parts, most int64) bool {
+	return l.DiskTotal > 0 && l.DiskFree < min(l.DiskTotal/parts, most) ||
+		l.FilesTotal > 0 && l.FilesFree < min(l.FilesTotal/parts, most/BytesPerFile)
+}
+
+// Usage is how much of the disk an instance takes.
+type Usage struct {
+	Home VolumeUsage `json:"home"`
+	Tmp  VolumeUsage `json:"tmp"`
+	// Busy means a call for the instance is going on, a backup or restore among them, so the sizes may be halfway.
+	Busy bool `json:"busy"`
+}
+
+// VolumeUsage is one of an instance's volumes.
+type VolumeUsage struct {
+	// Used is in bytes, and Files counts files and folders. Both are -1 when the count did not come to its end, and 0 when there is no such
+	// volume. Counting ends with the first file over the limit, so then there may be more of both.
+	Used  int64 `json:"used"`
+	Files int64 `json:"files"`
+	// Limit is in bytes, 0 when there is none.
+	Limit int64 `json:"limit"`
+	// Enforced means the filesystem itself stops writes at Limit.
+	Enforced bool `json:"enforced"`
+}
+
+// FileLimit is how many files the volume may hold.
+func (v VolumeUsage) FileLimit() int64 { return v.Limit / BytesPerFile }
+
+// Share is how much of its limit the volume takes, in bytes or in files, whichever is more: 1 is all of it.
+func (v VolumeUsage) Share() float64 {
+	if v.Limit == 0 {
+		return 0
+	}
+	return float64(max(v.Used, v.Files*BytesPerFile)) / float64(v.Limit)
+}
+
+// Over returns the volume that takes the larger share of its limit, and whether it is over it. An enforced one can be
+// too: the filesystem does not limit the number of files, and counts only what it still takes for the instance's.
+func (u Usage) Over() (VolumeUsage, bool) {
+	v := u.Home
+	if u.Tmp.Share() > v.Share() {
+		v = u.Tmp
+	}
+	return v, v.Share() > 1
+}
+
+// Unmeasured reports whether the instance may be over a limit without anyone knowing.
+func (u Usage) Unmeasured() bool {
+	return u.Home.Used < 0 && u.Home.Limit > 0 || u.Tmp.Used < 0 && u.Tmp.Limit > 0
 }
 
 // Error codes.
@@ -64,6 +131,7 @@ const (
 	CodeDisk     = "disk"    // too little free disk space to start or back up
 	CodeNetwork  = "network" // no free network in the pool; stopping instances frees none
 	CodeRestore  = "restore" // a restore was cut off and can't be finished, so the data is not whole
+	CodeRemoval  = "removal" // the data is being deleted by command
 )
 
 // Error is a refusal from the manager.
@@ -113,7 +181,19 @@ func (c *Client) Limits(ctx context.Context) (Limits, error) {
 	return call[Limits](ctx, c, http.MethodGet, "/v1/limits", nil)
 }
 
-// Remove deletes the instance's container and network. Its volume stays.
+// Usage measures the volumes of these instances, those that have any. It reads every file, so it takes a while, and
+// takes no instance's turn.
+func (c *Client) Usage(ctx context.Context, ids ...string) (map[string]Usage, error) {
+	return call[map[string]Usage](ctx, c, http.MethodGet, "/v1/usage?"+url.Values{"id": ids}.Encode(), nil)
+}
+
+// UsageStill is Usage for one instance whose programs are held meanwhile, so nothing can move away from the count. Like
+// other calls it takes the instance's turn.
+func (c *Client) UsageStill(ctx context.Context, id string) (Usage, error) {
+	return call[Usage](ctx, c, http.MethodPost, "/v1/instances/"+id+"/usage", nil)
+}
+
+// Remove deletes the instance's container, network and temporary files. Its data stays.
 func (c *Client) Remove(ctx context.Context, id string) error {
 	_, err := call[struct{}](ctx, c, http.MethodDelete, "/v1/instances/"+id, nil)
 	return err

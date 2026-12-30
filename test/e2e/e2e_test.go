@@ -70,6 +70,10 @@ func cleanup() {
 	for _, id := range instances {
 		docker("", "network", "rm", "ar-n-"+id)
 		docker("", "volume", "rm", "ar-v-"+id)
+		tmp, _ := docker("", "volume", "ls", "-q", "--filter", "name=^ar-t-"+id+"-")
+		for _, v := range strings.Fields(tmp) {
+			docker("", "volume", "rm", v)
+		}
 	}
 }
 

@@ -19,6 +19,7 @@ var _ = template.Must(pages.Parse(`
 {{define "overview"}}{{template "admin"}}
 <h1>Overview</h1>
 {{with .Disk}}<p class="warn" role="alert">{{.}}</p>{{end}}
+{{with .Unmeasured}}<p class="warn" role="alert">These running instances could not be measured, so they may be over their disk limit: {{range .}}<a class="item" href="/admin/instances/{{.}}">{{.}}</a> {{end}}</p>{{end}}
 <dl>
 <div><dt>People</dt><dd>{{.People}}{{with .Disabled}} <small>{{.}} disabled</small>{{end}}</dd></div>
 <div><dt>Instances running</dt><dd>{{.Running}} <small>at most {{.Limit}}{{with .Unknown}}, {{.}} unknown{{end}}</small></dd></div>
@@ -131,15 +132,18 @@ var _ = template.Must(pages.Parse(`
 <h1>Instances</h1>
 <p><a href="/admin/new-instance">Create an instance</a></p>
 <table>
-<thead><tr><th scope="col">Instance</th><th scope="col">State</th><th scope="col">Members</th><th scope="col">Keep running</th><th scope="col">AI key</th></tr></thead>
+<thead><tr><th scope="col">Instance</th><th scope="col">State</th><th scope="col">Members</th><th scope="col">Keep running</th><th scope="col">AI key</th><th scope="col">Disk used</th><th scope="col">Disk limit</th></tr></thead>
 <tbody>{{range .Rows}}<tr>
 <td data-label="Instance"><div><a href="/admin/instances/{{.ID}}">{{.ID}}</a><small>{{.Name}}</small></div></td>
 <td data-label="State">{{.State}}</td>
 <td data-label="Members"><div>{{range .Members}}<a class="item" href="/admin/people/{{.User}}">{{.User}}</a> {{else}}none{{end}}</div></td>
 <td data-label="Keep on">{{if .KeepRunning}}on{{else}}off{{end}}</td>
 <td data-label="AI key">{{.Key}}</td>
+<td data-label="Disk used">{{.Disk.Use}}</td>
+<td data-label="Limit"><div>{{.Disk.Limit}}{{with .Disk.Enforced}}<small>{{.}}</small>{{end}}</div></td>
 </tr>{{else}}<tr><td>No instances yet.</td></tr>{{end}}</tbody>
-</table>{{end}}
+</table>
+{{if .Rows}}<p><small>{{.Measured}}</small></p>{{end}}{{end}}
 
 {{define "new-instance"}}{{template "admin"}}
 <h1>Create an instance</h1>
@@ -175,6 +179,10 @@ var _ = template.Must(pages.Parse(`
 </div>
 <p><small>A backup stops the instance while it saves. With keep running on, a stopped instance starts again by itself.</small></p>
 <p>To restore a backup, run this on the server with the backup's file name:<br><code>docker exec -it agentruntime-edge agentruntime instance restore {{.I.ID}} &lt;file&gt;</code></p>
+
+<h2>Disk</h2>
+<p>Used: {{.I.Disk.Use}}{{with .I.Disk.Limit}}<br>Limit: {{.}}{{end}}{{with .I.Disk.Enforced}}, {{.}}{{end}}</p>
+<p><small>{{.Measured}}</small></p>
 
 <h2>Members</h2>
 {{template "err" (index .Err "member")}}

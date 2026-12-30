@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,15 +21,19 @@ func TestConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.maxRunning != 20 || c.memory != 4096<<20 || c.nanoCPUs != 2e9 || c.pids != 1024 || c.pool.String() != "10.200.0.0/16" || c.image != "agentruntime-instance:dev" {
+	if c.maxRunning != 20 || c.memory != 4096<<20 || c.nanoCPUs != 2e9 || c.pids != 1024 || c.pool.String() != "10.200.0.0/16" || c.diskLimit != 20<<30 || c.image != "agentruntime-instance:dev" {
 		t.Errorf("defaults: %+v", c)
 	}
 	c, err = configFromEnv(env(map[string]string{"AGENTRUNTIME_INSTANCE_CPUS": "0.5", "AGENTRUNTIME_INSTANCE_MEMORY_MB": "512"}))
 	if err != nil || c.nanoCPUs != 5e8 || c.memory != 512<<20 {
 		t.Errorf("limits: %+v %v", c, err)
 	}
+	if c, err = configFromEnv(env(map[string]string{"AGENTRUNTIME_INSTANCE_DISK_GB": "0"})); err != nil || c.diskLimit != 0 {
+		t.Errorf("no disk limit: %d %v", c.diskLimit, err)
+	}
 	for name, bad := range map[string]string{
-		"AGENTRUNTIME_MAX_RUNNING": "0", "AGENTRUNTIME_INSTANCE_MEMORY_MB": "-1", "AGENTRUNTIME_INSTANCE_CPUS": "NaN",
+		"AGENTRUNTIME_INSTANCE_DISK_GB": "-1",
+		"AGENTRUNTIME_MAX_RUNNING":      "0", "AGENTRUNTIME_INSTANCE_MEMORY_MB": "-1", "AGENTRUNTIME_INSTANCE_CPUS": "NaN",
 		"AGENTRUNTIME_INSTANCE_PIDS": "x", "AGENTRUNTIME_SUBNET_POOL": "10.0.0.0/30", "AGENTRUNTIME_OPENCODE_PLAN": "max",
 	} {
 		if _, err := configFromEnv(env(map[string]string{name: bad})); err == nil {
@@ -108,7 +113,7 @@ func TestSpecAndFiles(t *testing.T) {
 	}
 	s := m.spec("it", "sha256:a", "n1")
 	h := s.HostConfig
-	if s.Name != "ar-i-it" || s.Config.User != "1000:1000" || h.CapDrop[0] != "ALL" || h.SecurityOpt[0] != "no-new-privileges" ||
+	if s.Name != "ar-i-it" || s.Config.User != "1000:1000" || h.CapDrop[0] != "ALL" || !slices.Contains(h.SecurityOpt, "no-new-privileges") ||
 		!*h.Init || h.Memory != h.MemorySwap || *h.PidsLimit != 1024 || h.Privileged || h.PortBindings != nil {
 		t.Errorf("hardening: %+v %+v", s.Config, h)
 	}
