@@ -42,7 +42,7 @@ sync`
 ` + restoreNames + `
 tar -tzf "/backup/$1" >/dev/null || exit 3
 rm -rf $new $old $room
-mkdir $new $old && fallocate -l 16M $room || { rm -rf $new $old $room; exit 4; }
+mkdir $new $old && head -c 16M /dev/zero >$room || { rm -rf $new $old $room; exit 4; }
 tar -C $new -xzpf "/backup/$1" && sync || { rm -rf $new $old $room; exit 4; }
 # The renames need room for the folders' entries, also when the data fills the disk: without it they stop halfway.
 rm $room
@@ -154,8 +154,8 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 		if v, err := m.docker.VolumeInspect(ctx, managerapi.VolumeName(id), client.VolumeInspectOptions{}); err == nil && v.Volume.Options["size"] != "" {
 			limit, _ := strconv.ParseInt(v.Volume.Options["size"], 10, 64)
 			message += fmt.Sprintf(". A restore needs room for a second copy of the data within the instance's limit of %d GB. "+
-				"To restore without the old data in the way: back up the instance, then on the server run `docker rm %s` and `docker volume rm %s`, "+
-				"restart Docker (without that the new volume has no limit), and restore again. If the backup alone is larger than the limit, "+
+				"To restore without the old data in the way: stop the instance and back it up, then on the server run `docker rm %s` and `docker volume rm %s`, "+
+				"restart Docker (without that the new volume has no limit; it stops everyone's instances), and restore again. If the backup alone is larger than the limit, "+
 				"raise AGENTRUNTIME_INSTANCE_DISK_GB first", limit>>30, managerapi.ContainerName(id), managerapi.VolumeName(id))
 		}
 		return invalid(message)
