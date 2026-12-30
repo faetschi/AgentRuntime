@@ -69,3 +69,7 @@ People in one instance share its files, plugins and agents, so they need to trus
 Don't build another agent harness.
 
 Build the infrastructure that makes agents usable by entire organizations: reliable, safe and fast.
+
+## Licence
+
+AgentRuntime's own code and configuration are [MIT](LICENSE). The programs it runs keep their own licences: see [third_party/](third_party/README.md).

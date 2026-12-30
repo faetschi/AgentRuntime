@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.png binary
+# licence text kept byte for byte
+third_party/maui/OFL.txt -text
