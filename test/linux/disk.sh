@@ -14,7 +14,7 @@ fill() { inst "$1" "head -c ${3:-3000000000} /dev/urandom >$2 2>/dev/null; stat 
 # the size of the disk a folder of an instance is on
 size_of() { inst "$1" "df -B1 --output=size $2 | tail -1 | tr -d ' '"; }
 backups() { ls "$(docker volume inspect -f '{{.Mountpoint}}' agentruntime-backups)" | grep "^$1-.*tar.gz$" | tail -1; }
-remove() { docker rm -f "ar-i-$1" >/dev/null && docker volume rm "ar-v-$1" >/dev/null; }
+remove() { docker rm -f "ar-i-$1" >/dev/null && docker exec agentruntime-manager agentruntime volume rm "ar-v-$1"; }
 audited() { web -b /root/alice.jar "https://$DOMAIN/admin/audit" | grep -q "$1"; }
 # leave_room <percent>: less free than the 10% at which the admin page warns, more than the 5% at which nothing starts
 leave_room() {
@@ -32,6 +32,16 @@ refusal() {
 	echo "$page"
 }
 is_stopped() { [ "$(docker inspect -f '{{.State.Running}}' "ar-i-$1")" = false ]; }
+# nest <id> <folder>: more folders in each other than Docker can have open, so it would block for minutes removing them
+nest() {
+	docker exec -i "ar-i-$1" perl - "$2" <<'EOF'
+chdir shift or die $!;
+mkdir "top";
+for (2 .. 1_100_000) { mkdir "t" or die $!; rename "top", "t/d" or die $!; rename "t", "top" or die $! }
+EOF
+}
+tmp_of() { docker inspect -f '{{range .Mounts}}{{if eq .Destination "/tmp"}}{{.Name}}{{end}}{{end}}' "ar-i-$1"; }
+is_gone() { ! docker volume inspect "$1" >/dev/null 2>&1; }
 logged() { docker logs "agentruntime-$1" 2>&1 | grep -q "$2"; }
 # admin_shows <text...>: the instance list, once it has measured, says all of this
 admin_shows() {
@@ -139,6 +149,26 @@ hard() {
 	check "the member deletes files" inst it 'rm ~/big'
 	check "and writes again" sh -c "[ $(fill it /home/pi/again 100000000) = 100000000 ]"
 
+	echo "--- a member nests folders in /tmp, and gets a new container"
+	inst it 'rm -rf /tmp/*'
+	check "1.1 million folders in each other" nest it /tmp
+	inst it 'head -c 3000000000 /dev/zero >/tmp/big 2>/dev/null' # emptying needs no room
+	old=$(tmp_of it)
+	ar instance stop it >/dev/null
+	ar instance stop alice >/dev/null
+	docker rm ar-i-it >/dev/null
+	start=$(date +%s)
+	check "it opens" use it /root/alice.jar
+	check "another instance opens meanwhile" use alice /root/alice.jar
+	check "and a volume is made" docker volume create other
+	took=$(($(date +%s) - start))
+	echo "      all three after $took s; the old /tmp is $(is_gone "$old" || echo not) gone"
+	check "nobody waited for the old /tmp" [ $took -lt 60 ]
+	check "/tmp is empty" inst it '[ -z "$(ls /tmp | grep -e top -e big)" ]'
+	check "the old one goes" wait_until 900 is_gone "$old"
+	echo "      after $(($(date +%s) - start)) s"
+	docker volume rm other >/dev/null
+
 	echo "--- backup, and restore with a nearly full home"
 	fill it /home/pi/big >/dev/null
 	check "backup of the full instance" ar instance backup it
@@ -146,10 +176,10 @@ hard() {
 	file=$(backups it)
 	ar instance restore it "$file" >/root/restore.log 2>&1 && echo "FAIL  restore fitted" && FAILED=1
 	sed 's/^/      /' /root/restore.log
-	check "the refusal names the limit and the way out" grep -q "limit of 1 GB.*docker rm ar-i-it.*docker volume rm ar-v-it.*restart Docker.*stops everyone" /root/restore.log
+	check "the refusal names the limit and the way out" grep -q "limit of 1 GB.*docker rm ar-i-it.*volume rm ar-v-it.*restart Docker.*stops everyone" /root/restore.log
 	check "nothing was changed" sh -c ". /src/test/linux/lib.sh; open_instance it /root/alice.jar && inst it '[ -f ~/big ] && [ -f ~/again ]'"
 	inst it 'sha256sum ~/big ~/again' >/root/sums
-	check "way out: stop, then remove container and volume" sh -c ". /src/test/linux/lib.sh; ar instance stop it && docker rm ar-i-it && docker volume rm ar-v-it"
+	check "way out: stop, then remove container and volume" sh -c ". /src/test/linux/lib.sh; ar instance stop it && docker rm ar-i-it && docker exec agentruntime-manager agentruntime volume rm ar-v-it"
 	echo "$file" >/root/file
 
 	echo "--- the admin page"
@@ -173,13 +203,24 @@ again() {
 	check "it has no limit" sh -c "[ $(fill ops /home/pi/old 1500000000) = 1500000000 ]"
 	inst ops 'truncate -s 200000000 ~/old'
 	check "backup" ar instance backup ops
-	check "stop, remove container and volume" sh -c ". /src/test/linux/lib.sh; ar instance stop ops && docker rm ar-i-ops && docker volume rm ar-v-ops"
+	check "stop, remove container and volume" sh -c ". /src/test/linux/lib.sh; ar instance stop ops && docker rm ar-i-ops && docker exec agentruntime-manager agentruntime volume rm ar-v-ops"
 	check "restore" ar instance restore ops "$(backups ops)"
 	check "open it" use ops /root/alice.jar
 	check "now it has the limit, without a restart" sh -c "[ $(size_of ops /home/pi) = $GB ] && [ $(fill ops /home/pi/more) -lt $GB ]"
 
 	echo "--- Docker's fault: a limited volume removed and made again, without a restart"
-	ar instance stop ops >/dev/null && remove ops
+	inst ops 'rm ~/more'
+	check "a member nests folders in the home" nest ops /home/pi
+	refute "removing the volume while the container is there" docker exec agentruntime-manager agentruntime volume rm ar-v-ops
+	ar instance stop ops >/dev/null
+	start=$(date +%s)
+	remove ops &
+	sleep 5
+	check "a volume is made while that one is removed" timeout 20 docker volume create other
+	docker volume rm other >/dev/null
+	wait
+	check "it is removed" is_gone ar-v-ops
+	echo "      after $(($(date +%s) - start)) s"
 	check "open ops" use ops /root/alice.jar
 	echo "      /home/pi is now $(size_of ops /home/pi) bytes, the volume says: $(docker volume inspect -f '{{.Options}}' ar-v-ops)"
 	check "the admin page does not call it enforced" admin_shows "not enforced"
@@ -219,7 +260,32 @@ soft() {
 	rm /disk/filler # XFS frees the space in the background
 	check "with room again it opens" wait_until 90 use it /root/alice.jar
 	check "its data is all there" inst it '[ $(stat -c %s ~/big) = 1500000000 ]'
-	check "and can be cleaned up" inst it 'rm ~/big'
+
+	echo "--- a member hides a folder by moving it around, another instance's folders come and go in honest work"
+	inst it 'mkdir -p ~/a/x ~/b && mv ~/big ~/a/x'
+	docker exec -d ar-i-it perl -e 'chdir "/home/pi"; while (1) { rename "a/x", "b/x"; rename "b/x", "a/x" }'
+	docker exec -d ar-i-alice sh -c 'mkdir /tmp/cache && cd /tmp/cache && seq 50000 | xargs touch; cd /tmp; while :; do for i in 1 2 3 4 5 6 7 8; do mkdir -p w$i/a/b; done; date >now; rm -r w*; done'
+	leave_room 8
+	start=$(date +%s)
+	check "edge stops the one that hides it" wait_until 900 is_stopped it
+	echo "      after $(($(date +%s) - start)) s"
+	docker logs agentruntime-edge 2>&1 | grep -e 'could not be measured' -e 'instance stopped' | tail -8 | sed 's/^/      /'
+	check "the honest one is held for a look, too" wait_until 600 logged edge "programs held.*instance=alice"
+	check "and goes on" is_running ar-i-alice
+	check "with what runs in it" inst alice 'n=$(stat -c %Y /tmp/now); sleep 3; [ $(stat -c %Y /tmp/now) -gt $n ]'
+	rm /disk/filler
+	check "with room again it opens" wait_until 90 use it /root/alice.jar
+	check "and can be cleaned up" inst it 'rm -r ~/a ~/b'
+
+	echo "--- a restore over nested folders"
+	check "backup" ar instance backup it
+	check "open it" use it /root/alice.jar
+	check "a member nests folders in the home" nest it /home/pi
+	start=$(date +%s)
+	check "restore" timeout 900 docker exec agentruntime-edge agentruntime instance restore it "$(backups it)"
+	echo "      after $(($(date +%s) - start)) s"
+	check "open it" use it /root/alice.jar
+	check "the folders are gone" inst it '[ ! -e ~/top ] && [ ! -e ~/.agentruntime-old ]'
 	finish
 }
 
