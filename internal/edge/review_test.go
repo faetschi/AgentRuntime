@@ -230,6 +230,39 @@ func TestRestartByCommand(t *testing.T) {
 	done()
 }
 
+// A cancelled backup goes on in the manager, which starts the instance again when it is done.
+func TestCancelledBackupByCommand(t *testing.T) {
+	v := setup(t)
+	session := v.enter(v.login("ann"), "it")
+	v.manager.set(func() { v.manager.hold = make(chan struct{}) })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := actions.Backup(ctx, v.db, v.manager, "it"); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	v.want(v.get(it, "/api", session), 200) // still the old run
+
+	v.mu.Lock()
+	v.syncFail = true // the new run can't be told the members
+	v.mu.Unlock()
+	v.manager.set(func() { v.manager.running["it"] = "new run" })
+	v.want(v.get(it, "/api", session), 503)
+	v.mu.Lock()
+	v.syncFail = false
+	v.mu.Unlock()
+	v.want(v.get(it, "/api", session), 200)
+}
+
+func TestRestartDoesNotStartAgain(t *testing.T) {
+	v := setup(t)
+	v.manager.set(func() { v.manager.running["it"], v.manager.running["legal"], v.manager.max = "x", "x", 1 })
+	v.must(v.e.startJob("it", "restart", "ann", true, nil))
+	v.settled()
+	if j := v.job("it"); j.State != "failed" || !strings.Contains(j.Message, "was stopped") || strings.Contains(j.Message, "programs") {
+		t.Fatal(j)
+	}
+}
+
 func TestResumeWaitsForManager(t *testing.T) {
 	v := setup(t)
 	v.e.retry = time.Millisecond

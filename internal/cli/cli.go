@@ -265,7 +265,9 @@ func restart(ctx context.Context, db *store.Store, out io.Writer, instances []st
 		if did == actions.Restarted {
 			fmt.Fprintf(out, "Restarted %s, so nothing they left running goes on.\n", i.ID)
 		}
-		if err != nil {
+		if err != nil && did == actions.LeftStopped {
+			failed = errors.Join(failed, fmt.Errorf("access has ended and %s was stopped, but starting it again failed. Cause: %w", i.ID, err))
+		} else if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("access has ended, but %s was not restarted, so programs they left there may still run. Run this to end them: instance stop %[1]s. Cause: %[2]w", i.ID, err))
 		}
 	}
