@@ -31,7 +31,7 @@ const (
 	backupScript = `set -e
 umask 077
 trap 'rm -f "/backup/$1.tmp"' EXIT
-tar -C /data --sparse --anchored --exclude=./.agentruntime-new --exclude=./.agentruntime-old -czf "/backup/$1.tmp" . || exit 4
+tar -C /data --sparse --anchored --exclude=./.agentruntime-new --exclude=./.agentruntime-old --exclude=./.agentruntime-spare -czf "/backup/$1.tmp" . || exit 4
 mv "/backup/$1.tmp" "/backup/$1"
 sync`
 
@@ -41,19 +41,21 @@ sync`
 	restoreScript = `set -e
 ` + restoreNames + `
 tar -tzf "/backup/$1" >/dev/null || exit 3
-rm -rf $new $old
-mkdir $new $old || { rm -rf $new $old; exit 4; }
-tar -C $new -xzpf "/backup/$1" && sync || { rm -rf $new $old; exit 4; }
+rm -rf $new $old $room
+mkdir $new $old && fallocate -l 16M $room || { rm -rf $new $old $room; exit 4; }
+tar -C $new -xzpf "/backup/$1" && sync || { rm -rf $new $old $room; exit 4; }
+# The renames need room for the folders' entries, also when the data fills the disk: without it they stop halfway.
+rm $room
 echo clearing >"$state.tmp" && mv "$state.tmp" "$state" && sync || exit 5
 ` + swapScript
 
 	resumeScript = `set -e
 ` + restoreNames + `
-[ -e "$state" ] || { rm -rf $new $old; exit 0; }
+[ -e "$state" ] || { rm -rf $new $old $room; exit 0; }
 ` + swapScript
 
 	restoreNames = `cd /data
-new=.agentruntime-new old=.agentruntime-old state="/backup/.restore-$2"`
+new=.agentruntime-new old=.agentruntime-old room=.agentruntime-room state="/backup/.restore-$2"`
 
 	// Each step can be repeated.
 	swapScript = `if [ "$(cat "$state")" = clearing ]; then
