@@ -22,6 +22,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `AGENTRUNTIME_INSTANCE_IMAGE` | manager | Default `agentruntime-instance:dev`, with registry and version if set |
 | `AGENTRUNTIME_MAX_RUNNING` | manager | Default `20` |
 | `AGENTRUNTIME_INSTANCE_MEMORY_MB`, `_CPUS`, `_PIDS` | manager | Defaults `4096`, `2`, `1024` |
+| `AGENTRUNTIME_INSTANCE_DISK_GB` | manager | Limit of each of an instance's two volumes, default `20`, `0` for none |
 | `AGENTRUNTIME_SUBNET_POOL` | manager | Default `10.200.0.0/16`, cut into `/29` networks |
 | `AGENTRUNTIME_BACKUP_VOLUME` | manager | Docker volume for backups, default `agentruntime-backups` |
 | `AGENTRUNTIME_COMPANY_AI` | manager | `1` when `OPENCODE_API_KEY` is set. The manager needs only to know that. |
@@ -41,7 +42,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `ar-i-<id>` | 8799 | `ar-n-<id>` only |
 
 - Instance network: `--internal`, `com.docker.network.bridge.gateway_mode_ipv4=isolated`, IPv6 off, explicit `/29`.
-- Volume `ar-v-<id>` is mounted at the instance user's home, `/home/pi`.
+- Volume `ar-v-<id>` is mounted at the instance user's home, `/home/pi`, and a volume `ar-t-<id>-<made at>` at `/tmp`. `/var/tmp` is a link to `/tmp`, `/run/lock` is root's: apart from `/dev/shm`, which is memory, the user writes only to these two volumes.
 - Everything the manager makes carries the label `agentruntime.instance=<id>`.
 - The manager attaches `edge` and `egress` to every running instance's network, repairs that when either was recreated, and detaches them when the instance stops.
 - Instances can reach `edge:8080`. `edge` answers the portal host only to the address that the name `caddy` resolves to, and only from there believes `X-Forwarded-For`. Everyone else gets 404 there. Instance hosts need their session cookie from anywhere.
@@ -59,12 +60,15 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `POST /v1/instances/{id}/stop` | Clean stop, up to 90 s |
 | `GET /v1/instances` | Every instance that has a container, by ID, with one look at Docker; a missing one is stopped. No start time, no workers. |
 | `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers and of programs besides Pi Roam. |
-| `DELETE /v1/instances/{id}` | Removes container and network, keeps the volume |
+| `DELETE /v1/instances/{id}` | Removes container, network and the `/tmp` volume, keeps the data |
+| `GET /v1/usage?id=…&id=…[&soft=1]` | By ID, for each that has volumes: `{"home", "tmp", "busy"}`, each volume `{"used", "limit", "enforced"}`. Counts every file, at most 2 minutes, without waiting for other calls. `used` is -1 when not measured; with `soft` enforced volumes are not. `busy`: a call is going on, a backup or restore among them. |
 | `POST /v1/instances/{id}/backup` | Stops, saves the whole volume as `<id>-<UTC time>.tar.gz`, starts again if it was running. 503 `disk` when the disk is nearly full, 503 `restore` as explained below. |
 | `POST /v1/instances/{id}/restore` | Stops, replaces the volume's content. 503 `restore` as explained below. |
 | `GET /v1/limits` | `{"maxRunning", "diskFree", "diskTotal"}`, bytes; both disk values 0 when not known |
 
 "Nearly full" is less than 5% free, at most 5 GB. A restore keeps its state on the backup volume, as `.restore-<id>`, out of the instance's reach.
+
+**Disk limit.** A volume is made with the driver option `size` where Docker can do that (XFS with `pquota`), and without it where Docker answers `no quota support`, and only then. An existing volume keeps what it was made with. Docker puts no limit on a volume that has the name of a limited one it had since it started, so `enforced` is read from the filesystem (`df` then shows the limit), and every `/tmp` volume gets a new name. Docker's `system df` leaves out volumes with options, so the manager counts with `du`, in a container `ar-du-…` (label `agentruntime.measure`) that sees the volumes' folders read-only. `limit` is the volume's own when enforced, else the setting.
 
 A restore that was cut off is finished when the manager starts, and before the instance is next started, backed up or restored. While that fails, those calls answer 503 `restore`: half restored data is never opened. Other instances are not affected. The restore's helper container, `ar-h-<id>`, is what tells of it, so it stays until the data is whole. An unfinished backup is deleted.
 
@@ -86,7 +90,7 @@ Hardening: non-root user, all capabilities dropped, `no-new-privileges`, init pr
 
 The image brings `/etc/pi/pi.json` and the bridge plugin in `/opt/agentruntime/plugins/bridge`, both owned by root, and starts:
 
-`pi-roam server --host 0.0.0.0 --port 8799 --public-host pi.agentruntime.internal`
+`/usr/local/bin/agentruntime-start`, which runs `pi-roam server --host 0.0.0.0 --port 8799 --public-host pi.agentruntime.internal`. Pi Roam can't start on a full disk, so the script first empties a nearly full `/tmp` and, where the home is limited, removes `~/.agentruntime-spare`; once Pi Roam answers, it takes up to 64 MB of the home for that file again.
 
 ## Edge and Pi Roam
 
@@ -147,6 +151,7 @@ OpenID Connect authorization code flow with PKCE, on the portal host only. `edge
 - An instance stops after the idle time when no connection is open and no session worker runs. If the workers can't be read, it stops after three idle checks in a row without a connection. `keep_running` instances are never stopped.
 - At the running limit, `edge` stops the longest-unused instance that has no connection for at least a minute, no worker, no other program (also no open terminal) and no `keep_running`, then tries once more. An instance in backup keeps its place.
 - `edge` reads states for lists and idle checks with one `GET /v1/instances`.
+- While less than 10% (at most 10 GB) of the disk is free, `edge` looks once a minute for running instances over their disk limit (`GET /v1/usage?soft=1`, so only volumes the server does not enforce) and stops them, the largest first, until there is room, also `keep_running` ones; the audit log says `stop over its disk limit`. One that is `busy` is left. A stopped one over its limit is not started meanwhile. Restarts after disabling or removing someone and after a backup are not checked; the next look stops them.
 
 ### Password login
 
@@ -208,6 +213,8 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 | `…/members/{name}/remove`, `…/delete` (confirm) | the same address |
 | `/admin/keys` | `/admin/keys` |
 | `/admin/audit?person=&instance=&page=` | |
+
+The instance pages show each instance's disk use, limit and whether the server enforces it. They never wait for a measurement: `edge` shows the last one with its age, and starts a new one in the background if it is older than a minute.
 
 The keys page can release the assignment of an instance that no longer exists, and nothing else for it. Deleting on the page releases it too; if that fails the deletion still happens and says so. The command can't reach the key file and prints the command to run.
 

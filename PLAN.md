@@ -189,7 +189,7 @@ Departments can freely customise workspaces, documents, instructions, skills and
 - **Backup:** stop the instance, copy its whole volume, start it again. The whole volume matters: Pi Roam keeps the key for its stored secrets next to its data folder, not in it. Store backups as carefully as passwords.
 - **Upgrade:** back up, change the pinned version, run the M0 checks, start. To go back, restore the backup.
 - **Limits per instance:** memory, CPU and process count, plus a maximum number of running instances. Defaults are set from M0 measurements.
-- **Disk:** Docker volumes have no built-in size limit. The admin page warns when the disk is nearly full, and starts and backups are refused before it is.
+- **Disk:** each instance has a limit for its data and its temporary files. On XFS with `pquota` the server enforces it; elsewhere instances over it are stopped when the disk runs low. The admin page warns then, and starts and backups are refused before the disk is full ([setup guide](docs/setup.md#disk)).
 - **Logs:** structured logs from all three parts, and an audit log of logins, access changes, starts and stops.
 
 ### RAM
