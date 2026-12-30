@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -32,12 +33,13 @@ type config struct {
 	backupVolume string
 	edge, egress string // container names
 	aiKeys       aikeys.Store
-	disk         func() (free, total int64, err error) // of Docker's data disk; nil when not watched
-	helperTime   time.Duration                         // 0 means helperTimeout
+	disk         func() (managerapi.Limits, error) // of Docker's data disk; nil when not watched
+	helperTime   time.Duration                     // 0 means helperTimeout
 	maxRunning   int
 	memory       int64
 	nanoCPUs     int64
 	pids         int64
+	diskLimit    int64 // of each of an instance's volumes, in bytes; 0 none
 	pool         netip.Prefix
 }
 
@@ -47,7 +49,9 @@ type manager struct {
 	secret keys.Secret
 
 	locks     sync.Map // instance ID -> chan struct{} holding one
+	dropping  sync.Map // names of the volumes being removed
 	networkMu sync.Mutex
+	limitKind sync.Once // says once which kind of disk limit this server has
 	startMu   sync.Mutex
 	reserved  map[string]bool // containers stopped for a backup that keep their place; guarded by startMu
 }
@@ -78,6 +82,11 @@ func configFromEnv(getenv func(string) string) (config, error) {
 	c.maxRunning = int(number("AGENTRUNTIME_MAX_RUNNING", 20))
 	c.memory = number("AGENTRUNTIME_INSTANCE_MEMORY_MB", 4096) << 20
 	c.pids = number("AGENTRUNTIME_INSTANCE_PIDS", 1024)
+	disk, err := strconv.ParseInt(get("AGENTRUNTIME_INSTANCE_DISK_GB", "20"), 10, 32)
+	if err != nil || disk < 0 {
+		errs = append(errs, errors.New("AGENTRUNTIME_INSTANCE_DISK_GB must be a whole number, 0 for no limit"))
+	}
+	c.diskLimit = disk << 30
 	cpus, err := strconv.ParseFloat(get("AGENTRUNTIME_INSTANCE_CPUS", "2"), 64)
 	if err != nil || !(cpus > 0 && cpus <= 1024) {
 		errs = append(errs, errors.New("AGENTRUNTIME_INSTANCE_CPUS must be a positive number"))
@@ -106,14 +115,23 @@ func Run(ctx context.Context) error {
 	}
 	defer docker.Close()
 	// The keys folder is a Docker volume, so its filesystem is the one all instance data is on.
-	cfg.disk = func() (int64, int64, error) { return diskSpace(aikeys.Dir) }
+	cfg.disk = func() (managerapi.Limits, error) { return diskSpace(aikeys.Dir) }
 	m := &manager{config: cfg, docker: docker, secret: secret}
 	left, err := m.helpers(ctx)
 	if err != nil {
 		return fmt.Errorf("docker: %w", err)
 	}
+	removals, err := m.removals(ctx)
+	if err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
 	// Beside serving: one instance's trouble must not keep the others waiting.
 	go m.finishAll(ctx, left)
+	go m.finishRemovals(ctx, removals)
+	go func() {
+		m.removeMeasures(ctx)
+		m.dropLeftTmp(ctx)
+	}()
 	go func() {
 		for {
 			m.repair(ctx)
@@ -195,6 +213,9 @@ func (m *manager) handler() http.Handler {
 	handle("GET /v1/instances/{id}", func(ctx context.Context, id string, r *http.Request) (any, error) {
 		return m.status(ctx, id, r.URL.Query().Has("workers"))
 	})
+	handle("POST /v1/instances/{id}/usage", func(ctx context.Context, id string, _ *http.Request) (any, error) {
+		return m.usageStill(ctx, id)
+	})
 	handle("DELETE /v1/instances/{id}", func(ctx context.Context, id string, _ *http.Request) (any, error) {
 		return struct{}{}, m.remove(ctx, id)
 	})
@@ -218,9 +239,24 @@ func (m *manager) handler() http.Handler {
 		}
 		reply(w, http.StatusOK, out)
 	})
+	api.HandleFunc("GET /v1/usage", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if slices.ContainsFunc(q["id"], func(id string) bool { return !keys.ValidInstanceID(id) }) {
+			reply(w, http.StatusBadRequest, &managerapi.Error{Code: managerapi.CodeInvalid, Message: "invalid instance ID"})
+			return
+		}
+		out, err := m.usage(r.Context(), q["id"])
+		if err != nil {
+			slog.Error("failed", "call", r.Pattern, "error", err)
+			reply(w, http.StatusInternalServerError, &managerapi.Error{Code: managerapi.CodeInternal, Message: "internal error, see the manager log"})
+			return
+		}
+		reply(w, http.StatusOK, out)
+	})
 	api.HandleFunc("GET /v1/limits", func(w http.ResponseWriter, _ *http.Request) {
-		free, total := m.diskNow()
-		reply(w, http.StatusOK, managerapi.Limits{MaxRunning: m.maxRunning, DiskFree: free, DiskTotal: total})
+		l := m.diskNow()
+		l.MaxRunning = m.maxRunning
+		reply(w, http.StatusOK, l)
 	})
 
 	want := []byte("Bearer " + m.secret.Manager())
@@ -241,28 +277,28 @@ func (m *manager) lock(id string) chan struct{} {
 	return l.(chan struct{})
 }
 
-// diskNow is 0, 0 when unknown.
-func (m *manager) diskNow() (free, total int64) {
+// diskNow has only zeros when the space is unknown.
+func (m *manager) diskNow() managerapi.Limits {
 	if m.disk == nil {
-		return 0, 0
+		return managerapi.Limits{}
 	}
-	free, total, err := m.disk()
+	l, err := m.disk()
 	if err != nil {
 		slog.Warn("cannot read the free disk space", "error", err)
-		return 0, 0
+		return managerapi.Limits{}
 	}
-	return free, total
+	return l
 }
 
 // diskFull refuses what would write much when the disk is nearly full: a full disk breaks everyone's instance.
 func (m *manager) diskFull() error {
-	free, total := m.diskNow()
-	need := min(total/20, 5<<30)
-	if total == 0 || free >= need {
+	l := m.diskNow()
+	if !l.Low(20, 5<<30) {
 		return nil
 	}
 	return &managerapi.Error{Status: http.StatusServiceUnavailable, Code: managerapi.CodeDisk, Message: fmt.Sprintf(
-		"the server is nearly out of disk space (%.1f GB free, %.1f GB needed); tell an administrator", float64(free)/(1<<30), float64(need)/(1<<30))}
+		"the server is nearly out of disk space (free: %.1f of %.1f GB, room for %d of %d files); tell an administrator",
+		float64(l.DiskFree)/(1<<30), float64(l.DiskTotal)/(1<<30), l.FilesFree, l.FilesTotal)}
 }
 
 func reply(w http.ResponseWriter, status int, v any) {

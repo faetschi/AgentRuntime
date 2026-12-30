@@ -1,7 +1,7 @@
 # AgentRuntime Plan
 
 **Status:** the MVP for IT is built, with company login, an admin page and an optional AI gateway, 2026-12-29. Results of the checks are in [docs/m0-verification-spike.md](docs/m0-verification-spike.md).
-**License:** MIT for our code ([LICENSE](LICENSE)). Pi Roam is MIT.
+**License:** MIT for our code ([LICENSE](LICENSE)). Pi Roam is MIT. The optional look Maui is MIT, its font Commit Mono OFL 1.1; their licences are in the instance image, in `/opt/agentruntime/optional/maui`.
 **See also:** [README.md](README.md) (short version), [agent-runtime.md](agent-runtime.md) (technical overview), [architecture-diagrams.html](architecture-diagrams.html), [docs/m0-verification-spike.md](docs/m0-verification-spike.md) (checks before and during the build).
 
 Claims about Pi Roam come from its docs and source (1.12.0, repository commit `d5c6ac0`). Anything marked **(M0)** is an assumption we still have to test.
@@ -172,7 +172,7 @@ Each instance gets a root-owned `/etc/pi/pi.json`, built from its department tem
 
 - `sources`: our bridge plugin, always on.
 - `ownFolder: false`: nobody, including an agent, can load a plugin by dropping in a file.
-- `allowSources`: empty, so nobody can add plugins inside Pi Roam. Approved plugins go into `sources`.
+- `allowSources`: only the folder of the optional look Maui, which is off until someone switches it on. Other approved plugins go into `sources`, where they are always on.
 - `deny`: switched off entirely, for example terminals and SSH.
 - `kinds`: locked settings, for example shell commands off.
 
@@ -189,7 +189,7 @@ Departments can freely customise workspaces, documents, instructions, skills and
 - **Backup:** stop the instance, copy its whole volume, start it again. The whole volume matters: Pi Roam keeps the key for its stored secrets next to its data folder, not in it. Store backups as carefully as passwords.
 - **Upgrade:** back up, change the pinned version, run the M0 checks, start. To go back, restore the backup.
 - **Limits per instance:** memory, CPU and process count, plus a maximum number of running instances. Defaults are set from M0 measurements.
-- **Disk:** Docker volumes have no built-in size limit. The admin page warns when the disk is nearly full, and starts and backups are refused before it is.
+- **Disk:** each instance has a limit for its data and its temporary files. On XFS with `pquota` the server enforces it; elsewhere instances over it are stopped when the disk runs low. The admin page warns then, and starts and backups are refused before the disk is full ([setup guide](docs/setup.md#disk)).
 - **Logs:** structured logs from all three parts, and an audit log of logins, access changes, starts and stops.
 
 ### RAM

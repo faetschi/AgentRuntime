@@ -42,30 +42,32 @@ func TestLockWaitEndsWithCaller(t *testing.T) {
 }
 
 func TestDiskFull(t *testing.T) {
-	var free, total int64
-	m := &manager{secret: keys.Secret(strings.Repeat("s", 32)), config: config{disk: func() (int64, int64, error) { return free, total, nil }}}
+	var now managerapi.Limits
+	m := &manager{secret: keys.Secret(strings.Repeat("s", 32)), config: config{disk: func() (managerapi.Limits, error) { return now, nil }}}
 	for _, c := range []struct {
-		free, total int64
-		full        bool
+		free, total, filesFree, filesTotal int64
+		full                               bool
 	}{
-		{0, 0, false}, // unknown
-		{5<<30 - 1, 1 << 40, true},
-		{5 << 30, 1 << 40, false},
-		{1<<30 - 1, 20 << 30, true}, // 5 percent of a small disk
-		{1 << 30, 20 << 30, false},
+		{0, 0, 0, 0, false}, // unknown
+		{5<<30 - 1, 1 << 40, 0, 0, true},
+		{5 << 30, 1 << 40, 0, 0, false},
+		{1<<30 - 1, 20 << 30, 0, 0, true}, // 5 percent of a small disk
+		{1 << 30, 20 << 30, 0, 0, false},
+		{1 << 40, 2 << 40, 65535, 1310720, true}, // room, but for few files
+		{1 << 40, 2 << 40, 65536, 1310720, false},
 	} {
-		free, total = c.free, c.total
+		now = managerapi.Limits{DiskFree: c.free, DiskTotal: c.total, FilesFree: c.filesFree, FilesTotal: c.filesTotal}
 		var refusal *managerapi.Error
 		err := m.diskFull()
 		if errors.As(err, &refusal) != c.full || c.full && (refusal.Code != managerapi.CodeDisk || refusal.Status != 503) {
-			t.Errorf("%d of %d: %v", c.free, c.total, err)
+			t.Errorf("%+v: %v", c, err)
 		}
 	}
-	free, total = 7, 100
+	now = managerapi.Limits{DiskFree: 7, DiskTotal: 100, FilesFree: 3, FilesTotal: 10}
 	s := httptest.NewServer(m.handler())
 	defer s.Close()
 	c := &managerapi.Client{BaseURL: s.URL, Token: m.secret.Manager()}
-	if l, err := c.Limits(context.Background()); err != nil || l.DiskFree != 7 || l.DiskTotal != 100 {
+	if l, err := c.Limits(context.Background()); err != nil || l != now {
 		t.Fatal(l, err)
 	}
 }

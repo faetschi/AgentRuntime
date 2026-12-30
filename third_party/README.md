@@ -9,10 +9,16 @@ Checked for the versions below. Nothing updates this page by itself, so check it
 | Service | Pinned version | Licence | What we use it for | Modified? | Licence text from |
 |---|---|---|---|---|---|
 | [Pi Roam](https://github.com/earendil-works/pi), with the Pi agent | 1.12.0 (npm) | [MIT](pi-roam/LICENSE) | Workspace and agents in each instance | No. Our own plugin is loaded into it | `LICENSE` at tag `v1.12.0`; the npm package has none |
+| [Maui](https://github.com/tanishqkancharla/pi-roam-maui), with the font Commit Mono | commit `c35fba7` (source archive, by checksum) | [MIT](maui/LICENSE); the font [OFL 1.1](maui/OFL.txt) | Optional look in each instance, off until switched on | No. Tests, screenshots and tools are left out | `LICENSE-Maui` and `OFL.txt` at that commit; the image keeps both |
 | [Caddy](https://github.com/caddyserver/caddy) | 2.11.9 (`caddy:2` image, by digest) | [Apache-2.0](caddy/LICENSE), no NOTICE file | HTTPS in front of edge | No. Our own configuration | `LICENSE` at tag `v2.11.9`; the image has none |
 | [Bifrost](https://github.com/maximhq/bifrost) | 2.10.0 (image, by digest) | [Apache-2.0](bifrost/LICENSE), with [notices](bifrost/THIRD_PARTY_NOTICES.md) | Optional AI gateway | No. Our own configuration | `/licenses/` in the image |
 
 The Bifrost image also has `/licenses/THIRD_PARTY_LICENSES.txt`, the full list for what is inside it (about 2 MB, not copied here). Its notices name two Go modules with MPL-2.0 files (`filepath-securejoin`, `go-version`): whoever passes on the image must say where their source is, as the notices do.
+
+Commit Mono, in Maui's `fonts.ts`, is under `OFL.txt` with these copyright lines, which the image has in `OFL-COPYRIGHT.txt`:
+
+> Copyright (c) 2023 Eigil Nikolajsen (eigi0088@gmail.com)  
+> Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)
 
 "Caddy" is a registered trademark of Stack Holdings GmbH. The licences above give no right to use a project's name or logo for your own product.
 

@@ -3,9 +3,9 @@ package manager
 import "testing"
 
 func TestDiskSpace(t *testing.T) {
-	free, total, err := diskSpace(t.TempDir())
-	if err != nil || free <= 0 || free > total {
-		t.Fatal(free, total, err)
+	l, err := diskSpace(t.TempDir())
+	if err != nil || l.DiskFree <= 0 || l.DiskFree > l.DiskTotal || l.FilesFree > l.FilesTotal {
+		t.Fatal(l, err)
 	}
-	t.Logf("%d of %d bytes free", free, total)
+	t.Logf("%+v", l)
 }

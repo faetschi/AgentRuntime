@@ -123,6 +123,11 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 	}
 	if !wasRunning || status.StartedAt != i.started {
 		i.started = ""
+		if !wasRunning {
+			if err := e.mayStart(ctx, id); err != nil {
+				return err
+			}
+		}
 		// Also when it runs: someone else may have only just started it, and Ensure waits until it is ready.
 		status, err = e.manager.Ensure(ctx, id)
 		var no *managerapi.Error
@@ -201,6 +206,8 @@ func (e *edge) watch(ctx context.Context, every time.Duration) {
 		often := max(min(e.recheckEvery/10, 15*time.Second), 10*time.Millisecond)
 		wg.Go(func() { tick(ctx, often, func() { e.checkCompany(ctx) }) })
 	}
+	// Its own loop: measuring takes long.
+	wg.Go(func() { e.watchDisk(ctx) })
 	tick(ctx, every, func() { e.maintain(ctx) })
 }
 
@@ -316,6 +323,10 @@ func (e *edge) maintain(ctx context.Context) {
 			if start || i.started != "" && time.Now().After(i.retryAt) {
 				if err := e.admitLocked(ctx, i, in.ID, start); err != nil && !errors.Is(err, errStopped) {
 					i.retryAt = time.Now().Add(5 * time.Second)
+					// Each try would measure the instance again.
+					if errors.As(err, new(overLimit)) {
+						i.kept = time.Now().Add(5 * time.Minute)
+					}
 					slog.Error("bringing the instance up to date", "instance", in.ID, "error", err)
 				}
 			}
@@ -352,14 +363,14 @@ func (e *edge) stopIdle(ctx context.Context, i *instance, id string) {
 		}
 		slog.Warn("stopping an instance nobody is connected to, as its workers can't be read", "instance", id)
 	}
-	e.stopUnused(ctx, i, id, "idle")
+	e.stopAndRecord(ctx, i, id, "idle")
 }
 
-// stopUnused is called with i.mu held.
-func (e *edge) stopUnused(ctx context.Context, i *instance, id, why string) bool {
+// stopAndRecord is called with i.mu held.
+func (e *edge) stopAndRecord(ctx context.Context, i *instance, id, why string) bool {
 	i.started, i.unread = "", 0
 	if _, err := e.manager.Stop(ctx, id); err != nil {
-		slog.Error("stopping unused instance", "instance", id, "error", err)
+		slog.Error("stopping instance", "instance", id, "error", err)
 		return false
 	}
 	slog.Info("instance stopped: "+why, "instance", id)
@@ -418,7 +429,7 @@ func (e *edge) makeRoom(ctx context.Context) bool {
 		}
 		status, err := e.manager.StatusWithWorkers(ctx, c.id)
 		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && status.Programs == 0 && e.unused(c.i) &&
-			e.stopUnused(ctx, c.i, c.id, "to make room")
+			e.stopAndRecord(ctx, c.i, c.id, "to make room")
 		c.i.mu.Unlock()
 		if stopped {
 			return true

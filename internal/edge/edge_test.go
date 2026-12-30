@@ -43,6 +43,52 @@ type fakeManager struct {
 	max                  int // if set, so many may run
 	programs             int
 	lacks                string // what a start beyond max is refused for, if not capacity
+	usage                map[string]managerapi.Usage
+	measured             int           // Usage calls so far
+	measuring, most      int           // Usage calls now, and the most at once
+	slow                 time.Duration // what a Usage call takes
+	usageErr             error
+	onStop               func()                      // called by Stop, with mu held
+	still                map[string]managerapi.Usage // what UsageStill finds; an error if it is not there
+	held                 []string                    // whose programs were held for that
+}
+
+func (m *fakeManager) UsageStill(_ context.Context, id string) (managerapi.Usage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.held = append(m.held, id)
+	u, ok := m.still[id]
+	if !ok {
+		return u, errors.New("no answer")
+	}
+	return u, nil
+}
+
+func (m *fakeManager) Usage(ctx context.Context, ids ...string) (map[string]managerapi.Usage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.measured++
+	m.measuring++
+	m.most = max(m.most, m.measuring)
+	defer func() { m.measuring-- }()
+	if m.slow > 0 {
+		m.mu.Unlock()
+		select {
+		case <-time.After(m.slow):
+		case <-ctx.Done():
+		}
+		m.mu.Lock()
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	all := map[string]managerapi.Usage{}
+	for _, id := range ids {
+		if u, ok := m.usage[id]; ok {
+			all[id] = u
+		}
+	}
+	return all, cmp.Or(m.usageErr, m.err)
 }
 
 func (m *fakeManager) status(id string) managerapi.Status {
@@ -106,6 +152,9 @@ func (m *fakeManager) Stop(_ context.Context, id string) (managerapi.Status, err
 	defer m.mu.Unlock()
 	m.stops++
 	delete(m.running, id)
+	if m.onStop != nil {
+		m.onStop()
+	}
 	return m.status(id), nil
 }
 

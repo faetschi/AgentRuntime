@@ -25,6 +25,18 @@ COPY deploy/instance/pi-roam/package.json deploy/instance/pi-roam/package-lock.j
 RUN cd /opt/pi-roam && npm ci --no-audit --no-fund && npm cache clean --force \
 	&& ln -s /opt/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js /usr/local/bin/pi-roam
 
+# Maui, a look people can switch on (docs/setup.md). Not under plugins/: what is there is always on.
+# The checksum is of the archive without its compression, which GitHub may change.
+RUN mkdir -p /opt/agentruntime/optional/maui && cd /opt/agentruntime/optional/maui \
+	&& curl -fsSL --retry 3 https://codeload.github.com/tanishqkancharla/pi-roam-maui/tar.gz/c35fba77494ed99f6cb9fa0a069b4faaa830d279 | gunzip >/tmp/maui.tar \
+	&& echo "652265f6f5fe0337c824ad5f6ca844f60e53bae20d3ac73c428b1e0815e389a9  /tmp/maui.tar" | sha256sum -c \
+	&& tar -xf /tmp/maui.tar --strip-components=1 --no-same-owner \
+		--exclude=.github --exclude=screenshots --exclude=test --exclude=tools --exclude=AGENTS.md --exclude=README.md \
+	&& rm /tmp/maui.tar \
+	&& printf '%s\n' "Commit Mono, the font in fonts.ts, under the licence in OFL.txt:" \
+		"Copyright (c) 2023 Eigil Nikolajsen (eigi0088@gmail.com)" \
+		"Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)" >OFL-COPYRIGHT.txt
+
 # uid and gid 1000: the manager starts the container as 1000:1000.
 RUN userdel -r node && useradd --create-home --uid 1000 --user-group --shell /bin/bash pi
 
@@ -38,6 +50,11 @@ COPY plugins/bridge/plugin.json plugins/bridge/package.json plugins/bridge/*.ts 
 # Both must be root's and writable by no one else, or Pi Roam refuses the policy.
 RUN chmod -R u=rwX,go=rX /etc/pi /opt/agentruntime
 
+# The user writes only to the home and to /tmp, which are volumes with the disk limit. A new /tmp volume gets what the
+# image has there, and could not delete root's files.
+RUN find /tmp -mindepth 1 -delete && rm -rf /var/tmp && ln -s /tmp /var/tmp && chmod 755 /run/lock
+COPY --chmod=755 deploy/instance/start.sh /usr/local/bin/agentruntime-start
+
 ENV NPM_CONFIG_PREFIX=/home/pi/.local \
 	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/pi/.local/bin:/home/pi/go/bin \
 	SHELL=/bin/bash \
@@ -45,4 +62,4 @@ ENV NPM_CONFIG_PREFIX=/home/pi/.local \
 USER 1000:1000
 WORKDIR /home/pi
 EXPOSE 8799
-CMD ["/usr/local/bin/pi-roam", "server", "--host", "0.0.0.0", "--port", "8799", "--public-host", "pi.agentruntime.internal"]
+CMD ["/usr/local/bin/agentruntime-start"]

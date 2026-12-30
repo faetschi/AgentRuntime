@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -149,10 +150,14 @@ func (m *manager) spec(id, imageID, networkID string) client.ContainerCreateOpti
 		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(managerapi.NetworkName(id)),
 			CapDrop:     []string{"ALL"},
-			SecurityOpt: []string{"no-new-privileges"},
+			SecurityOpt: append(seccompOptions(), "no-new-privileges"),
 			Init:        &init,
-			Mounts:      []mount.Mount{{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/home/pi"}},
-			LogConfig:   container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
+			Mounts: []mount.Mount{
+				{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/home/pi"},
+				// The source is completed when the container is made: the hash of the settings must not change with it.
+				{Type: mount.TypeVolume, Source: managerapi.TmpVolumeName(id), Target: "/tmp"},
+			},
+			LogConfig: container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
 			Resources: container.Resources{
 				Memory: m.memory, MemorySwap: m.memory, NanoCPUs: m.nanoCPUs, PidsLimit: &pids,
 			},
@@ -188,24 +193,47 @@ func (m *manager) inspect(ctx context.Context, name string) (*container.InspectR
 	return &res.Container, nil
 }
 
-// instance is inspect for an instance's container, refusing one the manager did not make.
+var errRemoval = unavailable(managerapi.CodeRemoval, "the data of this instance is being deleted (agentruntime volume rm); try again when that is done")
+
+// instance is inspect for an instance's container, refusing one the manager did not make, and errRemoval while the
+// instance's home is being removed.
 func (m *manager) instance(ctx context.Context, id string) (*container.InspectResponse, error) {
 	c, err := m.inspect(ctx, managerapi.ContainerName(id))
+	if c != nil && c.Config.Labels[labelRemove] != "" {
+		return nil, errRemoval
+	}
 	if c != nil && c.Config.Labels[labelInstance] != id {
 		return nil, fmt.Errorf("container %s exists and is not ours", managerapi.ContainerName(id))
 	}
 	return c, err
 }
 
+// running is true also while the instance is held to be measured.
 func running(c *container.InspectResponse) bool {
-	return c != nil && c.State.Status == container.StateRunning
+	return c != nil && (c.State.Status == container.StateRunning || c.State.Status == container.StatePaused)
 }
 
-func (m *manager) createVolume(ctx context.Context, id string) error {
-	_, err := m.docker.VolumeCreate(ctx, client.VolumeCreateOptions{
-		Name:   managerapi.VolumeName(id),
-		Labels: map[string]string{labelInstance: id},
-	})
+// createVolume makes a volume of the instance, limited to diskLimit where the server can do that. An existing one stays
+// as it is, with the limit it was made with: none, if it is from before there were limits.
+func (m *manager) createVolume(ctx context.Context, id, name string) error {
+	opts := client.VolumeCreateOptions{Name: name, Labels: map[string]string{labelInstance: id}}
+	if m.diskLimit == 0 {
+		_, err := m.docker.VolumeCreate(ctx, opts)
+		return err
+	}
+	opts.DriverOpts = map[string]string{"size": strconv.FormatInt(m.diskLimit, 10)}
+	res, err := m.docker.VolumeCreate(ctx, opts)
+	if err != nil && strings.Contains(err.Error(), "no quota support") {
+		m.limitKind.Do(func() {
+			slog.Warn("this server can't limit volumes (that needs XFS with pquota): an instance over its disk limit is only stopped when the disk runs low")
+		})
+		opts.DriverOpts = nil
+		_, err = m.docker.VolumeCreate(ctx, opts)
+		return err
+	}
+	if err == nil && res.Volume.Options["size"] != "" {
+		m.limitKind.Do(func() { slog.Info("the server enforces the disk limit of each instance") })
+	}
 	return err
 }
 
@@ -217,9 +245,6 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	image, err := m.docker.ImageInspect(ctx, m.image)
 	if err != nil {
 		return none, fmt.Errorf("instance image %s: %w", m.image, err)
-	}
-	if err := m.createVolume(ctx, id); err != nil {
-		return none, fmt.Errorf("volume: %w", err)
 	}
 	networkID, err := m.ensureNetwork(ctx, id)
 	if err != nil {
@@ -237,6 +262,12 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	if err != nil {
 		return none, err
 	}
+	if c != nil && c.State.Paused { // left by a manager that was cut off; people's programs are in it
+		if _, err := m.docker.ContainerUnpause(ctx, c.ID, client.ContainerUnpauseOptions{}); err != nil {
+			return none, fmt.Errorf("let it go on: %w", err)
+		}
+		c.State.Status = container.StateRunning
+	}
 	if c != nil {
 		s := c.State.Status
 		usable := s == container.StateExited || s == container.StateCreated
@@ -252,6 +283,21 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	isRunning := running(c)
 	if c == nil {
 		spec.Config.Labels[labelConfig] = hash
+		// Only after the look for the container: until then the volume may still be one that is being removed.
+		if err := m.createVolume(ctx, id, managerapi.VolumeName(id)); err != nil {
+			return none, fmt.Errorf("volume: %w", err)
+		}
+		// /tmp starts empty in every new container.
+		old, err := m.tmpVolumes(ctx, id)
+		if err != nil {
+			return none, fmt.Errorf("temporary files: %w", err)
+		}
+		defer func() { go m.dropTmp(context.WithoutCancel(ctx), old) }()
+		tmp := managerapi.TmpVolumeName(id) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		if err := m.createVolume(ctx, id, tmp); err != nil {
+			return none, fmt.Errorf("temporary files: %w", err)
+		}
+		spec.HostConfig.Mounts[1].Source = tmp
 		if _, err := m.docker.ContainerCreate(ctx, spec); err != nil {
 			return none, fmt.Errorf("create container: %w", err)
 		}
@@ -343,10 +389,15 @@ func (m *manager) stop(ctx context.Context, id string) error {
 }
 
 func (m *manager) removeContainer(ctx context.Context, id string) error {
+	c, err := m.instance(ctx, id)
+	if c == nil {
+		return err
+	}
 	if err := m.stop(ctx, id); err != nil {
 		return fmt.Errorf("stop: %w", err)
 	}
-	_, err := m.docker.ContainerRemove(ctx, managerapi.ContainerName(id), client.ContainerRemoveOptions{Force: true})
+	// By its ID: the name may be that of a home's removal by now.
+	_, err = m.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
 	if errdefs.IsNotFound(err) {
 		return nil
 	}
@@ -356,6 +407,9 @@ func (m *manager) removeContainer(ctx context.Context, id string) error {
 func (m *manager) status(ctx context.Context, id string, workers bool) (managerapi.Status, error) {
 	s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1, Programs: -1}
 	c, err := m.instance(ctx, id)
+	if errors.Is(err, errRemoval) {
+		return s, nil
+	}
 	if err != nil || !running(c) {
 		return s, err
 	}
@@ -552,7 +606,7 @@ func (m *manager) list(ctx context.Context) (map[string]managerapi.Status, error
 	for _, c := range list.Items {
 		id := c.Labels[labelInstance]
 		s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1, Programs: -1}
-		if c.State == container.StateRunning {
+		if c.State == container.StateRunning || c.State == container.StatePaused {
 			s.State = managerapi.Running
 		}
 		out[id] = s
@@ -591,6 +645,9 @@ func (m *manager) repair(ctx context.Context) {
 		// Looked at again: a call may have started or stopped it since the list.
 		c, err := m.instance(ctx, id)
 		if err == nil && running(c) {
+			if c.State.Paused { // left by a manager that was cut off
+				m.unpause(ctx, id, c.ID)
+			}
 			err = m.attach(ctx, id)
 		} else if err == nil {
 			m.detach(ctx, id)
@@ -606,6 +663,11 @@ func (m *manager) remove(ctx context.Context, id string) error {
 	if err := m.removeContainer(ctx, id); err != nil {
 		return err
 	}
+	old, err := m.tmpVolumes(ctx, id)
+	if err != nil {
+		return err
+	}
+	go m.dropTmp(context.WithoutCancel(ctx), old)
 	name := managerapi.NetworkName(id)
 	res, err := m.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
 	if errdefs.IsNotFound(err) {

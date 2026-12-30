@@ -29,7 +29,9 @@ const usage = `usage:
 in the egress container:
   agentruntime key add <name> [--provider opencode|opencode-go|anthropic] | remove <name> | list
   agentruntime key add <name> --gateway --use anthropic|openai|google|<gateway provider>/<model> [--use …]
-  agentruntime key assign <instance> <name>|default|none`
+  agentruntime key assign <instance> <name>|default|none
+in the manager container:
+  agentruntime volume rm <volume>`
 
 var (
 	stdin  io.Reader = os.Stdin
@@ -223,8 +225,8 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 		if err := manager.Remove(ctx, pos[0]); err != nil {
 			return fmt.Errorf("its container is still there, run the command again: %w", err)
 		}
-		fmt.Fprintf(out, "Deleted %s. Its data was kept in the volume %s; delete it for good with: docker volume rm %[2]s\n",
-			pos[0], managerapi.VolumeName(pos[0]))
+		fmt.Fprintf(out, "Deleted %s. Its data was kept in the volume %s; delete it for good with: docker exec %s agentruntime volume rm %[2]s\n",
+			pos[0], managerapi.VolumeName(pos[0]), managerapi.ManagerContainer)
 		// Said, not done: the key file is in egress, out of edge's reach.
 		fmt.Fprintf(out, "If it had an AI key of its own, release it: docker exec -it %s agentruntime key assign %s default\n",
 			managerapi.EgressContainer, pos[0])
