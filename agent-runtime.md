@@ -1,7 +1,7 @@
 # AgentRuntime: technical overview
 
 **Status:** first working version
-**License:** Apache-2.0 for AgentRuntime's own code. Pi Roam is MIT.
+**License:** Apache-2.0 for AgentRuntime's own code. Pi Roam is MIT. The optional look Maui is MIT, its font Commit Mono OFL 1.1; their licences are in the instance image, in `/opt/agentruntime/optional/maui`.
 
 AgentRuntime runs **unmodified Pi Roam** for several people and departments on one Linux host, started with one `docker compose up`.
 

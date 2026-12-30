@@ -101,6 +101,8 @@ The image brings `/etc/pi/pi.json` and the bridge plugin in `/opt/agentruntime/p
 
 `/usr/local/bin/agentruntime-start`, which runs `pi-roam server --host 0.0.0.0 --port 8799 --public-host pi.agentruntime.internal`. Pi Roam can't start on a full disk, so the script first empties a nearly full `/tmp` and, where the home is limited, removes `~/.agentruntime-spare`; once Pi Roam answers, it takes up to 64 MB of the home for that file again.
 
+The policy's `allowSources` names one folder, `/opt/agentruntime/optional/maui`: a plugin that is off until someone in the instance installs it. Every other source is refused. That is no wall against a member with a shell: Pi Roam keeps a link to an installed folder in the home, and code the link is pointed at runs in Pi Roam's server until its next start. Such a member could already run code there with Node's debugger, as the server has the same OS user.
+
 ## Edge and Pi Roam
 
 - Pi Roam refuses `localhost` names, so `edge` always sends `Host: pi.agentruntime.internal`. A request's `Origin` must be the instance's public origin and becomes `https://pi.agentruntime.internal`. Any other `Origin` is refused. In responses, `edge` turns the internal address back into the public one in `Location` and `Content-Security-Policy`.

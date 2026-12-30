@@ -308,6 +308,38 @@ Disable or delete the account at the provider, as you would anyway. AgentRuntime
 | Show the backup files | `docker run --rm -v agentruntime-backups:/b alpine ls /b` |
 | Restore | `ar instance restore it <file>` |
 
+## Another look: Maui
+
+[Maui](https://github.com/tanishqkancharla/pi-roam-maui) gives Pi Roam other colours, icons and a calmer layout. It comes with every instance and is off. It is switched on for a whole instance, so agree on it with the others who use it.
+
+**On:** paste this into a chat in the instance:
+
+```text
+Run this command: pi-roam plugin install /opt/agentruntime/optional/maui --yes
+```
+
+**Off:**
+
+```text
+Run this command: pi-roam plugin remove /opt/agentruntime/optional/maui
+```
+
+Without an agent: in any chat, click **+** beside the Chat tab, then **Terminals → New terminal**, and enter only the command, from `pi-roam` on. Or on the server: `docker exec ar-i-it`, then the command.
+
+Open pages change at once. It stays as chosen after a restart and an update. There is no switch to click: Pi Roam shows its Plugins page only to an owner, and nobody is one here. Any member can run the command, not only the instance's admins.
+
+What to expect:
+
+- The **Archive** list and the button for the tour are hidden. Switch Maui off to reach them.
+- The name of the selected chat is hard to read: pale green on a light background.
+- It changes Pi Roam's own page, so **it may look broken after an update of Pi Roam**. Switch it off then, until its version here was checked or updated.
+
+To update it, for whoever maintains the images: its code runs in everyone's browser with their rights, so read what changed since the pinned commit first. Then put the new commit and checksum into `deploy/instance/Dockerfile`, and look at a chat with it switched on. The checksum is what this prints:
+
+```bash
+curl -fsSL https://codeload.github.com/tanishqkancharla/pi-roam-maui/tar.gz/<commit> | gunzip | sha256sum
+```
+
 ## What keeps an instance running
 
 An instance stops after 15 minutes (`AGENTRUNTIME_IDLE_TIMEOUT`) without use, or after one minute if someone else needs its place. It stays running while:
@@ -535,7 +567,7 @@ AGENTRUNTIME_NO_PROXY=.company.com,10.0.0.0/8          # your own domains and ne
 
 - It is used for company login, AI providers, everything instances do on the internet, and the downloads while building images. Instances never see the proxy's password.
 - **List your own domains in `AGENTRUNTIME_NO_PROXY`.** `egress` keeps instances away from the company network. If this server can't look a name up, it leaves that name to the proxy, and most proxies can reach internal systems. Names on the list stay blocked for instances. So do endings like `.local`, `.internal`, `.lan` and `.corp`, always. Better still, have the proxy refuse internal targets for this server.
-- The proxy must allow `CONNECT` to port 443. If only certain sites are allowed, start with the AI provider and the company login. Agents also want GitHub, npm, PyPI and the like.
+- The proxy must allow `CONNECT` to port 443. If only certain sites are allowed, start with the AI provider and the company login. Building the images also downloads from Debian, npm, Go and `codeload.github.com`. Agents also want GitHub, npm, PyPI and the like.
 - Passwords work as "Basic". For a proxy that wants a Windows login (NTLM, Kerberos), have this server let through by its address, or run a small relay such as `cntlm`.
 - **AI gateway:** at each provider, set the proxy type to **Environment** (Edit Provider Config → Proxy). It accepts a provider address of your own only if this server can look the name up; if not, add it under `extra_hosts` in a Compose file of your own. Its price list is loaded without the proxy unless you also set it under Config → Proxy. We have not tested that page.
 - **Docker itself** downloads base images and needs its own setting, in `/etc/docker/daemon.json`, then `sudo systemctl restart docker`:
@@ -596,7 +628,7 @@ docker restart agentruntime-gateway      # only if you use the AI gateway
 | `egress` | The connection to the AI provider |
 | AI gateway | The AI providers and your own AI server |
 | Instances | curl, Git, Node, npm, Python, pip, Go. Each instance has it after its next stop and start. |
-| Building the images | The npm and Go downloads. Debian's own packages come over plain HTTP and are checked by signature. |
+| Building the images | The npm, Go and GitHub downloads. Debian's own packages come over plain HTTP and are checked by signature. |
 
 - It is added to the public authorities, not instead of them. Git ignores the files in the folder.
 - A Windows export is often not PEM. The build then stops and shows the command to convert it. It also stops if a private key is in the folder.
