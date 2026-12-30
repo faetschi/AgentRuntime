@@ -435,7 +435,7 @@ func diskText(all map[string]managerapi.Usage, at time.Time, id string) diskRow 
 	switch {
 	case at.IsZero():
 		return diskRow{Use: "not measured yet"}
-	case !ok:
+	case !ok || u.Home == (managerapi.VolumeUsage{}): // no volume for its data
 		return diskRow{Use: "no data"}
 	}
 	size := func(v managerapi.VolumeUsage) string {

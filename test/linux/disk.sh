@@ -69,7 +69,8 @@ hard() {
 	check "stop" ar instance stop it
 	check "it opens again and signs in" use it /root/alice.jar
 	echo "      after the start: $(inst it 'df -h --output=used,avail /home/pi /tmp | tail -2 | tr "\n" " "; ls -s --block-size=1M .agentruntime-spare 2>/dev/null')"
-	check "the member deletes files" inst it 'rm ~/big /tmp/big'
+	check "the full /tmp was emptied at the start" inst it '[ ! -e /tmp/big ]'
+	check "the member deletes files" inst it 'rm ~/big'
 	check "and writes again" sh -c "[ $(fill it /home/pi/again 100000000) = 100000000 ]"
 
 	echo "--- backup, and restore with a nearly full home"
@@ -96,6 +97,7 @@ again() {
 	check "the services come back" wait_until 120 healthy
 	login alice /root/alice.jar
 	check "way out: restore" ar instance restore it "$(cat /root/file)"
+	[ $FAILED = 0 ] || docker logs agentruntime-manager 2>&1 | grep -E 'level=(ERROR|WARN)| (ERROR|WARN) ' | tail -8
 	check "it opens" use it /root/alice.jar
 	check "the data is back" sh -c "[ \"\$(docker exec ar-i-it bash -c 'sha256sum ~/big ~/again')\" = \"\$(cat /root/sums)\" ]"
 	check "and limited" sh -c "[ $(size_of it /home/pi) = $GB ]"
