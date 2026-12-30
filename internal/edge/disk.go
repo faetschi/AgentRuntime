@@ -119,7 +119,7 @@ func (e *edge) stopOne(ctx context.Context, id string) {
 		return
 	}
 	if status.State == managerapi.Running {
-		e.stopUnused(ctx, i, id, "over its disk limit")
+		e.stopAndRecord(ctx, i, id, "over its disk limit")
 	}
 }
 

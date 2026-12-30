@@ -363,14 +363,14 @@ func (e *edge) stopIdle(ctx context.Context, i *instance, id string) {
 		}
 		slog.Warn("stopping an instance nobody is connected to, as its workers can't be read", "instance", id)
 	}
-	e.stopUnused(ctx, i, id, "idle")
+	e.stopAndRecord(ctx, i, id, "idle")
 }
 
-// stopUnused is called with i.mu held.
-func (e *edge) stopUnused(ctx context.Context, i *instance, id, why string) bool {
+// stopAndRecord is called with i.mu held.
+func (e *edge) stopAndRecord(ctx context.Context, i *instance, id, why string) bool {
 	i.started, i.unread = "", 0
 	if _, err := e.manager.Stop(ctx, id); err != nil {
-		slog.Error("stopping unused instance", "instance", id, "error", err)
+		slog.Error("stopping instance", "instance", id, "error", err)
 		return false
 	}
 	slog.Info("instance stopped: "+why, "instance", id)
@@ -429,7 +429,7 @@ func (e *edge) makeRoom(ctx context.Context) bool {
 		}
 		status, err := e.manager.StatusWithWorkers(ctx, c.id)
 		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && status.Programs == 0 && e.unused(c.i) &&
-			e.stopUnused(ctx, c.i, c.id, "to make room")
+			e.stopAndRecord(ctx, c.i, c.id, "to make room")
 		c.i.mu.Unlock()
 		if stopped {
 			return true
