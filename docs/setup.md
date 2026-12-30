@@ -421,7 +421,7 @@ ar instance restore <id> <file>
 Before updating from an older version, make sure no restore is running.
 
 1. Run the backup script above. It saves the database, the keys and every instance. Without it, back up every instance and copy the database and keys as it does.
-2. Note the current version with `git rev-parse HEAD`. Then `git pull` and run the start command again.
+2. Note the current version with `git rev-parse HEAD`. Then `git pull`, run the start command again, and `docker restart agentruntime-caddy`: Caddy doesn't notice a changed settings file.
 3. Stop each running instance. It uses the new version when it's opened next.
 
 Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code (`git checkout <the version you noted>`, then the start command), restore the database and keys, and restore the instance backups.
@@ -656,7 +656,7 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 | "Too many instances are running" | Raise `AGENTRUNTIME_MAX_RUNNING` or stop one |
 | "The server's disk is almost full" | See [Disk](#disk) |
 | "The server has no free network" | Every instance, also a stopped one, keeps a network from `AGENTRUNTIME_SUBNET_POOL`. Delete instances nobody needs, or set a larger pool. |
-| "This instance was being restored from a backup" | The restore was interrupted, and finishing it failed. The manager's log says why. Remove the cause and open the instance again: each opening tries to finish it. Until then its data stays closed. Leave the container `ar-h-<id>` alone: it marks the unfinished restore. |
+| "This instance was being restored from a backup" | The restore was interrupted, and finishing it failed. The manager's log says why. Remove the cause and open the instance again: each opening tries to finish it. Until then its data stays closed. Leave the container `ar-h-<id>` (or `ar-h-<id>-...`) alone, also with `docker container prune`: it marks the unfinished restore. Don't change `AGENTRUNTIME_BACKUP_VOLUME` meanwhile: the rest of the data would be lost. To give up on it and use another backup instead, delete that container and `ar-i-<id>` (`docker rm -f`), then the volume `ar-v-<id>`, and restore. What was in the volume is gone then. |
 | "Too many logins from your network" | Many logins at once from one address. Where Caddy sees one address for everyone (Docker Desktop), this counts all of them. |
 | A tool inside can't reach the internet | It ignores the proxy settings, or isn't using port 80 or 443. Git works over HTTPS, not SSH. |
 | Models are listed but answers fail | The OpenCode key is wrong, out of credit, or was changed to another provider: see the egress log |

@@ -103,14 +103,14 @@ func (m *manager) backup(ctx context.Context, id string) (managerapi.BackupFile,
 	}
 	file := id + "-" + time.Now().UTC().Format(backupTime) + ".tar.gz"
 	err = m.helper(ctx, id, saving, backupScript, file)
+	if err != nil { // the script cleans up itself, but not when it was killed, by the timeout for one
+		m.dropUnfinished(ctx, id, file)
+	}
 	if running(c) {
 		// A finished backup counts even if the instance does not come back; the next open starts it.
 		if _, startErr := m.ensure(ctx, id); startErr != nil {
 			slog.Error("start after backup", "instance", id, "error", startErr)
 		}
-	}
-	if err != nil { // the script cleans up itself, but not when it was killed, by the timeout for one
-		m.dropUnfinished(ctx, id, file)
 	}
 	var exit exitError
 	if errors.As(err, &exit) && exit.code == noSpace {
