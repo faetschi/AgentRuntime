@@ -324,14 +324,21 @@ Run this command: pi-roam plugin install /opt/agentruntime/optional/maui --yes
 Run this command: pi-roam plugin remove /opt/agentruntime/optional/maui
 ```
 
-Without an agent: in any chat, click **+** beside the Chat tab, then **Terminals → New terminal**, and enter only the command, from `pi-roam` on. Or on the server: `docker exec ar-i-it`, then the command.
+Without an agent: in any chat, click **+** beside the Chat tab, then **Terminals → New terminal**, and enter only the command, from `pi-roam` on.
+
+Or on the server. Replace `it` with the instance's ID. The instance must be running.
+
+```bash
+docker exec ar-i-it pi-roam plugin install /opt/agentruntime/optional/maui --yes   # on
+docker exec ar-i-it pi-roam plugin remove /opt/agentruntime/optional/maui          # off
+```
 
 Open pages change at once. It stays as chosen after a restart and an update. There is no switch to click: Pi Roam shows its Plugins page only to an owner, and nobody is one here. Any member can run the command, not only the instance's admins.
 
 What to expect:
 
-- The **Archive** list and the button for the tour are hidden. Switch Maui off to reach them.
-- The name of the selected chat is hard to read: pale green on a light background.
+- The **Archive** list in the sidebar and the button for the tour are hidden. Switch Maui off to see them.
+- The name of the selected chat is hard to read.
 - It changes Pi Roam's own page, so **it may look broken after an update of Pi Roam**. Switch it off then, until its version here was checked or updated.
 
 To update it, for whoever maintains the images: its code runs in everyone's browser with their rights, so read what changed since the pinned commit first. Then put the new commit and checksum into `deploy/instance/Dockerfile`, and look at a chat with it switched on. The checksum is what this prints:
