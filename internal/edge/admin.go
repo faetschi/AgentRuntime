@@ -191,6 +191,7 @@ func (a *admin) overview() {
 		}
 	}
 	limit, disk := "unknown", ""
+	var unmeasured []string
 	ctx, cancel := context.WithTimeout(a.r.Context(), 5*time.Second)
 	defer cancel()
 	if l, err := a.manager.Limits(ctx); err == nil {
@@ -198,12 +199,16 @@ func (a *admin) overview() {
 		// Before the manager refuses starts, at half of this.
 		if diskLow(l) {
 			disk = fmt.Sprintf("The disk is nearly full: %d of %d GB are free.", l.DiskFree>>30, l.DiskTotal>>30)
+			if l.FilesTotal > 0 {
+				disk += fmt.Sprintf(" It has room for %d more files, of %d.", l.FilesFree, l.FilesTotal)
+			}
+			unmeasured = a.unmeasured()
 		}
 	} else {
 		slog.Warn("reading the manager's limits", "error", err)
 	}
 	a.page(http.StatusOK, "overview", data{"People": len(users), "Disabled": disabled, "Instances": len(instances),
-		"Running": running, "Unknown": unknown, "Limit": limit, "Disk": disk, "Log": latest})
+		"Running": running, "Unknown": unknown, "Limit": limit, "Disk": disk, "Unmeasured": unmeasured, "Log": latest})
 }
 
 // People.
@@ -441,6 +446,9 @@ func diskText(all map[string]managerapi.Usage, at time.Time, id string) diskRow 
 	size := func(v managerapi.VolumeUsage) string {
 		if v.Used < 0 {
 			return "unknown (too many files)"
+		}
+		if v.Limit > 0 && v.Files > v.FileLimit() {
+			return fmt.Sprintf("%s in too many files (limit %d)", gb(v.Used), v.FileLimit())
 		}
 		return gb(v.Used)
 	}

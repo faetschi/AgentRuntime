@@ -206,8 +206,8 @@ func (e *edge) watch(ctx context.Context, every time.Duration) {
 		often := max(min(e.recheckEvery/10, 15*time.Second), 10*time.Millisecond)
 		wg.Go(func() { tick(ctx, often, func() { e.checkCompany(ctx) }) })
 	}
-	// Its own loop: measuring takes long. A minute apart, so that it is not done all the time while the disk stays low.
-	wg.Go(func() { tick(ctx, time.Minute, func() { e.stopOverLimit(ctx) }) })
+	// Its own loop: measuring takes long.
+	wg.Go(func() { e.watchDisk(ctx) })
 	tick(ctx, every, func() { e.maintain(ctx) })
 }
 

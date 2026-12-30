@@ -44,21 +44,38 @@ type fakeManager struct {
 	programs             int
 	lacks                string // what a start beyond max is refused for, if not capacity
 	usage                map[string]managerapi.Usage
-	measured             int    // Usage calls so far
+	measured             int           // Usage calls so far
+	measuring, most      int           // Usage calls now, and the most at once
+	slow                 time.Duration // what a Usage call takes
+	usageErr             error
 	onStop               func() // called by Stop, with mu held
 }
 
-func (m *fakeManager) Usage(_ context.Context, _ bool, ids ...string) (map[string]managerapi.Usage, error) {
+func (m *fakeManager) Usage(ctx context.Context, ids ...string) (map[string]managerapi.Usage, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.measured++
+	m.measuring++
+	m.most = max(m.most, m.measuring)
+	defer func() { m.measuring-- }()
+	if m.slow > 0 {
+		m.mu.Unlock()
+		select {
+		case <-time.After(m.slow):
+		case <-ctx.Done():
+		}
+		m.mu.Lock()
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	all := map[string]managerapi.Usage{}
 	for _, id := range ids {
 		if u, ok := m.usage[id]; ok {
 			all[id] = u
 		}
 	}
-	return all, m.err
+	return all, cmp.Or(m.usageErr, m.err)
 }
 
 func (m *fakeManager) status(id string) managerapi.Status {

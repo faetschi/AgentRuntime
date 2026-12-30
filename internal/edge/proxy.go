@@ -151,7 +151,7 @@ func (e *edge) unavailable(w http.ResponseWriter, id string, err error) {
 func unavailableMessage(err error) string {
 	var over overLimit
 	if errors.As(err, &over) {
-		return "This instance holds " + gb(over.Used) + " of its " + gb(over.Limit) + " disk limit and the server's disk is almost full, so it can't start. " +
+		return "This instance holds " + over.holds() + " and the server's disk is almost full, so it can't start. " +
 			"Ask your administrator to make space on the server. Then open it and delete files you don't need."
 	}
 	var refused *managerapi.Error

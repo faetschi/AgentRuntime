@@ -80,7 +80,8 @@ func TestVolumeLimit(t *testing.T) {
 	}
 }
 
-// An old volume has no limit of the filesystem's own, so the setting applies to it, and only edge acts on it.
+// An old volume has no limit of the filesystem's own, so the setting applies to it. One with such a limit is measured
+// too, and over it by what it really holds.
 func TestUsage(t *testing.T) {
 	var args []string
 	vol := func(name, id, size string) volume.Volume {
@@ -90,17 +91,23 @@ func TestUsage(t *testing.T) {
 		}
 		return v
 	}
-	m := &manager{config: config{diskLimit: 2000, image: "i"}, docker: fakeDocker(t, map[string]http.HandlerFunc{
+	m := &manager{config: config{diskLimit: 2 << 30, image: "i"}, docker: fakeDocker(t, map[string]http.HandlerFunc{
 		"GET /volumes": func(w http.ResponseWriter, _ *http.Request) {
 			answer(w, http.StatusOK, volume.ListResponse{Volumes: []volume.Volume{
-				vol("ar-v-old", "old", ""), vol("ar-t-old-x1", "old", "1000"),
-				vol("ar-v-new", "new", "1000"), vol("ar-v-other", "other", ""),
+				vol("ar-v-old", "old", ""), vol("ar-t-old-x1", "old", "1073741824"),
+				vol("ar-v-new", "new", "1073741824"), vol("ar-v-other", "other", ""), vol("ar-v-many", "many", "1073741824"),
 			}})
 		},
 		"POST /containers/create": func(w http.ResponseWriter, r *http.Request) {
-			var in struct{ Cmd []string }
+			var in struct {
+				Cmd        []string
+				HostConfig struct{ Memory, MemorySwap, PidsLimit int64 }
+			}
 			json.NewDecoder(r.Body).Decode(&in)
 			args = in.Cmd
+			if h := in.HostConfig; h.Memory <= 0 || h.MemorySwap != h.Memory || h.PidsLimit <= 0 {
+				t.Errorf("no limits for the measuring container: %+v", h)
+			}
 			answer(w, http.StatusCreated, map[string]string{"Id": "c"})
 		},
 		"POST /containers/{id}/start": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
@@ -108,8 +115,9 @@ func TestUsage(t *testing.T) {
 			answer(w, http.StatusOK, map[string]int{"StatusCode": 0})
 		},
 		"GET /containers/{id}/logs": func(w http.ResponseWriter, _ *http.Request) {
-			// What the script prints: a volume with a limit that holds, two without, one not reached in time.
-			out := "ar-v-old 0 3000\nar-t-old-x1 1 500\nar-v-new 1 -1\n"
+			// What the script prints: one without a limit that holds, one with, one that holds more than its limit all the
+			// same, and one not reached in time.
+			out := "ar-v-old 0 3000000000 7\nar-t-old-x1 1 500 8\nar-v-new 1 1073741825 9\nar-v-many 1 -1 -1\n"
 			header := [8]byte{1}
 			binary.BigEndian.PutUint32(header[4:], uint32(len(out)))
 			w.Write(append(header[:], out...))
@@ -117,24 +125,29 @@ func TestUsage(t *testing.T) {
 		"DELETE /containers/{id}": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
 		"GET /containers/json":    func(w http.ResponseWriter, _ *http.Request) { answer(w, http.StatusOK, []any{}) },
 	})}
-	got, err := m.usage(t.Context(), []string{"old", "new"}, true)
+	got, err := m.usage(t.Context(), []string{"old", "new", "many"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"soft", "ar-v-old:0", "ar-t-old-x1:1000", "ar-v-new:1000"}; !slices.Equal(args, want) {
+	if want := []string{"ar-v-old:0", "ar-t-old-x1:1073741824", "ar-v-new:1073741824", "ar-v-many:1073741824"}; !slices.Equal(args, want) {
 		t.Error("measured:", args)
 	}
 	old := managerapi.Usage{
-		Home: managerapi.VolumeUsage{Used: 3000, Limit: 2000},
-		Tmp:  managerapi.VolumeUsage{Used: 500, Limit: 1000, Enforced: true},
+		Home: managerapi.VolumeUsage{Used: 3000000000, Files: 7, Limit: 2 << 30},
+		Tmp:  managerapi.VolumeUsage{Used: 500, Files: 8, Limit: 1 << 30, Enforced: true},
 	}
-	if got["old"] != old || got["new"].Home != (managerapi.VolumeUsage{Used: -1, Limit: 1000, Enforced: true}) || len(got) != 2 {
+	if got["old"] != old || len(got) != 3 ||
+		got["new"].Home != (managerapi.VolumeUsage{Used: 1073741825, Files: 9, Limit: 1 << 30, Enforced: true}) ||
+		got["many"].Home != (managerapi.VolumeUsage{Used: -1, Files: -1, Limit: 1 << 30, Enforced: true}) {
 		t.Errorf("%+v", got)
 	}
 	if v, over := got["old"].Over(); !over || v != old.Home {
 		t.Error("an old volume over the setting is not over its limit")
 	}
-	if _, over := got["new"].Over(); over {
-		t.Error("an enforced one is")
+	if _, over := got["new"].Over(); !over {
+		t.Error("an enforced one that holds more is not")
+	}
+	if _, over := got["many"].Over(); over || !got["many"].Unmeasured() || got["old"].Unmeasured() {
+		t.Error("one not measured:", over)
 	}
 }

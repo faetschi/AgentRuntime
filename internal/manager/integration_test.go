@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -219,30 +221,51 @@ func TestIntegration(t *testing.T) {
 		t.Errorf("/tmp is %s", tmp1)
 	}
 
-	// measuring counts also what the user closed to others, and says whether the server holds the limit
-	sh(an, "mkdir hidden && head -c 5000000 /dev/urandom > hidden/f && chmod 000 hidden; head -c 3000000 /dev/urandom > /tmp/big")
+	// seccomp: a file's owner may not change the project it counts for, and other ioctl commands work
+	if runtime.GOOS == "linux" { // where the manager has the profile
+		if got := sh(an, `perl -e 'open F, "."; for (0x401c5820, 0x40086602, 0x40046602, 0x5401) { $x = "\0" x 64; print ioctl(F, $_, $x) ? 0 : $!+0, " " }'`); got != "1 1 1 25" {
+			t.Errorf("ioctl errors: %q", got)
+		}
+	}
+
+	// measuring counts also what the user closed to others, a file with two names once, and says whether the server
+	// holds the limit
+	files0, err := strconv.ParseInt(sh(an, "find . | wc -l"), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh(an, "mkdir hidden && head -c 5000000 /dev/urandom > hidden/f && ln hidden/f hidden/g && chmod 000 hidden; head -c 3000000 /dev/urandom > /tmp/big")
 	home, err := docker.VolumeInspect(ctx, managerapi.VolumeName(a), client.VolumeInspectOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	quota := home.Volume.Options["size"] != "" // only on XFS with pquota
-	use, err := api.Usage(ctx, false, a, b, c)
+	use, err := api.Usage(ctx, a, b, c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u := use[a]; u.Home.Used < 5e6 || u.Home.Used > 6e6 || u.Tmp.Used < 3e6 || u.Home.Limit != 1<<30 || u.Home.Enforced != quota || u.Tmp.Enforced != quota {
+	if u := use[a]; u.Home.Used < 5e6 || u.Home.Used > 6e6 || u.Home.Files != files0+2 || u.Tmp.Used < 3e6 || u.Home.Limit != 1<<30 || u.Home.Enforced != quota || u.Tmp.Enforced != quota {
 		t.Errorf("use of a: %+v, quota %t", u, quota)
 	}
 	if _, has := use[c]; has || len(use) != 2 {
 		t.Errorf("use: %+v", use)
 	}
-	if use, err = api.Usage(ctx, true, a); err != nil || (use[a].Home.Used == -1) != quota {
-		t.Errorf("only the soft limited: %+v %v", use, err)
+	// Docker limits no number of files. Counting ends with the first one over the limit.
+	sh(an, "mkdir /tmp/many && cd /tmp/many && seq 140000 | xargs touch")
+	if use, err = api.Usage(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if v, over := use[a].Over(); !over || v != use[a].Tmp || v.Files != 1<<30/managerapi.BytesPerFile+1 {
+		t.Errorf("too many files: %+v", use)
+	}
+	// a volume that can't be looked at
+	if got, err := m.measure(ctx, []string{"none:1000"}, nil); err != nil || got != "none 0 -1 -1\n" {
+		t.Errorf("measuring nothing: %q %v", got, err)
 	}
 	if left, err := docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelMeasure)}); err != nil || len(left.Items) != 0 {
 		t.Error("a measuring container is left:", err)
 	}
-	sh(an, "chmod 700 hidden && rm -rf hidden /tmp/big")
+	sh(an, "chmod 700 hidden && rm -rf hidden /tmp/big /tmp/many")
 
 	// isolation
 	an4, bn4 := managerapi.NetworkName(a), managerapi.NetworkName(b)
@@ -464,6 +487,10 @@ func TestIntegration(t *testing.T) {
 	if err := api.Restore(ctx, a, saved.File); err != nil {
 		t.Fatal(err)
 	}
+	// also on a filesystem that can't reserve space
+	if err := m.helper(ctx, a, restoring, "fallocate() { return 1; }\n"+restoreScript, saved.File); err != nil {
+		t.Error("restore without fallocate:", err)
+	}
 	if s, _ := api.Status(ctx, a); s.State != managerapi.Stopped {
 		t.Errorf("running after restore: %+v", s)
 	}
@@ -514,7 +541,7 @@ func TestIntegration(t *testing.T) {
 		}
 		leftOver(1)
 	}
-	if use, err := api.Usage(ctx, false, a); err != nil || !use[a].Busy {
+	if use, err := api.Usage(ctx, a); err != nil || !use[a].Busy {
 		t.Errorf("a half restored instance is not busy: %+v %v", use, err)
 	}
 	for range 2 {

@@ -19,6 +19,7 @@ var _ = template.Must(pages.Parse(`
 {{define "overview"}}{{template "admin"}}
 <h1>Overview</h1>
 {{with .Disk}}<p class="warn" role="alert">{{.}}</p>{{end}}
+{{with .Unmeasured}}<p class="warn" role="alert">These running instances could not be measured, so they are not stopped if they are over their disk limit: {{range .}}<a class="item" href="/admin/instances/{{.}}">{{.}}</a> {{end}}</p>{{end}}
 <dl>
 <div><dt>People</dt><dd>{{.People}}{{with .Disabled}} <small>{{.}} disabled</small>{{end}}</dd></div>
 <div><dt>Instances running</dt><dd>{{.Running}} <small>at most {{.Limit}}{{with .Unknown}}, {{.}} unknown{{end}}</small></dd></div>

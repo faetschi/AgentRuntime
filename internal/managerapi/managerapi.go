@@ -59,6 +59,21 @@ type Limits struct {
 	// DiskFree and DiskTotal are bytes of the disk all data is on, both 0 when not known.
 	DiskFree  int64 `json:"diskFree"`
 	DiskTotal int64 `json:"diskTotal"`
+	// FilesFree and FilesTotal are how many files that disk can hold, both 0 when not known or not limited (btrfs).
+	// XFS makes room for files as needed, so there the total shrinks with the free space.
+	FilesFree  int64 `json:"filesFree"`
+	FilesTotal int64 `json:"filesTotal"`
+}
+
+// BytesPerFile turns a limit in bytes into one for the number of files, which Docker can't set, and a level of free
+// bytes into one of free files. Real files take more on average: 10 KB in node_modules, 14 to 17 KB for Go, Python and
+// all of the instance image. So normal work reaches its limit in bytes first.
+const BytesPerFile = 8 << 10
+
+// Low reports whether less than one part in so many of the disk is free, in bytes or files, and less than most bytes.
+func (l Limits) Low(parts, most int64) bool {
+	return l.DiskTotal > 0 && l.DiskFree < min(l.DiskTotal/parts, most) ||
+		l.FilesTotal > 0 && l.FilesFree < min(l.FilesTotal/parts, most/BytesPerFile)
 }
 
 // Usage is how much of the disk an instance takes.
@@ -71,26 +86,39 @@ type Usage struct {
 
 // VolumeUsage is one of an instance's volumes.
 type VolumeUsage struct {
-	// Used is in bytes, -1 when not measured, and 0 when there is no such volume.
-	Used int64 `json:"used"`
+	// Used is in bytes, and Files counts files and folders. Both are -1 when not measured, and 0 when there is no such
+	// volume. Counting ends with the first file over the limit, so then there may be more of both.
+	Used  int64 `json:"used"`
+	Files int64 `json:"files"`
 	// Limit is in bytes, 0 when there is none.
 	Limit int64 `json:"limit"`
 	// Enforced means the filesystem itself stops writes at Limit.
 	Enforced bool `json:"enforced"`
 }
 
-// Over returns the volume that holds more than its limit, which only one that is not enforced can.
-func (u Usage) Over() (VolumeUsage, bool) {
-	for _, v := range []VolumeUsage{u.Home, u.Tmp} {
-		if !v.Enforced && v.Limit > 0 && v.Used > v.Limit {
-			return v, true
-		}
+// FileLimit is how many files the volume may hold.
+func (v VolumeUsage) FileLimit() int64 { return v.Limit / BytesPerFile }
+
+// Share is how much of its limit the volume takes, in bytes or in files, whichever is more: 1 is all of it.
+func (v VolumeUsage) Share() float64 {
+	if v.Limit == 0 {
+		return 0
 	}
-	return VolumeUsage{}, false
+	return float64(max(v.Used, v.Files*BytesPerFile)) / float64(v.Limit)
 }
 
-// Size is all that was measured.
-func (u Usage) Size() int64 { return max(u.Home.Used, 0) + max(u.Tmp.Used, 0) }
+// Over returns the volume that takes the larger share of its limit, and whether it is over it. An enforced one can be
+// too: the filesystem does not limit the number of files, and counts only what it still takes for the instance's.
+func (u Usage) Over() (VolumeUsage, bool) {
+	v := u.Home
+	if u.Tmp.Share() > v.Share() {
+		v = u.Tmp
+	}
+	return v, v.Share() > 1
+}
+
+// Unmeasured reports whether the instance may hold more than is known.
+func (u Usage) Unmeasured() bool { return u.Home.Used < 0 || u.Tmp.Used < 0 }
 
 // Error codes.
 const (
@@ -150,13 +178,9 @@ func (c *Client) Limits(ctx context.Context) (Limits, error) {
 }
 
 // Usage measures the volumes of these instances, those that have any. It reads every file, so it takes a while, and
-// takes no instance's turn. With soft it leaves out the volumes the filesystem limits itself.
-func (c *Client) Usage(ctx context.Context, soft bool, ids ...string) (map[string]Usage, error) {
-	q := url.Values{"id": ids}
-	if soft {
-		q.Set("soft", "1")
-	}
-	return call[map[string]Usage](ctx, c, http.MethodGet, "/v1/usage?"+q.Encode(), nil)
+// takes no instance's turn.
+func (c *Client) Usage(ctx context.Context, ids ...string) (map[string]Usage, error) {
+	return call[map[string]Usage](ctx, c, http.MethodGet, "/v1/usage?"+url.Values{"id": ids}.Encode(), nil)
 }
 
 // Remove deletes the instance's container, network and temporary files. Its data stays.
