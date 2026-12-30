@@ -196,7 +196,7 @@ func (a *admin) overview() {
 	if l, err := a.manager.Limits(ctx); err == nil {
 		limit = strconv.Itoa(l.MaxRunning)
 		// Before the manager refuses starts, at half of this.
-		if l.DiskTotal > 0 && l.DiskFree < min(l.DiskTotal/10, 10<<30) {
+		if diskLow(l) {
 			disk = fmt.Sprintf("The disk is nearly full: %d of %d GB are free.", l.DiskFree>>30, l.DiskTotal>>30)
 		}
 	} else {
@@ -424,6 +424,46 @@ type instanceRow struct {
 	store.Instance
 	State, Key string
 	Members    []store.Membership
+	Disk       diskRow
+}
+
+// diskRow is an instance's disk use, its limit and who enforces that, in words.
+type diskRow struct{ Use, Limit, Enforced string }
+
+func diskText(all map[string]managerapi.Usage, at time.Time, id string) diskRow {
+	u, ok := all[id]
+	switch {
+	case at.IsZero():
+		return diskRow{Use: "not measured yet"}
+	case !ok:
+		return diskRow{Use: "no data"}
+	}
+	size := func(v managerapi.VolumeUsage) string {
+		if v.Used < 0 {
+			return "unknown (too many files)"
+		}
+		return gb(v.Used)
+	}
+	row := diskRow{Use: size(u.Home) + ", /tmp " + size(u.Tmp), Limit: "none"}
+	if u.Home.Limit > 0 {
+		row.Limit, row.Enforced = gb(u.Home.Limit)+" each", "not enforced: stopped only when the disk is low"
+		if u.Home.Enforced {
+			row.Enforced = "enforced by the server"
+		}
+	}
+	return row
+}
+
+// measuredAgo says how old the sizes are.
+func measuredAgo(at time.Time) string {
+	switch age := time.Since(at); {
+	case at.IsZero():
+		return "Disk use is being measured. Reload to see it."
+	case age < 2*time.Minute:
+		return "Disk use measured just now."
+	default:
+		return fmt.Sprintf("Disk use measured %d minutes ago. Reload to see a newer value.", int(age.Minutes()))
+	}
 }
 
 // keyName is the key an instance uses, as the listing has it.
@@ -468,11 +508,12 @@ func (a *admin) instanceList() {
 	}
 	states := a.states(a.r.Context(), instances)
 	listing, keyErr := a.listKeys()
+	sizes, at := a.sizes(instances)
 	rows := make([]instanceRow, len(instances))
 	for n, i := range instances {
-		rows[n] = instanceRow{i, states[i.ID], keyName(listing, keyErr, i.ID), membersOf(memberships, i.ID)}
+		rows[n] = instanceRow{i, states[i.ID], keyName(listing, keyErr, i.ID), membersOf(memberships, i.ID), diskText(sizes, at, i.ID)}
 	}
-	a.page(http.StatusOK, "instances", data{"Rows": rows})
+	a.page(http.StatusOK, "instances", data{"Rows": rows, "Measured": measuredAgo(at)})
 }
 
 func (a *admin) newInstance(status int, message string) {
@@ -517,7 +558,9 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 		return
 	}
 	listing, keyErr := a.listKeys()
-	row := instanceRow{instances[n], a.states(a.r.Context(), instances[n:n+1])[id], keyName(listing, keyErr, id), membersOf(memberships, id)}
+	sizes, at := a.sizes(instances) // all of them: the measurement is shared with the list
+	row := instanceRow{instances[n], a.states(a.r.Context(), instances[n:n+1])[id], keyName(listing, keyErr, id), membersOf(memberships, id),
+		diskText(sizes, at, id)}
 	others := slices.DeleteFunc(users, func(u store.User) bool {
 		return slices.ContainsFunc(row.Members, func(m store.Membership) bool { return m.User == u.Name })
 	})
@@ -526,7 +569,7 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 		name = a.r.PostForm.Get("name")
 	}
 	a.page(status, "instance", data{"I": row, "Name": name, "Jobs": jobs, "Busy": busy, "Others": others,
-		"Keys": listing.Keys, "KeysDown": keyErr != nil, "Err": errs})
+		"Keys": listing.Keys, "KeysDown": keyErr != nil, "Err": errs, "Measured": measuredAgo(at)})
 }
 
 func (a *admin) instanceError(status int, form, message string) {

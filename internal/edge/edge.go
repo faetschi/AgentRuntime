@@ -33,6 +33,7 @@ type manager interface {
 	Backup(ctx context.Context, id string) (managerapi.BackupFile, error)
 	Remove(ctx context.Context, id string) error
 	Limits(ctx context.Context) (managerapi.Limits, error)
+	Usage(ctx context.Context, soft bool, ids ...string) (map[string]managerapi.Usage, error)
 	List(ctx context.Context) (map[string]managerapi.Status, error)
 }
 
@@ -71,6 +72,7 @@ type edge struct {
 	clients   clients
 	hashing   chan struct{} // bounds concurrent password checks
 	jobs      jobs
+	disk      diskSizes
 }
 
 func Run(ctx context.Context) error {
