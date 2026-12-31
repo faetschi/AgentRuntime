@@ -2,7 +2,6 @@ package edge
 
 import (
 	"crypto/rand"
-	_ "embed"
 	"html/template"
 	"io"
 	"log/slog"
@@ -16,28 +15,7 @@ import (
 	"github.com/faetschi/agentruntime/internal/store"
 )
 
-//go:embed style.css
-var style string
-
-// The policy allows no style attributes and no images but those drawn here.
-var pages = template.Must(template.New("").Parse(`
-{{define "head"}}<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>{{with .}}{{.}} – {{end}}AgentRuntime</title>
-<link rel="stylesheet" href="/_agentruntime/style.css">{{end}}
-
-{{define "brand"}}<svg class="mark" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="1" width="20" height="20" rx="4"/><circle cx="7" cy="7" r="2.6" class="lit"/><circle cx="15" cy="7" r="2.6" class="lit"/><circle cx="7" cy="15" r="2.6" class="lit"/><circle cx="15" cy="15" r="2.6"/></svg>AgentRuntime{{end}}
-
-{{define "state"}}<span class="state {{.}}">{{if eq . "running"}}Running{{else if eq . "stopped"}}Stopped{{else}}State unknown{{end}}</span>{{end}}
-
-{{define "gate"}}{{template "head" .}}
-<body class="gate">
-<main>
-<p class="brand">{{template "brand"}}</p>{{end}}
-
+var _ = template.Must(pages.Parse(`
 {{define "login"}}{{template "gate" "Log in"}}
 <h1>Log in</h1>
 <p class="lead">Your company's workspaces for people and AI agents.</p>
@@ -53,7 +31,7 @@ var pages = template.Must(template.New("").Parse(`
 
 {{define "list"}}{{template "head" "My instances"}}
 <body class="portal">
-<header class="bar-top"><p class="brand">{{template "brand"}}</p>
+<header class="bar-top">{{template "brand"}}
 {{if .Admin}}<a href="/admin">Admin</a>{{end}}
 <form method="post" action="/logout"><button class="quiet">Log out</button></form></header>
 <main>
@@ -67,11 +45,9 @@ var pages = template.Must(template.New("").Parse(`
 
 {{define "starting"}}{{template "head" "Starting"}}
 {{if .}}<meta http-equiv="refresh" content="2;url={{.}}">{{else}}<meta http-equiv="refresh" content="2">{{end}}
-<body class="gate">
-<main>
-<p class="brand">{{template "brand"}}</p>
+{{template "gatebody"}}
 <h1>Starting the instance…</h1>
-<p role="status"><span class="state busy">Starting</span></p>
+<p role="status">{{template "lamp" (lamp "busy" "Starting")}}</p>
 <p>This usually takes a moment, and longer after an update. This page goes on by itself.</p>{{end}}
 
 {{define "enter"}}{{template "gate" "Opening"}}
