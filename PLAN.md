@@ -252,6 +252,8 @@ Then: start, stop, backup and restore, and RAM measurements.
 
 Claude Code or Codex, gVisor or Kata, several hosts, native Pi Roam desktop apps.
 
+Ideas that are not decided: [TODO.md](TODO.md).
+
 ---
 
 ## 11. Repository layout
