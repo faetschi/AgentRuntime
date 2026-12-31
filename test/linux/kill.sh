@@ -48,16 +48,16 @@ good=$(ls "$backups" | grep 'tar.gz$' | tail -1)
 echo "--- during a restore, while unpacking"
 echo changed >"$(files_of it)/kill/f1"
 changed=$(sum)
-old=$(volumes_of it)
-new_home() { docker volume inspect -f '{{.Mountpoint}}' "$(volumes_of it | grep -v "^$old\$")"; }
+home=$(volumes_of it)
+new_home() { docker volume inspect -f '{{.Mountpoint}}' "$(volumes_of it | grep -v "^$home$")"; }
 ar instance restore it "$good" >/root/cmd.log 2>&1 &
 check "unpacking" spin '[ -s "$(new_home)/kill/big" ]'
 kill_manager
 check "the containers can be pruned" docker container prune -f
 wait
 recovered
-[ "$(volumes_of it)" = "$old" ] && [ "$(sum)" = "$changed" ] && echo "PASS  data unchanged" ||
-	{ echo "FAIL  data changed: $old, now $(volumes_of it), $(cat "$(files_of it)/kill/f1"), the command said: $(cat /root/cmd.log)"; FAILED=1; }
+[ "$(volumes_of it)" = "$home" ] && [ "$(sum)" = "$changed" ] && echo "PASS  data unchanged" ||
+	{ echo "FAIL  data changed: $home, now $(volumes_of it), $(cat "$(files_of it)/kill/f1"), the command said: $(cat /root/cmd.log)"; FAILED=1; }
 
 echo "--- during a restore, while the old data is removed"
 (cd "$(files_of it)" && mkdir many && seq 1 300000 | sed 's/^/many\/f/' | xargs touch) # so that it takes a while
@@ -66,7 +66,7 @@ check "removing" spin "docker ps --format '{{.Names}}' | grep -q ar-rm-" 20000
 kill_manager
 wait
 recovered
-[ "$(volumes_of it)" != "$old" ] && [ "$(sum)" = "$before" ] && echo "PASS  restored data is complete" || { echo "FAIL  restored data differs"; FAILED=1; }
+[ "$(volumes_of it)" != "$home" ] && [ "$(sum)" = "$before" ] && echo "PASS  restored data is complete" || { echo "FAIL  restored data differs"; FAILED=1; }
 check "the instance opens" open_instance it /root/alice.jar
 
 echo "--- a removal of the data"
