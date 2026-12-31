@@ -758,7 +758,7 @@ go test -tags integration ./internal/manager/               # needs Docker
 go test -tags e2e -count=1 -timeout 40m -v ./test/e2e       # whole system, about 6 minutes
 ```
 
-They need Go (Ubuntu 24.04's `golang-go` fetches the right version itself). The last two refuse to run while AgentRuntime is running on the same machine, so run them one after the other. **Never run them on a server that already holds data.**
+They need Go (Ubuntu 24.04's `golang-go` fetches the right version itself). The last two refuse to run while AgentRuntime is running on the same machine, so run them one after the other. **Never run them on a server that already holds data.** GitHub Actions runs them on every pull request, and `test/linux/run.sh` every night (`.github/workflows`).
 
 ## Remove everything
 
