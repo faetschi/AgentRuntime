@@ -51,6 +51,7 @@ echo "$name $enforced ${counted:--1 -1}"' sh`
 
 // volumes returns the home and the /tmp of these instances, for each that has any.
 func (m *manager) volumes(ctx context.Context, ids []string) (map[string][2]*volume.Volume, error) {
+	discards := m.discards.all()
 	list, err := m.docker.VolumeList(ctx, client.VolumeListOptions{Filters: make(client.Filters).Add("label", labelInstance)})
 	if err != nil {
 		return nil, err
@@ -62,7 +63,7 @@ func (m *manager) volumes(ctx context.Context, ids []string) (map[string][2]*vol
 		switch {
 		case !slices.Contains(ids, id):
 			continue
-		case m.discards.has(v.Name):
+		case slices.Contains(discards, v.Name):
 			continue
 		case !isTmp(id, v):
 			of[0] = &v

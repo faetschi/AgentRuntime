@@ -41,6 +41,7 @@ type server struct {
 	kept       []byte
 	hang       bool // a restore does not end
 	last       *manager
+	listed     func() // runs once, after Docker looked at the volumes and before its answer arrives
 	managers   int
 }
 
@@ -129,6 +130,10 @@ func (s *server) handler() http.Handler {
 			if labels := map[string]string{labelInstance: "it"}; name != "backups" && labelled(r, labels) {
 				list.Volumes = append(list.Volumes, volume.Volume{Name: name, Labels: labels, Mountpoint: name})
 			}
+		}
+		if f := s.listed; f != nil {
+			s.listed = nil
+			f()
 		}
 		answer(w, http.StatusOK, list)
 	})
@@ -339,9 +344,11 @@ func TestCutOffAnywhere(t *testing.T) {
 					t.Errorf("%s cut off at call %d (after it %t), which said %v: %q", name, n, after, err, got)
 				}
 				var want []string
+				s.mu.Lock()
 				if _, there := s.containers["ar-i-it"]; there {
 					want = append(want, "ar-t-it-1")
 				}
+				s.mu.Unlock()
 				if got != "none" {
 					want = append(want, "ar-v-it")
 				}
@@ -353,6 +360,26 @@ func TestCutOffAnywhere(t *testing.T) {
 					break
 				}
 			}
+		}
+	}
+}
+
+// The background may finish removing the old home at any moment, also while a call is looking for the home. It is not
+// one of two homes then, nor the only one after a removal: Docker would make it again, without a label.
+func TestOldHomeGoesMeanwhile(t *testing.T) {
+	for content, home := range map[string]string{"new": "ar-v-it--new", "none": ""} {
+		s := newServer(t)
+		m := s.manager()
+		must(t, m.discards.change("", "ar-v-it"))
+		if home != "" {
+			s.volumes[home] = content
+		}
+		s.listed = func() {
+			delete(s.volumes, "ar-v-it")
+			must(t, m.discards.change("ar-v-it"))
+		}
+		if got, err := m.home(t.Context(), "it"); got != home || err != nil {
+			t.Errorf("%s: home %q, %v", content, got, err)
 		}
 	}
 }

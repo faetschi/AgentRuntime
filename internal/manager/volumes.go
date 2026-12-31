@@ -94,11 +94,15 @@ func (d *discards) load(volumes []volume.Volume, instances []container.Summary) 
 	return false, nil
 }
 
-func (d *discards) has(name string) bool {
+// all is the list as it is now. Who looks for homes takes it before asking Docker for the volumes: the background removes
+// a volume first and its name after that, so one that is gone meanwhile would else be taken for a home.
+func (d *discards) all() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return slices.Contains(d.names, name)
+	return d.names // replaced as a whole, never changed
 }
+
+func (d *discards) has(name string) bool { return slices.Contains(d.all(), name) }
 
 // change takes keep from the list and adds the others, in one step.
 func (d *discards) change(keep string, discard ...string) error {
@@ -161,10 +165,11 @@ func (m *manager) instanceVolumes(ctx context.Context, id string) ([]volume.Volu
 
 // homes names the volumes that may hold the instance's data.
 func (m *manager) homes(ctx context.Context, id string) ([]string, error) {
+	discards := m.discards.all()
 	volumes, err := m.instanceVolumes(ctx, id)
 	var names []string
 	for _, v := range volumes {
-		if !isTmp(id, v) && !m.discards.has(v.Name) {
+		if !isTmp(id, v) && !slices.Contains(discards, v.Name) {
 			names = append(names, v.Name)
 		}
 	}
