@@ -118,6 +118,7 @@ func TestStartingPage(t *testing.T) {
 	v.want(v.do("GET", host, "/open/it", ""), 200) // the login page
 	close(hold)
 	eventually(t, func() bool { return strings.Contains(text(get(ann)), `name="t"`) })
+	v.e.startWait = time.Minute // the ticket below is a new start, which must not show the starting page
 	if n := v.manager.count(&v.manager.ensures); n != 1 {
 		t.Fatal("starts:", n)
 	}
@@ -126,6 +127,7 @@ func TestStartingPage(t *testing.T) {
 	session := res.Cookies()[0].Value
 
 	// A page visit to a stopped instance shows the same, and its refresh goes on to the instance.
+	v.e.startWait = 30 * time.Millisecond
 	v.manager.set(func() { delete(v.manager.running, "it"); v.manager.startHold = make(chan struct{}) })
 	v.e.forget("it")
 	for range 3 {
@@ -136,6 +138,7 @@ func TestStartingPage(t *testing.T) {
 	}
 	v.want(v.get(it, stylePath, session), 200)
 	v.manager.set(func() { close(v.manager.startHold) })
+	v.e.startWait = time.Minute
 	eventually(t, func() bool { return text(v.get(it, "/", session, navigate)) == "from instance" })
 	if n := v.manager.count(&v.manager.ensures); n != 2 {
 		t.Fatal("starts:", n)
@@ -168,8 +171,10 @@ func TestStartFails(t *testing.T) {
 // The workers of an instance can't be read: it is stopped after several idle periods, not the first.
 func TestIdleStopUnreadWorkers(t *testing.T) {
 	v := setup(t, idle(300*time.Millisecond))
-	v.manager.set(func() { v.manager.workers = -1; v.manager.running["it"] = "x" })
+	// The watcher may have seen it before start, and the idle time counts from then.
 	start := time.Now()
+	v.e.touch(v.e.instance("it"))
+	v.manager.set(func() { v.manager.workers = -1; v.manager.running["it"] = "x" })
 	eventually(t, func() bool { return v.manager.count(&v.manager.stops) == 1 })
 	if took := time.Since(start); took < 2*v.e.idle {
 		t.Fatal("stopped at once:", took)

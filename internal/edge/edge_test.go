@@ -8,15 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,6 +225,9 @@ type env struct {
 	db      *store.Store
 	manager *fakeManager
 	url     string
+	ahead   atomic.Int64 // how far the store's clock is ahead
+	// stopWatcher ends edge's background work, for a test that it would disturb.
+	stopWatcher func()
 
 	mu       sync.Mutex
 	last     *http.Request // the last proxied request the backend saw
@@ -236,6 +243,8 @@ func setup(t *testing.T, change ...func(*config)) *env {
 	}
 	t.Cleanup(func() { db.Close() })
 	v := &env{t: t, db: db, manager: &fakeManager{running: map[string]string{}}}
+	// Set now: the watcher reads the clock, so a test moves v.ahead and does not replace it.
+	db.Now = func() time.Time { return time.Now().Add(time.Duration(v.ahead.Load())) }
 
 	backend := httptest.NewServer(http.HandlerFunc(v.backend))
 	t.Cleanup(backend.Close)
@@ -247,6 +256,7 @@ func setup(t *testing.T, change ...func(*config)) *env {
 		f(&c)
 	}
 	v.e = newEdge(c)
+	v.e.startWait = time.Minute // a slow machine must not get the starting page; tests about it set their own
 	front := httptest.NewServer(v.e)
 	t.Cleanup(front.Close)
 	v.url = front.URL
@@ -261,6 +271,18 @@ func setup(t *testing.T, change ...func(*config)) *env {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); v.e.watch(ctx, 50*time.Millisecond) }()
+	v.stopWatcher = func() {
+		cancel()
+		<-done
+		v.e.mu.Lock()
+		all := slices.Collect(maps.Values(v.e.instances))
+		v.e.mu.Unlock()
+		// The watcher took these locks before it ended, and what it began may still hold them.
+		for _, i := range all {
+			i.mu.Lock()
+			i.mu.Unlock()
+		}
+	}
 	t.Cleanup(func() {
 		cancel()
 		<-done
@@ -467,7 +489,7 @@ func TestTickets(t *testing.T) {
 	}
 
 	ticket = v.ticket(ann, "it")
-	v.db.Now = func() time.Time { return time.Now().Add(61 * time.Second) }
+	v.ahead.Store(int64(61 * time.Second))
 	if len(enter(it, ticket).Cookies()) != 0 {
 		t.Fatal("expired ticket worked")
 	}
@@ -503,13 +525,31 @@ func TestLoginFailures(t *testing.T) {
 	if s1 != 401 || s2 != 401 || s3 != 401 || b1 != b2 || b1 != b3 {
 		t.Fatal("failures differ", s1, s2, s3)
 	}
-	for range 4 {
+	for range 3 {
 		try("ann", "wrong wrong wrong")
 	}
+	next := func(set ...time.Time) time.Time {
+		v.e.throttle.mu.Lock()
+		defer v.e.throttle.mu.Unlock()
+		for _, at := range set {
+			v.e.throttle.names["ann"].next = at
+		}
+		return v.e.throttle.names["ann"].next
+	}
+	before := time.Now()
+	try("ann", "wrong wrong wrong") // the fifth failure
+	if at := next(); at.Before(before.Add(time.Second)) || at.After(time.Now().Add(time.Second)) {
+		t.Fatal("wait:", at.Sub(before))
+	}
+	// The wait is moved, not slept through: it could end before a slow machine's next attempt arrives.
+	held := next(time.Now().Add(time.Hour))
 	if s, _ := try("ann", password); s != 429 {
 		t.Fatal("not slowed down:", s)
 	}
-	time.Sleep(1100 * time.Millisecond) // the refused attempt did not extend the wait
+	if !next().Equal(held) {
+		t.Fatal("the refused attempt extended the wait")
+	}
+	next(time.Now()) // the wait is over
 	if s, _ := try("ann", password); s != 303 {
 		t.Fatal("locked out:", s)
 	}
@@ -603,10 +643,10 @@ func TestRevocationClosesConnections(t *testing.T) {
 			v := setup(t)
 			session := v.enter(v.login("ann"), "it")
 			c, r := v.upgrade(session)
-			start := time.Now()
 			v.must(revoke(v.db))
-			c.SetDeadline(start.Add(2 * time.Second))
-			if _, err := r.ReadByte(); err == nil || errors.Is(err, context.DeadlineExceeded) || time.Since(start) >= 2*time.Second {
+			// Nothing else would close it, so the limit only has to end a failing test.
+			c.SetDeadline(time.Now().Add(30 * time.Second))
+			if _, err := r.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatal("still open:", err)
 			}
 			if res := v.get(it, "/", session); res.StatusCode != 401 && res.StatusCode != 503 {
@@ -657,8 +697,6 @@ func TestSync(t *testing.T) {
 
 func TestOnlyPageVisitsWake(t *testing.T) {
 	v := setup(t)
-	// A start slower than this answers 200 with the starting page, and the next visit would join it.
-	v.e.startWait = time.Minute
 	session := v.enter(v.login("ann"), "it")
 	v.manager.set(func() { delete(v.manager.running, "it") })
 	// Not forget: that does nothing while the watcher holds the lock.
@@ -687,7 +725,7 @@ func idle(d time.Duration) func(*config) { return func(c *config) { c.idle = d }
 
 func eventually(t *testing.T, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("never happened")
 		}
@@ -709,8 +747,11 @@ func TestIdleStop(t *testing.T) {
 	v.manager.set(func() { v.manager.running["legal"] = "earlier" })
 	stays("keep_running")
 
+	// Kept while it is opened: a slow machine could take longer than the idle time to connect.
+	v.must(v.db.SetKeepRunning("it", true))
 	session := v.enter(v.login("ann"), "it")
 	c, _ := v.upgrade(session)
+	v.must(v.db.SetKeepRunning("it", false))
 	stays("a connection is open")
 
 	v.manager.set(func() { v.manager.workers = 1 })
@@ -773,6 +814,7 @@ func TestRoomForTheNext(t *testing.T) {
 		return ok
 	}
 	open := func() error { return v.e.admit(t.Context(), "it", true) }
+	v.stopWatcher() // it holds an instance's lock now and then, and making room skips a locked one
 
 	reset("kept", "legal", "ops", "fresh")
 	unusedFor("kept", 40*time.Minute)
