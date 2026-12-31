@@ -18,8 +18,11 @@ end() {
 trap 'end "the run was cut off"' HUP INT TERM
 
 cd "$(dirname "$0")/.." && [ -f .env ] || end "no .env in the folder above this script"
-mkdir -p "$to" && chmod 700 "$to" && to=$(cd "$to" && pwd) || end "can't use the folder for the backups"
-exec 9<"$to" && flock -n 9 || end "another backup is running"
+case $days in *[!0-9]*) end "BACKUP_DAYS is not a number" ;; esac
+exec 9<.env && flock -n 9 || end "another backup is running"
+# A chosen folder must exist: on a disk that is not mounted it does not, and making it would fill the system disk.
+[ -n "${BACKUP_DIR:-}" ] || mkdir -p "$to"
+chmod 700 "$to" && to=$(cd "$to" && pwd) || end "there is no folder $to, or its disk is not mounted"
 echo "$(date -u +%FT%TZ) backup to $to"
 
 # Our own image: it is here already, also without internet.
@@ -37,32 +40,41 @@ rm -f "$to"/*.tmp
 
 # Read by the shell in the container. A file gets its name only when it is whole, was read to its end and is on the disk.
 lib='umask 077
-good() { tar -tzf "$1" >/dev/null 2>&1; }
+set -o pipefail
+# gzip finds what is cut off or damaged, the zeros every tar ends with say that tar was done. Not "tar -t": the one here
+# stops at files with holes, which GNU tar in the manager packs in its own way.
+head -c 1024 /dev/zero >/tmp/end
+good() { gzip -dc "$1" 2>/dev/null | tail -c 1024 | cmp -s - /tmp/end; }
 finish() { good "$1.tmp" && sync && mv "$1.tmp" "$1" && sync; }
 '
 
 # save <name> <container that writes there> <docker run options>: what is in /from, while that container is paused.
 # Paused and not stopped: people only wait, a reboot starts it again, and SQLite's files are as after a power cut,
 # which it is made for. In a shell of its own that goes on to the unpause when this script is killed.
+# The copy gets its name only if that container was held until it was done.
 save() (
 	trap '' HUP INT TERM
 	name=$1 writer=$2
 	shift 2
 	state() { docker inspect -f "{{.State.$1}}" "$writer" 2>/dev/null; }
+	held() { [ "$(state Running)" != true ] || [ "$(state Paused)" = true ]; }
 	docker pause "$writer" >/dev/null 2>&1
-	[ "$(state Running)" != true ] || [ "$(state Paused)" = true ] &&
-		inside "$@" --entrypoint sh "$image" -c "$lib"'tar -C /from -czf "/to/$1.tmp" . && finish "/to/$1" || { rm -f "/to/$1.tmp"; exit 1; }' sh "$name-$now.tar.gz"
+	held && inside "$@" --entrypoint sh "$image" -c 'umask 077; tar -C /from -czf "/to/$1.tmp" .' sh "$name-$now.tar.gz" && held
 	saved=$?
+	[ $saved = 0 ] || docker rm -f agentruntime-backup >/dev/null 2>&1 # it goes on copying if only its client died
 	docker unpause "$writer" >/dev/null 2>&1
-	[ "$(state Paused)" != true ] || { echo "$writer is still paused: docker unpause $writer" >&2; exit 1; }
-	exit $saved
+	[ "$(state Paused)" != true ] || { echo "$writer is still paused: docker unpause $writer" >&2; saved=1; }
+	[ $saved = 0 ] && inside --entrypoint sh "$image" -c "$lib"'finish "/to/$1"' sh "$name-$now.tar.gz" && exit
+	rm -f "${to:?}/${name:?}-${now:?}.tar.gz.tmp"
+	exit 1
 )
 
 # No instance's ID begins with "_".
 save _server agentruntime-edge -v agentruntime_data:/from/data:ro -v agentruntime_keys:/from/keys:ro \
 	-v agentruntime_caddy-data:/from/caddy:ro -v "$PWD/.env:/from/env:ro" ||
 	lost "the database, AI keys, .env and Caddy's certificates"
-if docker volume inspect agentruntime_gateway-data >/dev/null 2>&1; then
+gateway=$(docker volume ls -q -f 'name=^agentruntime_gateway-data$') || lost "the AI gateway"
+if [ -n "$gateway" ]; then
 	save _gateway agentruntime-gateway -v agentruntime_gateway-data:/from/gateway:ro || lost "the AI gateway"
 fi
 
@@ -70,7 +82,9 @@ fi
 list=$(docker exec agentruntime-edge agentruntime instance list) || lost "the list of instances"
 files=
 for id in $(echo "$list" | awk 'NR > 1 { print $1 }'); do
-	if [ -z "$(docker volume ls -q -f "label=agentruntime.instance=$id" -f name=ar-v-)" ]; then
+	if ! home=$(docker volume ls -q -f "label=agentruntime.instance=$id" -f name=ar-v-); then
+		lost "instance $id"
+	elif [ -z "$home" ]; then
 		echo "$id: never opened, nothing to save"
 	elif file=$(docker exec agentruntime-edge agentruntime instance backup "$id"); then
 		files="$files $file"
@@ -78,19 +92,26 @@ for id in $(echo "$list" | awk 'NR > 1 { print $1 }'); do
 		lost "instance $id"
 	fi
 done
-inside -v "$volume:/from" --entrypoint sh "$image" -c "$lib"'
+# A file from the future, made while the clock was wrong, would be the newest for ever: it is named, and never counts as newer.
+future=$(inside -v "$volume:/from" --entrypoint sh "$image" -c "$lib"'
 for f in /from/*.tar.gz; do
 	t=/to/${f##*/}
 	[ -e "$t" ] || [ ! -e "$f" ] || { cp -p "$f" "$t.tmp" && finish "$t"; } || { rm -f "$t.tmp"; echo "damaged or not copied: ${f##*/}" >&2; }
 done
+now=$(date -u +%Y%m%dT%H%M%S.999Z)
+future() { t=${1##*-}; [ "${t%.tar.gz}" \> "$now" ]; }
 for d in /to /from; do
+	for f in "$d"/*-????????T??????.???Z.tar.gz; do
+		if [ -e "$f" ] && future "$f"; then echo "${f##*/}"; fi
+	done
 	for f in $(find "$d" -maxdepth 1 -name "*-????????T??????.???Z.tar.gz" -mtime "+$1"); do
 		for newer in $(ls -r "${f%-*}"-????????T??????.???Z.tar.gz); do
 			[ "$newer" != "$f" ] || break
-			if good "$newer"; then rm -f "$f"; break; fi
+			if ! future "$newer" && good "$newer"; then rm -f "$f"; break; fi
 		done
 	done
-done' sh "$days" || lost "the copies of the instances"
+done' sh "$days") || lost "the copies of the instances"
+[ -z "$future" ] || lost "these have a time in the future, give them the right one in $to and in the volume $volume: $(echo "$future" | sort -u | tr '\n' ' ')"
 for file in $files; do
 	[ -f "$to/$file" ] || lost "the copy of $file"
 done

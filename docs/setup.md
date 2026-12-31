@@ -458,10 +458,12 @@ Without the database, people added again count as new people in Pi Roam. Both ki
 ```
 
 - **The last line says `OK` or `FAILED` and what is missing.** The exit code is 0 only for `OK`. With the line above, cron mails you a `FAILED` line if the server can send mail. An instance whose backup failed is also on the [admin page](#admin-page)'s overview.
-- Each instance is stopped while it is saved, so running tasks are interrupted. `edge`, and then the gateway, are paused for some seconds; people wait that long.
-- Backups older than 14 days are deleted, here and in the volume, but only when a newer one of the same thing can be read to its end. So the last good one always stays, also of a deleted instance. Delete that by hand when nobody needs it.
+- Each instance is stopped while it is saved, so running tasks are interrupted. `edge`, and then the gateway, are paused while their data is copied; people wait that long. If everything was killed at that moment and `edge` hangs: `docker unpause agentruntime-edge` (and `agentruntime-gateway`). A reboot does it too.
+- Backups older than 14 days are deleted, here and in the volume, but only when a newer one of the same thing can be read to its end. So the last good one always stays, also of a deleted instance. Delete that by hand when nobody needs it. **An instance made again with the same ID counts as the same one:** after 14 days its backups replace those of the old one. Copy them away first if you need them.
+- **Disk space:** two weeks of backups are kept twice, in the folder and in the volume.
 - A backup has its final name only when it is complete. What ends in `.tmp` is not one.
-- To change the folder or the days, put `BACKUP_DIR=/mnt/other-disk/agentruntime` or `BACKUP_DAYS=30` before `sh`. The folder must be for these backups only.
+- To change the folder or the days, put `BACKUP_DIR=/mnt/other-disk/agentruntime` or `BACKUP_DAYS=30` before `sh`. The folder must be for these backups only. Make it yourself, inside the mounted disk and not the mount point itself: the script fails if it is missing, so it notices a disk that is not mounted.
+- If the server's clock was wrong, the last line names backups with a time in the future. They never count as newer. Rename them to the right time, in the folder and in the volume: `docker run --rm -v agentruntime-backups:/b alpine mv /b/<file> /b/<new name>`. Delete one only if there is another good one: with the clock in the future, older ones may be gone.
 
 In the folder, `_server-<time>.tar.gz` has the database, the AI keys, `.env` and Caddy's certificates, `_gateway-<time>.tar.gz` the gateway's data, and `<id>-<time>.tar.gz` one instance.
 
@@ -511,33 +513,43 @@ docker start agentruntime-egress agentruntime-edge
 1. Make sure that the old server is off or can't be reached. Both would use the same name and the same secrets.
 2. Clone the repository. Copy the backups to `/var/backups/agentruntime` on the new server.
 3. If you use them, put your own certificate files and the files for `deploy/ca` back.
-4. Save this as `restore.sh` in the repository's folder and run `sudo sh restore.sh` there. It takes the newest backup of everything. People can't get in until the last command. It is for an empty server only: it replaces what is there.
+4. Save this as `restore.sh` in the repository's folder and run `sudo sh restore.sh` there. It takes the newest backup of everything and shows its name, which has the date. It refuses if a backup has a time in the future: check the clock, then rename that file. People can't get in until the last command, which runs only if every backup was restored. You can run it again. It is for an empty server only: it replaces what is there.
 
 ```bash
 set -eu
 from=/var/backups/agentruntime
 
+future=$(ls "$from" | sed -n 's/.*-\([0-9TZ.]*\)[.]tar[.]gz$/\1 &/p' | awk -v now="$(date -u +%Y%m%dT%H%M%SZ)" '$1 > now { print $2 }')
+[ -z "$future" ] || { echo "NOT RESTORED, these have a time in the future:" $future; exit 1; }
+
 # Settings, database, AI keys, Caddy's certificates
 server=$(ls "$from"/_server-*.tar.gz | tail -n 1)
+echo "server: ${server##*/}"
 (umask 077 && tar -xzOf "$server" ./env >.env)
 docker compose -f deploy/docker-compose.yml --env-file .env up --no-start --build
+docker compose -f deploy/docker-compose.yml --env-file .env stop
 docker run --rm -v "$from":/from:ro -v agentruntime_data:/to/data -v agentruntime_keys:/to/keys -v agentruntime_caddy-data:/to/caddy alpine \
   sh -c 'find /to -mindepth 2 -delete && tar -xzpf "/from/$1" -C /to' sh "${server##*/}"
 
 # The AI gateway, if there is a backup of it
 gateway=$(ls "$from" | grep '^_gateway-.*gz$' | tail -n 1)
+echo "gateway: ${gateway:-there is no backup}"
 [ -z "$gateway" ] || docker run --rm -v "$from":/from:ro -v agentruntime_gateway-data:/to/gateway alpine \
   sh -c 'find /to -mindepth 2 -delete && tar -xzpf "/from/$1" -C /to' sh "$gateway"
 
 # The instances
-docker run --rm -v "$from":/from:ro -v agentruntime-backups:/b alpine sh -c 'cp -p /from/[!_]*.tar.gz /b/'
+volume=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' agentruntime-manager | sed -n 's/^AGENTRUNTIME_BACKUP_VOLUME=//p')
+docker run --rm -v "$from":/from:ro -v "$volume":/b alpine sh -c 'cp -p /from/[!_]*.tar.gz /b/'
 docker compose -f deploy/docker-compose.yml --env-file .env up -d --wait edge egress
-for id in $(docker exec agentruntime-edge agentruntime instance list | awk 'NR > 1 { print $1 }'); do
+list=$(docker exec agentruntime-edge agentruntime instance list)
+failed=
+for id in $(echo "$list" | awk 'NR > 1 { print $1 }'); do
   file=$(ls "$from" | grep "^$id-[0-9TZ.]*[.]tar[.]gz$" | tail -n 1)
-  if [ -z "$file" ]; then echo "$id: there is no backup"
-  elif docker exec agentruntime-edge agentruntime instance restore "$id" "$file"; then echo "$id: restored"
-  else echo "$id: NOT RESTORED"; fi
+  if [ -z "$file" ]; then echo "$id: there is no backup. Right only if nobody ever opened it"
+  elif docker exec agentruntime-edge agentruntime instance restore "$id" "$file"; then echo "$id: restored from $file"
+  else failed="$failed $id"; fi
 done
+[ -z "$failed" ] || { echo "NOT RESTORED:$failed. Nobody can get in yet"; exit 1; }
 
 docker compose -f deploy/docker-compose.yml --env-file .env up -d --wait
 ```
