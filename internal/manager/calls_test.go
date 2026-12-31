@@ -16,9 +16,10 @@ import (
 // A caller that goes away must not leave its call waiting for the lock, or running later.
 func TestLockWaitEndsWithCaller(t *testing.T) {
 	m := &manager{secret: keys.Secret(strings.Repeat("s", 32))} // no Docker: a call that ran would panic
-	handler, returned := m.handler(), make(chan struct{}, 8)
+	handler, entered, returned := m.handler(), make(chan struct{}, 8), make(chan struct{}, 8)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() { returned <- struct{}{} }()
+		entered <- struct{}{}
 		handler.ServeHTTP(w, r)
 	}))
 	defer s.Close()
@@ -28,14 +29,22 @@ func TestLockWaitEndsWithCaller(t *testing.T) {
 		"ensure":  func(ctx context.Context) error { _, err := c.Ensure(ctx, "it"); return err },
 		"restore": func(ctx context.Context) error { return c.Restore(ctx, "it", "x") },
 	} {
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		if err := call(ctx); !errors.Is(err, context.DeadlineExceeded) {
-			t.Error(name, err)
+		// The caller goes away once its call has arrived, however long that takes.
+		ctx, cancel := context.WithCancel(context.Background())
+		failed := make(chan error)
+		go func() { failed <- call(ctx) }()
+		select {
+		case <-entered:
+		case err := <-failed:
+			t.Fatal(name, "did not arrive:", err)
 		}
 		cancel()
+		if err := <-failed; !errors.Is(err, context.Canceled) {
+			t.Error(name, err)
+		}
 		select {
 		case <-returned:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal(name, "still waiting for the lock")
 		}
 	}

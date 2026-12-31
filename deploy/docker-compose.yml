@@ -146,29 +146,27 @@ services:
     profiles: [gateway]
     image: ${AGENTRUNTIME_GATEWAY_IMAGE:-maximhq/bifrost:v2.10.0@sha256:b10c0e416b5f893f12e9349bd6468cb9e98fd9c2ca24fdeaa1799c6c117b47fc}
     container_name: agentruntime-gateway
-    # Refuses to start without real secrets; there are no defaults.
-    entrypoint:
-      - sh
-      - -c
-      - >-
-        [ $${#BIFROST_ADMIN_PASSWORD} -ge 16 ] && [ $${#BIFROST_ENCRYPTION_KEY} -ge 32 ] ||
-        { echo "set AGENTRUNTIME_GATEWAY_PASSWORD (16+ characters) and AGENTRUNTIME_GATEWAY_KEY (32+) in .env"; exit 1; };
-        exec /app/docker-entrypoint.sh /app/main
+    entrypoint: [sh, /gateway/start.sh]
     environment:
-      <<: *proxy # only used by providers set to it, see docs/setup.md
+      <<: *proxy # used for the prices, and by providers set to it, see docs/setup.md
       SSL_CERT_DIR: /ca # in addition to the public ones; our own images have them built in
       BIFROST_ADMIN_USERNAME: admin
       BIFROST_ADMIN_PASSWORD: ${AGENTRUNTIME_GATEWAY_PASSWORD:-}
       BIFROST_ENCRYPTION_KEY: ${AGENTRUNTIME_GATEWAY_KEY:-}
+      PRICES_URL: https://getbifrost.ai/datasheet # where it renews them; the first ones come from gateway/prices.json
+      PARAMETERS_URL: https://getbifrost.ai/datasheet/model-parameters
       GOMEMLIMIT: 1GiB
     mem_limit: 1536m
     volumes:
       - gateway-data:/app/data
       - ./ca:/ca:ro
+      - ./gateway:/gateway:ro
       - ./gateway/config.json:/app/data/config.json:ro
     ports:
       - "127.0.0.1:${AGENTRUNTIME_GATEWAY_PORT:-8090}:8080"
     networks: [gateway]
+    healthcheck: # the image's own; loading the prices first can take a slow server a while
+      start_period: 3m
 
   # Only built: the manager creates the instances from this image.
   instance:

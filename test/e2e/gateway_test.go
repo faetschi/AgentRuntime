@@ -113,6 +113,26 @@ func testGateway(t *testing.T, ada *person) {
 	eventually(t, 30*time.Second, "the request log names the team", func() bool {
 		return strings.Contains(gatewayAPI(t, "GET", "/api/logs?limit=50", ""), `"virtual_key_name":"team"`)
 	})
+	// Its own site is out of reach here, so these prices are the ones we ship.
+	if out, _ := docker("", "logs", "agentruntime-gateway"); !strings.Contains(out, "failed to fetch pricing from URL, falling back") {
+		t.Error("the gateway reached getbifrost.ai, so this doesn't test a start without it")
+	}
+	eventually(t, 30*time.Second, "a cost for each provider's model, none for the one without a price", func() bool {
+		var log struct {
+			Logs []struct {
+				Model string
+				Cost  float64
+			}
+		}
+		if err := json.Unmarshal([]byte(gatewayAPI(t, "GET", "/api/logs?limit=50", "")), &log); err != nil {
+			t.Fatal(err)
+		}
+		cost := map[string]float64{}
+		for _, l := range log.Logs {
+			cost[l.Model] += l.Cost
+		}
+		return cost["claude-sonnet-4-6"] > 0 && cost["gpt-5.4"] > 0 && cost["gemini-2.5-pro"] > 0 && cost["local-model"] == 0
+	})
 	if out, _ := docker("", "exec", "agentruntime-gateway", "sh", "-c", "grep -l -a -F 'Run the check command' /app/data/*"); out != "" {
 		t.Error("a prompt is stored:", out)
 	}
