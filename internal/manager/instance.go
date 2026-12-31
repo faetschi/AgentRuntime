@@ -33,8 +33,6 @@ import (
 const (
 	labelInstance = "agentruntime.instance"
 	labelConfig   = "agentruntime.config" // hash of what the container was made from; only instance containers have it
-	labelHelper   = "agentruntime.helper"
-	labelFile     = "agentruntime.file"
 
 	gatewayMode  = "com.docker.network.bridge.gateway_mode_ipv4"
 	stopSeconds  = 90
@@ -161,7 +159,7 @@ func archive(files []file) (io.Reader, error) {
 	return &buf, w.Close()
 }
 
-func (m *manager) spec(id, imageID, networkID string) client.ContainerCreateOptions {
+func (m *manager) spec(id, home, imageID, networkID string) client.ContainerCreateOptions {
 	init, stopTimeout := true, stopSeconds
 	pids := m.pids
 	return client.ContainerCreateOptions{
@@ -185,7 +183,7 @@ func (m *manager) spec(id, imageID, networkID string) client.ContainerCreateOpti
 			SecurityOpt: append(seccompOptions(), "no-new-privileges"),
 			Init:        &init,
 			Mounts: []mount.Mount{
-				{Type: mount.TypeVolume, Source: managerapi.VolumeName(id), Target: "/home/pi"},
+				{Type: mount.TypeVolume, Source: home, Target: "/home/pi"},
 				// The source is completed when the container is made: the hash of the settings must not change with it.
 				{Type: mount.TypeVolume, Source: managerapi.TmpVolumeName(id), Target: "/tmp"},
 			},
@@ -225,15 +223,9 @@ func (m *manager) inspect(ctx context.Context, name string) (*container.InspectR
 	return &res.Container, nil
 }
 
-var errRemoval = unavailable(managerapi.CodeRemoval, "the data of this instance is being deleted (agentruntime volume rm); try again when that is done")
-
-// instance is inspect for an instance's container, refusing one the manager did not make, and errRemoval while the
-// instance's home is being removed.
+// instance is inspect for an instance's container, refusing one the manager did not make.
 func (m *manager) instance(ctx context.Context, id string) (*container.InspectResponse, error) {
 	c, err := m.inspect(ctx, managerapi.ContainerName(id))
-	if c != nil && c.Config.Labels[labelRemove] != "" {
-		return nil, errRemoval
-	}
 	if c != nil && c.Config.Labels[labelInstance] != id {
 		return nil, fmt.Errorf("container %s exists and is not ours", managerapi.ContainerName(id))
 	}
@@ -271,8 +263,15 @@ func (m *manager) createVolume(ctx context.Context, id, name string) error {
 
 func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, error) {
 	var none managerapi.Status
-	if err := m.finish(ctx, id); err != nil {
+	home, err := m.home(ctx, id)
+	if err != nil {
 		return none, err
+	}
+	if home == "" {
+		home = newHome(id)
+		if err := m.createVolume(ctx, id, home); err != nil {
+			return none, fmt.Errorf("volume: %w", err)
+		}
 	}
 	image, err := m.docker.ImageInspect(ctx, m.image)
 	if err != nil {
@@ -287,7 +286,7 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	if err != nil {
 		return none, err
 	}
-	spec := m.spec(id, image.ID, networkID)
+	spec := m.spec(id, home, image.ID, networkID)
 	hash := configHash(spec, files)
 	name := spec.Name
 	c, err := m.instance(ctx, id)
@@ -315,17 +314,9 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	isRunning := running(c)
 	if c == nil {
 		spec.Config.Labels[labelConfig] = hash
-		// Only after the look for the container: until then the volume may still be one that is being removed.
-		if err := m.createVolume(ctx, id, managerapi.VolumeName(id)); err != nil {
-			return none, fmt.Errorf("volume: %w", err)
-		}
 		// /tmp starts empty in every new container.
-		old, err := m.tmpVolumes(ctx, id)
-		if err != nil {
-			return none, fmt.Errorf("temporary files: %w", err)
-		}
-		defer func() { go m.dropTmp(context.WithoutCancel(ctx), old) }()
-		tmp := managerapi.TmpVolumeName(id) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		defer m.tidy(ctx, id)
+		tmp := newTmp(id)
 		if err := m.createVolume(ctx, id, tmp); err != nil {
 			return none, fmt.Errorf("temporary files: %w", err)
 		}
@@ -454,7 +445,6 @@ func (m *manager) removeContainer(ctx context.Context, id string) error {
 	if err := m.stop(ctx, id); err != nil {
 		return fmt.Errorf("stop: %w", err)
 	}
-	// By its ID: the name may be that of a home's removal by now.
 	_, err = m.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
 	if errdefs.IsNotFound(err) {
 		return nil
@@ -465,9 +455,6 @@ func (m *manager) removeContainer(ctx context.Context, id string) error {
 func (m *manager) status(ctx context.Context, id string, workers bool) (managerapi.Status, error) {
 	s := managerapi.Status{ID: id, State: managerapi.Stopped, Workers: -1, Programs: -1}
 	c, err := m.instance(ctx, id)
-	if errors.Is(err, errRemoval) {
-		return s, nil
-	}
 	if err != nil || !running(c) {
 		return s, err
 	}
@@ -724,11 +711,7 @@ func (m *manager) remove(ctx context.Context, id string) error {
 	if err := m.removeContainer(ctx, id); err != nil {
 		return err
 	}
-	old, err := m.tmpVolumes(ctx, id)
-	if err != nil {
-		return err
-	}
-	go m.dropTmp(context.WithoutCancel(ctx), old)
+	m.tidy(ctx, id)
 	name := managerapi.NetworkName(id)
 	res, err := m.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
 	if errdefs.IsNotFound(err) {

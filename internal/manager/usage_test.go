@@ -106,13 +106,13 @@ func TestUsage(t *testing.T) {
 	}
 	var mu sync.Mutex
 	measured := map[string]string{} // by container
-	m := &manager{config: config{diskLimit: 2 << 30, image: "i"}, places: make(chan struct{}, measuresAtOnce), docker: fakeDocker(t, map[string]http.HandlerFunc{
+	m := &manager{discards: discards{names: []string{"ar-v-new--x"}}, config: config{diskLimit: 2 << 30, image: "i"}, places: make(chan struct{}, measuresAtOnce), docker: fakeDocker(t, map[string]http.HandlerFunc{
 		"GET /volumes": func(w http.ResponseWriter, _ *http.Request) {
 			answer(w, http.StatusOK, volume.ListResponse{Volumes: []volume.Volume{
 				// x1 is an older /tmp that waits to be removed
 				vol("ar-v-old", "old", ""), vol("ar-t-old-x2", "old", "1073741824"), vol("ar-t-old-x1", "old", "1073741824"),
 				vol("ar-v-new", "new", "1073741824"), vol("ar-v-other", "other", ""), vol("ar-v-many", "many", "1073741824"),
-				vol("ar-v-gone", "gone", ""),
+				vol("ar-v-gone", "gone", ""), vol("ar-v-new--x", "new", ""), // the last one is being filled by a restore
 			}})
 		},
 		"POST /containers/create": func(w http.ResponseWriter, r *http.Request) {
@@ -150,8 +150,8 @@ func TestUsage(t *testing.T) {
 			w.Write(append(header[:], out...))
 		},
 		"DELETE /containers/{id}": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
-		"GET /containers/json":    func(w http.ResponseWriter, _ *http.Request) { answer(w, http.StatusOK, []any{}) },
 	})}
+	m.lock("many") <- struct{}{}
 	got, err := m.usage(t.Context(), []string{"old", "new", "many", "gone", "none"})
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +173,9 @@ func TestUsage(t *testing.T) {
 	}
 	if _, over := got["many"].Over(); over || !got["many"].Unmeasured() || got["old"].Unmeasured() {
 		t.Error("one not measured:", over)
+	}
+	if !got["many"].Busy || got["old"].Busy {
+		t.Error("busy is not what a call is going on for")
 	}
 	if !got["gone"].Unmeasured() {
 		t.Error("one that failed is not named")
@@ -210,9 +213,9 @@ func dockerInMemory(t *testing.T, calls map[string]http.HandlerFunc) *client.Cli
 	return docker
 }
 
-// hundred is a manager with 100 instances, i00 to i99, where counting one takes this long, and helpers that are there.
-// most is how many containers counted at once.
-func hundred(t *testing.T, takes time.Duration, helpers ...container.Summary) (m *manager, ids []string, most func() int) {
+// hundred is a manager with 100 instances, i00 to i99, where counting one takes this long. most is how many containers
+// counted at once.
+func hundred(t *testing.T, takes time.Duration) (m *manager, ids []string, most func() int) {
 	var mu sync.Mutex
 	now, high := 0, 0
 	count := func(n int) {
@@ -259,19 +262,6 @@ func hundred(t *testing.T, takes time.Duration, helpers ...container.Summary) (m
 			w.Write(append([]byte{1, 0, 0, 0, 0, 0, 0, byte(len(out))}, out...))
 		},
 		"DELETE /containers/{id}": func(w http.ResponseWriter, _ *http.Request) { count(-1); w.WriteHeader(http.StatusNoContent) },
-		"GET /containers/json": func(w http.ResponseWriter, r *http.Request) {
-			var filters struct{ Label map[string]bool }
-			json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
-			found := []container.Summary{}
-			for _, h := range helpers {
-				if task := h.Labels[labelHelper]; filters.Label[labelHelper] && !slices.ContainsFunc([]string{saving, restoring}, func(other string) bool {
-					return other != task && filters.Label[labelHelper+"="+other]
-				}) {
-					found = append(found, h)
-				}
-			}
-			answer(w, http.StatusOK, found)
-		},
 		"GET /containers/{name}/json": func(w http.ResponseWriter, r *http.Request) {
 			id := strings.TrimPrefix(r.PathValue("name"), managerapi.ContainerName(""))
 			answer(w, http.StatusOK, container.InspectResponse{ID: id, State: &container.State{Status: container.StateExited},
@@ -347,20 +337,6 @@ func TestMeasuringSharesPlaces(t *testing.T) {
 	})
 }
 
-// What a backup left behind does not keep an instance from being stopped over its limit. Half a restore does.
-func TestLeftoverBackupIsNotBusy(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		m, ids, _ := hundred(t, time.Second,
-			container.Summary{Labels: map[string]string{labelInstance: "i00", labelHelper: saving}},
-			container.Summary{Labels: map[string]string{labelInstance: "i01", labelHelper: restoring}})
-		m.lock("i02") <- struct{}{}
-		all, err := m.usage(t.Context(), ids[:4])
-		if err != nil || all["i00"].Busy || !all["i01"].Busy || !all["i02"].Busy || all["i03"].Busy {
-			t.Errorf("%+v %v", all, err)
-		}
-	})
-}
-
 // The containers a manager left are listed before it serves, so that none of its own is taken for one.
 func TestMeasuresListedBeforeServing(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -425,11 +401,20 @@ func TestUsageStillLetsGo(t *testing.T) {
 }
 
 // Docker makes everyone wait while it removes a volume with many nested folders, so it only gets empty ones.
+// One that a container uses is not even emptied.
 func TestDropVolume(t *testing.T) {
-	for code, removes := range map[int]int{0: 1, 1: 0} {
+	for code, removes := range map[int]int{0: 1, 1: 0, -1: 0} {
 		removed := 0
+		used := []container.Summary{}
+		if code < 0 {
+			used = append(used, container.Summary{Names: []string{"/ar-i-it"}})
+		}
 		m := &manager{config: config{image: "i"}, docker: fakeDocker(t, map[string]http.HandlerFunc{
+			"GET /containers/json": func(w http.ResponseWriter, _ *http.Request) { answer(w, http.StatusOK, used) },
 			"POST /containers/create": func(w http.ResponseWriter, _ *http.Request) {
+				if code < 0 {
+					t.Error("emptied while it is used")
+				}
 				answer(w, http.StatusCreated, map[string]string{"Id": "c"})
 			},
 			"POST /containers/{id}/start": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },

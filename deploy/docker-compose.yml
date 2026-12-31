@@ -114,7 +114,7 @@ services:
       AGENTRUNTIME_COMPANY_AI: ${OPENCODE_API_KEY:+1}
       AGENTRUNTIME_OPENCODE_PLAN: ${AGENTRUNTIME_OPENCODE_PLAN:-zen}
       AGENTRUNTIME_DEFAULT_MODEL: ${AGENTRUNTIME_DEFAULT_MODEL:-}
-    volumes: [/var/run/docker.sock:/var/run/docker.sock, keys:/keys:ro]
+    volumes: [/var/run/docker.sock:/var/run/docker.sock, keys:/keys:ro, manager:/state]
     networks: [control]
     healthcheck:
       <<: *health
@@ -191,6 +191,7 @@ networks:
 volumes:
   data:
   keys:
+  manager: # which volumes of instances are to be removed
   gateway-data:
   caddy-data:
   caddy-config:

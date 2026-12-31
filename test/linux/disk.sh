@@ -14,7 +14,6 @@ fill() { inst "$1" "head -c ${3:-3000000000} /dev/urandom >$2 2>/dev/null; stat 
 # the size of the disk a folder of an instance is on
 size_of() { inst "$1" "df -B1 --output=size $2 | tail -1 | tr -d ' '"; }
 backups() { ls "$(docker volume inspect -f '{{.Mountpoint}}' agentruntime-backups)" | grep "^$1-.*tar.gz$" | tail -1; }
-remove() { docker rm -f "ar-i-$1" >/dev/null && docker exec agentruntime-manager agentruntime volume rm "ar-v-$1"; }
 audited() { web -b /root/alice.jar "https://$DOMAIN/admin/audit" | grep -q "$1"; }
 # leave_room <percent>: less free than the 10% at which the admin page warns, more than the 5% at which nothing starts
 leave_room() {
@@ -40,6 +39,7 @@ mkdir "top";
 for (2 .. 1_100_000) { mkdir "t" or die $!; rename "top", "t/d" or die $!; rename "t", "top" or die $! }
 EOF
 }
+one_home() { [ "$(volumes_of "$1" | wc -l)" = 1 ]; }
 tmp_of() { docker inspect -f '{{range .Mounts}}{{if eq .Destination "/tmp"}}{{.Name}}{{end}}{{end}}' "ar-i-$1"; }
 is_gone() { ! docker volume inspect "$1" >/dev/null 2>&1; }
 logged() { docker logs "agentruntime-$1" 2>&1 | grep -q "$2"; }
@@ -91,7 +91,7 @@ hard() {
 	echo "      it wrote $1 and $2 bytes"
 	check "the write stops at the limit" sh -c "[ $1 -gt $((GB * 8 / 10)) ] && [ $(($1 + $2)) -lt $GB ]"
 	# without AgentRuntime's seccomp profile both ways work: into the data of alice, for the low disk below
-	set -- $(docker run --rm -i --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges -v ar-v-alice:/home/pi agentruntime-instance:dev \
+	set -- $(docker run --rm -i --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges -v "$(volumes_of alice)":/home/pi agentruntime-instance:dev \
 		sh -c 'cat >/tmp/project.c && gcc -o /tmp/project /tmp/project.c && mkdir ~/out && /tmp/project escape ~/out 1500000000' <test/linux/project.c)
 	echo "      without the profile $1 and $2 bytes"
 	check "control: without the profile each way passes the limit" sh -c "[ $1 -gt $GB ] && [ $2 -gt $GB ]"
@@ -115,7 +115,7 @@ hard() {
 	check "with its reason in the audit log" wait_until 120 audited "stop over its disk limit"
 	check "the full one is not over it and goes on" is_running ar-i-it
 	rm /disk/filler
-	docker run --rm -v ar-v-alice:/d agentruntime-instance:dev rm -rf /d/out
+	docker run --rm -v "$(volumes_of alice)":/d agentruntime-instance:dev rm -rf /d/out
 	check "with room again it opens" wait_until 90 use alice /root/alice.jar
 
 	echo "--- a member makes many empty files, on a disk with room for few"
@@ -169,18 +169,54 @@ hard() {
 	echo "      after $(($(date +%s) - start)) s"
 	docker volume rm other >/dev/null
 
-	echo "--- backup, and restore with a nearly full home"
+	echo "--- backup, and restore with a full home"
+	inst it 'rm -f ~/again'
 	fill it /home/pi/big >/dev/null
+	inst it 'sha256sum ~/big' >/root/sums
+	echo "      the home: $(inst it 'df -h --output=used,pcent /home/pi | tail -1')"
 	check "backup of the full instance" ar instance backup it
-	check "it runs and signs in again" use it /root/alice.jar
 	file=$(backups it)
-	ar instance restore it "$file" >/root/restore.log 2>&1 && echo "FAIL  restore fitted" && FAILED=1
+	check "it runs and signs in again" use it /root/alice.jar
+	inst it 'echo x >/tmp/x; rm ~/big; head -c 3000000000 /dev/urandom >~/other 2>/dev/null'
+	for n in first second; do
+		check "$n restore, without a restart of Docker" ar instance restore it "$file"
+		check "it opens" use it /root/alice.jar
+		check "the data is back, and only that" inst it "[ \"\$(sha256sum ~/big)\" = \"$(cat /root/sums)\" ] && [ ! -e ~/other ]"
+		check "and limited" sh -c "[ $(size_of it /home/pi) = $GB ]"
+	done
+	check "the old volumes go" wait_until 300 one_home it
+
+	echo "--- a restore that does not fit"
+	sed -i 's/^AGENTRUNTIME_INSTANCE_DISK_GB=.*/AGENTRUNTIME_INSTANCE_DISK_GB=2/' .env
+	check "a larger limit" stack up -d --wait
+	check "restore gives it to the instance" ar instance restore it "$file"
+	check "it opens" use it /root/alice.jar
+	check "and has it" sh -c "[ $(size_of it /home/pi) = $((2 * GB)) ] && [ $(fill it /home/pi/more 600000000) = 600000000 ]"
+	check "backup" ar instance backup it
+	sed -i 's/^AGENTRUNTIME_INSTANCE_DISK_GB=.*/AGENTRUNTIME_INSTANCE_DISK_GB=1/' .env
+	check "the smaller limit again" stack up -d --wait
+	home=$(volumes_of it)
+	ar instance restore it "$(backups it)" >/root/restore.log 2>&1 && echo "FAIL  restore fitted" && FAILED=1
 	sed 's/^/      /' /root/restore.log
-	check "the refusal names the limit and the way out" grep -q "limit of 1 GB.*docker rm ar-i-it.*volume rm ar-v-it.*restart Docker.*stops everyone" /root/restore.log
-	check "nothing was changed" sh -c ". /src/test/linux/lib.sh; open_instance it /root/alice.jar && inst it '[ -f ~/big ] && [ -f ~/again ]'"
-	inst it 'sha256sum ~/big ~/again' >/root/sums
-	check "way out: stop, then remove container and volume" sh -c ". /src/test/linux/lib.sh; ar instance stop it && docker rm ar-i-it && docker exec agentruntime-manager agentruntime volume rm ar-v-it"
-	echo "$file" >/root/file
+	check "the refusal names the limit" grep -q "does not fit.*AGENTRUNTIME_INSTANCE_DISK_GB.*nothing was changed" /root/restore.log
+	check "nothing is left of it" wait_until 60 one_home it
+	check "nothing was changed" sh -c "[ $(volumes_of it) = $home ]"
+	check "it opens" use it /root/alice.jar
+	check "with its data" inst it '[ -f ~/big ] && [ $(stat -c %s ~/more) = 600000000 ]'
+
+	echo "--- a backup and a restore while the disk is nearly full"
+	leave_room 4
+	refute "backup" ar instance backup it
+	refute "restore" ar instance restore it "$file"
+	check "the instance was not even stopped" is_running ar-i-it
+	rm /disk/filler
+	leave_room 7 # 1.7 GB: more than the level at which nothing starts, which a restore of 1 GB passes
+	refute "a restore that fills it" ar instance restore it "$file"
+	echo "      the disk afterwards: $(df -h /disk | tail -1)"
+	rm /disk/filler
+	check "nothing is left of it" wait_until 60 one_home it
+	check "nothing was changed" sh -c "[ $(volumes_of it) = $home ]"
+	check "it opens" use it /root/alice.jar
 
 	echo "--- the admin page"
 	check "shows use, limit and where it is not enforced" admin_shows " of 1 GB" "<small>not enforced</small>"
@@ -189,44 +225,38 @@ hard() {
 	finish
 }
 
-# after the restart of Docker that the way out asks for
+# after a restart of Docker
 again() {
 	check "the services come back" wait_until 120 healthy
 	login alice /root/alice.jar
-	check "way out: restore" ar instance restore it "$(cat /root/file)"
-	[ $FAILED = 0 ] || docker logs agentruntime-manager 2>&1 | grep -E 'level=(ERROR|WARN)| (ERROR|WARN) ' | tail -8
-	check "it opens" use it /root/alice.jar
-	check "the data is back" sh -c "[ \"\$(docker exec ar-i-it bash -c 'sha256sum ~/big ~/again')\" = \"\$(cat /root/sums)\" ]"
-	check "and limited" sh -c "[ $(size_of it /home/pi) = $GB ]"
 
 	echo "--- a volume from before the limits"
 	check "open ops" use ops /root/alice.jar
 	check "it has no limit" sh -c "[ $(fill ops /home/pi/old 1500000000) = 1500000000 ]"
 	inst ops 'truncate -s 200000000 ~/old'
 	check "backup" ar instance backup ops
-	check "stop, remove container and volume" sh -c ". /src/test/linux/lib.sh; ar instance stop ops && docker rm ar-i-ops && docker exec agentruntime-manager agentruntime volume rm ar-v-ops"
 	check "restore" ar instance restore ops "$(backups ops)"
 	check "open it" use ops /root/alice.jar
-	check "now it has the limit, without a restart" sh -c "[ $(size_of ops /home/pi) = $GB ] && [ $(fill ops /home/pi/more) -lt $GB ]"
+	check "now it has the limit" sh -c "[ $(size_of ops /home/pi) = $GB ] && [ $(fill ops /home/pi/more) -lt $GB ]"
 
-	echo "--- Docker's fault: a limited volume removed and made again, without a restart"
+	echo "--- a removal of the data"
 	inst ops 'rm ~/more'
 	check "a member nests folders in the home" nest ops /home/pi
-	refute "removing the volume while the container is there" docker exec agentruntime-manager agentruntime volume rm ar-v-ops
+	home=$(volumes_of ops)
+	refute "removing the volume while the container is there" docker exec agentruntime-manager agentruntime volume rm "$home"
 	ar instance stop ops >/dev/null
+	docker rm ar-i-ops >/dev/null
 	start=$(date +%s)
-	remove ops &
-	sleep 5
+	check "volume rm" docker exec agentruntime-manager agentruntime volume rm "$home"
 	check "a volume is made while that one is removed" timeout 20 docker volume create other
 	docker volume rm other >/dev/null
-	wait
-	check "it is removed" is_gone ar-v-ops
+	check "open ops meanwhile" use ops /root/alice.jar
+	check "it is empty and has the limit" sh -c "[ $(size_of ops /home/pi) = $GB ] && . /src/test/linux/lib.sh && inst ops '[ ! -e ~/top ] && [ ! -e ~/old ]'"
+	check "the old one goes" wait_until 900 is_gone "$home"
 	echo "      after $(($(date +%s) - start)) s"
-	check "open ops" use ops /root/alice.jar
-	echo "      /home/pi is now $(size_of ops /home/pi) bytes, the volume says: $(docker volume inspect -f '{{.Options}}' ar-v-ops)"
-	check "the admin page does not call it enforced" admin_shows "<small>not enforced</small>"
+	check "the admin page shows it" admin_shows " of 1 GB"
+	refute "an instance without an enforced limit" grep "not enforced" /root/admin.txt
 	sed 's/^/  /' /root/admin.txt
-	check "/tmp of a new container is limited all the same" sh -c "docker rm -f ar-i-ops >/dev/null; . /src/test/linux/lib.sh; open_instance ops /root/alice.jar && [ \$(docker exec ar-i-ops df -B1 --output=size /tmp | tail -1) = $GB ]"
 
 	# for "soft": a server without quotas can't mount volumes that have one
 	for i in it alice ops; do
@@ -265,7 +295,9 @@ soft() {
 	echo "--- a member hides a folder by moving it around, another instance's folders come and go in honest work"
 	inst it 'mkdir -p ~/a/x ~/b && mv ~/big ~/a/x'
 	docker exec -d ar-i-it perl -e 'chdir "/home/pi"; while (1) { rename "a/x", "b/x"; rename "b/x", "a/x" }'
-	docker exec -d ar-i-alice sh -c 'mkdir /tmp/cache && cd /tmp/cache && seq 50000 | xargs touch; cd /tmp; while :; do for i in 1 2 3 4 5 6 7 8; do mkdir -p w$i/a/b; done; date >now; rm -r w*; done'
+	# Eight folders at any time, each for a moment only and never with an old name: so every count breaks off, as the test needs
+	# three. With folders that were gone for part of the time, about half of the counts came to their end.
+	docker exec -d ar-i-alice sh -c 'mkdir /tmp/cache && cd /tmp/cache && seq 50000 | xargs touch; cd /tmp; n=8; mkdir w1 w2 w3 w4 w5 w6 w7 w8; while :; do n=$((n+1)); mkdir -p w$n/a/b; date >now; rm -r w$((n-8)); done'
 	leave_room 8
 	start=$(date +%s)
 	check "edge stops the one that hides it" wait_until 900 is_stopped it
@@ -286,7 +318,8 @@ soft() {
 	check "restore" timeout 900 docker exec agentruntime-edge agentruntime instance restore it "$(backups it)"
 	echo "      after $(($(date +%s) - start)) s"
 	check "open it" use it /root/alice.jar
-	check "the folders are gone" inst it '[ ! -e ~/top ] && [ ! -e ~/.agentruntime-old ]'
+	check "the folders are gone" inst it '[ ! -e ~/top ]'
+	check "the old volume goes" wait_until 900 one_home it
 	finish
 }
 

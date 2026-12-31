@@ -50,7 +50,8 @@ type manager struct {
 	docker *client.Client
 	secret keys.Secret
 
-	locks     sync.Map      // instance ID -> chan struct{} holding one
+	locks     sync.Map // instance ID -> chan struct{} holding one
+	discards  discards
 	dropping  sync.Map      // names of the volumes being removed
 	places    chan struct{} // holds one for each instance being measured, measuresAtOnce at most
 	networkMu sync.Mutex
@@ -126,25 +127,10 @@ func Run(ctx context.Context) error {
 	// The keys folder is a Docker volume, so its filesystem is the one all instance data is on.
 	cfg.disk = func() (managerapi.Limits, error) { return diskSpace(aikeys.Dir) }
 	m := &manager{config: cfg, docker: docker, secret: secret, places: make(chan struct{}, measuresAtOnce)}
-	left, err := m.helpers(ctx)
-	if err != nil {
-		return fmt.Errorf("docker: %w", err)
+	m.discards.path = "/state/discards.json"
+	if err := m.takeOver(ctx); err != nil {
+		return err
 	}
-	removals, err := m.labelled(ctx, labelRemove)
-	if err != nil {
-		return fmt.Errorf("docker: %w", err)
-	}
-	measures, err := m.labelled(ctx, labelMeasure)
-	if err != nil {
-		return fmt.Errorf("docker: %w", err)
-	}
-	// Beside serving: one instance's trouble must not keep the others waiting.
-	go m.finishAll(ctx, left)
-	go m.finishRemovals(ctx, removals)
-	go func() {
-		m.removeMeasures(ctx, measures)
-		m.dropLeftTmp(ctx)
-	}()
 	go m.watchHealth(ctx)
 	go func() {
 		for {
@@ -236,6 +222,9 @@ func (m *manager) handler() http.Handler {
 	handle("DELETE /v1/instances/{id}", func(ctx context.Context, id string, _ *http.Request) (any, error) {
 		defer m.health.forget(id)
 		return struct{}{}, m.remove(ctx, id)
+	})
+	handle("DELETE /v1/instances/{id}/volumes/{name}", func(ctx context.Context, id string, r *http.Request) (any, error) {
+		return struct{}{}, m.removeVolume(ctx, id, r.PathValue("name"))
 	})
 	handle("POST /v1/instances/{id}/backup", func(ctx context.Context, id string, _ *http.Request) (any, error) {
 		return m.backup(ctx, id)

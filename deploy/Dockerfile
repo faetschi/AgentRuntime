@@ -14,7 +14,7 @@ FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /agentruntime /usr/local/bin/agentruntime
 # New volumes at /data and /keys take these owners. The manager runs as root for the Docker socket (compose), without
-# the right to ignore file permissions, so it reads the keys through the group.
-RUN mkdir /data /keys && chown 10001:10001 /data /keys && chmod 700 /data && chmod 750 /keys
+# the right to ignore file permissions, so it reads the keys through the group, and /state is root's.
+RUN mkdir /data /keys /state && chown 10001:10001 /data /keys && chmod 700 /data && chmod 750 /keys
 USER 10001:10001
 ENTRYPOINT ["agentruntime"]

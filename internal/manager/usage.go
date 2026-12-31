@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -22,7 +23,7 @@ import (
 )
 
 const (
-	labelMeasure = "agentruntime.measure"
+	labelMeasure = "agentruntime.measure" // on every container of run
 	// measureTime bounds the count of one instance.
 	measureTime = 2 * time.Minute
 	// roundTime is how long one call begins new counts: enough for 100 instances of 7 seconds each. The others are skipped.
@@ -50,6 +51,7 @@ echo "$name $enforced ${counted:--1 -1}"' sh`
 
 // volumes returns the home and the /tmp of these instances, for each that has any.
 func (m *manager) volumes(ctx context.Context, ids []string) (map[string][2]*volume.Volume, error) {
+	discards := m.discards.all()
 	list, err := m.docker.VolumeList(ctx, client.VolumeListOptions{Filters: make(client.Filters).Add("label", labelInstance)})
 	if err != nil {
 		return nil, err
@@ -61,10 +63,12 @@ func (m *manager) volumes(ctx context.Context, ids []string) (map[string][2]*vol
 		switch {
 		case !slices.Contains(ids, id):
 			continue
-		case v.Name == managerapi.VolumeName(id):
+		case slices.Contains(discards, v.Name):
+			continue
+		case !isTmp(id, v):
 			of[0] = &v
 		// An older one is only waiting to be removed.
-		case strings.HasPrefix(v.Name, managerapi.TmpVolumeName(id)) && (of[1] == nil || of[1].Name < v.Name):
+		case of[1] == nil || of[1].Name < v.Name:
 			of[1] = &v
 		}
 		volumes[id] = of
@@ -134,13 +138,8 @@ func (m *manager) usage(ctx context.Context, ids []string) (map[string]managerap
 		return nil, errors.Join(errs...)
 	}
 
-	// One of a backup that is there outside a call is only left over, and changes nothing in the volumes.
-	helpers, err := m.helpers(ctx, labelHelper+"="+restoring)
-	if err != nil {
-		return nil, err
-	}
 	for id, u := range out {
-		u.Busy = len(m.lock(id)) > 0 || slices.ContainsFunc(helpers, func(c container.Summary) bool { return c.Labels[labelInstance] == id })
+		u.Busy = len(m.lock(id)) > 0
 		out[id] = u
 	}
 	return out, nil
@@ -229,6 +228,7 @@ type runOptions struct {
 	name           string // of the container, as it begins
 	cmd, env, caps []string
 	mounts         []mount.Mount
+	memory         int64 // 0 means 1 GB
 }
 
 var errRunTime = errors.New("it took too long")
@@ -237,8 +237,20 @@ var errRunTime = errors.New("it took too long")
 // remember: so with a limit on memory, and on time by ctx. It returns what the program printed, also with an exitError
 // and with errRunTime.
 func (m *manager) run(ctx context.Context, o runOptions) (string, error) {
-	name := o.name + rand.Text()
-	if _, err := m.create(ctx, name, labelMeasure, "1", o); err != nil {
+	name, pids, memory := o.name+rand.Text(), int64(64), cmp.Or(o.memory, 1<<30)
+	if _, err := m.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: name,
+		Config: &container.Config{
+			Image: m.image, User: "0:0", Entrypoint: o.cmd[:1], Cmd: o.cmd[1:], Env: o.env,
+			Labels: map[string]string{labelMeasure: "1"}, NetworkDisabled: true,
+		},
+		HostConfig: &container.HostConfig{
+			NetworkMode: "none", ReadonlyRootfs: true, CapDrop: []string{"ALL"}, CapAdd: o.caps,
+			SecurityOpt: []string{"no-new-privileges"},
+			Mounts:      o.mounts,
+			Resources:   container.Resources{Memory: memory, MemorySwap: memory, PidsLimit: &pids},
+		},
+	}); err != nil {
 		return "", err
 	}
 	defer func() {
@@ -246,30 +258,6 @@ func (m *manager) run(ctx context.Context, o runOptions) (string, error) {
 			slog.Error("remove a container", "container", name, "error", err)
 		}
 	}()
-	return m.await(ctx, name)
-}
-
-// create makes the container of run, with one label.
-func (m *manager) create(ctx context.Context, name, label, value string, o runOptions) (id string, err error) {
-	pids := int64(64)
-	res, err := m.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Name: name,
-		Config: &container.Config{
-			Image: m.image, User: "0:0", Entrypoint: o.cmd[:1], Cmd: o.cmd[1:], Env: o.env,
-			Labels: map[string]string{label: value}, NetworkDisabled: true,
-		},
-		HostConfig: &container.HostConfig{
-			NetworkMode: "none", ReadonlyRootfs: true, CapDrop: []string{"ALL"}, CapAdd: o.caps,
-			SecurityOpt: []string{"no-new-privileges"},
-			Mounts:      o.mounts,
-			Resources:   container.Resources{Memory: 1 << 30, MemorySwap: 1 << 30, PidsLimit: &pids},
-		},
-	})
-	return res.ID, err
-}
-
-// await starts the container, unless it runs already, and returns what run does.
-func (m *manager) await(ctx context.Context, name string) (string, error) {
 	if _, err := m.docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
 		return "", err
 	}
@@ -299,11 +287,11 @@ func (m *manager) await(ctx context.Context, name string) (string, error) {
 	return out.String(), err
 }
 
-// removeMeasures removes the containers of run that a manager left when it was cut off.
-func (m *manager) removeMeasures(ctx context.Context, left []container.Summary) {
+// removeContainers removes what a manager left when it was cut off.
+func (m *manager) removeContainers(ctx context.Context, left []container.Summary) {
 	for _, c := range left {
 		if _, err := m.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
-			slog.Error("remove a measuring container", "error", err)
+			slog.Error("remove a container", "container", c.Names, "error", err)
 		}
 	}
 }

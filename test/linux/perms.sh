@@ -3,7 +3,7 @@
 vol() { docker volume inspect -f '{{.Mountpoint}}' "$1"; }
 echo "      docker.sock: $(stat -c '%U:%G %a' /var/run/docker.sock), in the manager: $(docker exec agentruntime-manager stat -c '%u:%g %a' /var/run/docker.sock)"
 echo "      manager: $(docker exec agentruntime-manager sh -c "id -u; grep -E '^(CapEff|NoNewPrivs)' /proc/1/status" | tr '\n' ' ')"
-for v in agentruntime_data agentruntime-backups ar-v-it agentruntime_caddy-data; do
+for v in agentruntime_data agentruntime-backups "$(volumes_of it)" agentruntime_caddy-data; do
 	echo "      $v: $(stat -c '%u:%g %a' "$(vol $v)")"
 done
 ls -ln "$(vol agentruntime_data)" "$(vol agentruntime-backups)" | sed 's/^/      /'

@@ -21,6 +21,8 @@ finish() { exit $FAILED; }
 
 stack() { docker compose -f deploy/docker-compose.yml -f test/linux/fakeai.yml --env-file .env "$@"; }
 ar() { docker exec -i agentruntime-edge agentruntime "$@"; }
+volumes_of() { docker volume ls -q -f "label=agentruntime.instance=$1" -f "name=ar-v-"; }
+files_of() { docker volume inspect -f '{{.Mountpoint}}' "$(volumes_of "$1")"; } # fails while there are two
 inst() { # inst <id> <script>
 	docker exec "ar-i-$1" bash -c "$2"
 }

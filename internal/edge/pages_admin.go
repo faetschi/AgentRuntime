@@ -236,7 +236,8 @@ var _ = template.Must(pages.Parse(`
 {{define "deleted"}}{{template "head" "Deleted"}}{{template "admin" .}}
 {{template "heading" ((heading (printf "%s was deleted" .ID)).Under "/admin/instances" "Instances")}}
 {{template "done" .Done}}{{template "failed" .Failed}}
-<p>Its data and backups are still on the server, the data in the Docker volume <code>ar-v-{{.ID}}</code>.</p>
+<p>Its data and backups are still on the server.</p>
+<details class="more"><summary>Find its data</summary><p>On the server, this shows the name of its Docker volume.</p><p><code>docker volume ls -q -f label=agentruntime.instance={{.ID}} -f name=ar-v-{{.ID}}</code></p></details>
 {{if .Busy}}<p class="nojs"><a class="button quiet" href="">{{icon "refresh-cw"}}Check again</a></p>{{else}}<p>If its container is still there, <a href="/admin/instances/{{.ID}}/delete">delete it again</a>.</p>{{end}}
 {{template "jobs" .}}{{end}}
 

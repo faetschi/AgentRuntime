@@ -127,6 +127,19 @@ func TestValidBackupFile(t *testing.T) {
 	}
 }
 
+// What tar said on a full volume, and for a path it can't unpack.
+func TestDiskFullOutput(t *testing.T) {
+	for output, want := range map[string]bool{
+		"tar: ./more: Wrote only 3584 of 10240 bytes":    true,
+		"gzip: stdout: No space left on device":          true,
+		"tar: ./nnnn/f: Cannot open: File name too long": false,
+	} {
+		if got := (exitError{2, output}).diskFull(); got != want {
+			t.Errorf("%q: %t", output, got)
+		}
+	}
+}
+
 func TestParseWorkers(t *testing.T) {
 	for out, want := range map[string]int{
 		"running\n  pid             7\n  workers         none\n  version         1\n": 0,
@@ -156,19 +169,20 @@ func TestSpecAndFiles(t *testing.T) {
 		}
 		return f
 	}
-	s := m.spec("it", "sha256:a", "n1")
+	s := m.spec("it", "ar-v-it", "sha256:a", "n1")
 	h := s.HostConfig
 	if s.Name != "ar-i-it" || s.Config.User != "1000:1000" || h.CapDrop[0] != "ALL" || !slices.Contains(h.SecurityOpt, "no-new-privileges") ||
 		!*h.Init || h.Memory != h.MemorySwap || *h.PidsLimit != 1024 || h.Privileged || h.PortBindings != nil {
 		t.Errorf("hardening: %+v %+v", s.Config, h)
 	}
 	before := configHash(s, files("it"))
-	if before != configHash(m.spec("it", "sha256:a", "n1"), files("it")) {
+	if before != configHash(m.spec("it", "ar-v-it", "sha256:a", "n1"), files("it")) {
 		t.Error("hash is not stable")
 	}
 	for _, other := range []string{
-		configHash(m.spec("it", "sha256:b", "n1"), files("it")),
-		configHash(m.spec("it", "sha256:a", "n2"), files("it")),
+		configHash(m.spec("it", "ar-v-it", "sha256:b", "n1"), files("it")),
+		configHash(m.spec("it", "ar-v-it", "sha256:a", "n2"), files("it")),
+		configHash(m.spec("it", "ar-v-it--x", "sha256:a", "n1"), files("it")),
 		configHash(s, files("legal")),
 	} {
 		if other == before {

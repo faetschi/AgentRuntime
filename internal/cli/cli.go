@@ -234,7 +234,8 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 		if err := manager.Remove(ctx, pos[0]); err != nil {
 			return fmt.Errorf("its container is still there, run the command again: %w", err)
 		}
-		fmt.Fprintf(out, "Deleted %s. Its data was kept in the volume %s; delete it for good with: docker exec %s agentruntime volume rm %[2]s\n",
+		fmt.Fprintf(out, "Deleted %s. Its data was kept in a volume. This shows its name: docker volume ls -q -f label=agentruntime.instance=%[1]s -f name=%s\n"+
+			"Delete it for good with: docker exec %s agentruntime volume rm <name>\n",
 			pos[0], managerapi.VolumeName(pos[0]), managerapi.ManagerContainer)
 		// Said, not done: the key file is in egress, out of edge's reach.
 		fmt.Fprintf(out, "If it had an AI key of its own, release it: docker exec -it %s agentruntime key assign %s default\n",

@@ -69,9 +69,8 @@ func cleanup() {
 	docker("", "volume", "rm", "agentruntime-e2e-backups")
 	for _, id := range instances {
 		docker("", "network", "rm", "ar-n-"+id)
-		docker("", "volume", "rm", "ar-v-"+id)
-		tmp, _ := docker("", "volume", "ls", "-q", "--filter", "name=^ar-t-"+id+"-")
-		for _, v := range strings.Fields(tmp) {
+		volumes, _ := docker("", "volume", "ls", "-q", "--filter", "label=agentruntime.instance="+id)
+		for _, v := range strings.Fields(volumes) {
 			docker("", "volume", "rm", v)
 		}
 	}
@@ -132,10 +131,10 @@ func TestMain(m *testing.M) {
 		fmt.Println("AgentRuntime containers already exist on this machine; not touching them")
 		os.Exit(1)
 	}
-	// A removed installation leaves its instances' data behind, and cleanup deletes the volumes with these names.
+	// A removed installation leaves its instances' data behind, and cleanup deletes these instances' volumes.
 	for _, id := range instances {
-		if _, err := docker("", "volume", "inspect", "ar-v-"+id); err == nil {
-			fmt.Printf("volume ar-v-%s already exists on this machine; not touching it\n", id)
+		if out, _ := docker("", "volume", "ls", "-q", "--filter", "label=agentruntime.instance="+id); out != "" {
+			fmt.Printf("%s already exist on this machine; not touching them\n", out)
 			os.Exit(1)
 		}
 	}
