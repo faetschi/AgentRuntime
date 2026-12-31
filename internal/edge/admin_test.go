@@ -554,7 +554,7 @@ func TestDeletedStillRuns(t *testing.T) {
 		v.manager.running["legal"], v.manager.running["it"], v.manager.running["never-known"] = "x", "x", "x"
 	})
 	page, allRight := v.overview(ann)
-	for _, want := range []string{"3 of 7 places taken", "2 containers run without an instance", `<a href="/admin/instances/legal">legal</a><small><span class="state failed">deleted, still running`} {
+	for _, want := range []string{"3 of 7 places taken", "2 containers run without an instance", "ar-i-never-known", `<a href="/admin/instances/legal">legal</a><small><span class="state failed">deleted, still running`} {
 		if !strings.Contains(page, want) {
 			t.Error("missing", want)
 		}
@@ -568,6 +568,23 @@ func TestDeletedStillRuns(t *testing.T) {
 		}
 	})
 	if page, _ := v.overview(ann); !strings.Contains(page, "All 7 places") {
+		t.Error(page)
+	}
+}
+
+// One created while the overview is put together is not a leftover container.
+func TestCreatedWhileLooking(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.stopWatcher() // it lists too
+	v.manager.set(func() {
+		v.manager.limits, v.manager.running["new"] = roomNow, "x"
+		v.manager.onList = func() {
+			v.manager.onList = nil
+			v.must(v.db.CreateInstance("new", "New", false))
+		}
+	})
+	if page, allRight := v.overview(ann); !allRight || strings.Contains(page, "unknown, but running") || !strings.Contains(page, `<a href="/admin/instances/new">new</a>`) {
 		t.Error(page)
 	}
 }

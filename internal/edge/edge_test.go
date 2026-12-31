@@ -43,6 +43,7 @@ type fakeManager struct {
 	limits               managerapi.Limits
 	downFor, asked       int // Limits fails this often; Status calls so far
 	lists                int
+	onList               func() // called by List, with mu held
 	backupErr            error
 	max                  int // if set, so many may run
 	programs             int
@@ -121,6 +122,9 @@ func (m *fakeManager) List(context.Context) (map[string]managerapi.Status, error
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lists++
+	if m.onList != nil {
+		m.onList()
+	}
 	all := map[string]managerapi.Status{}
 	for id := range m.running {
 		all[id] = managerapi.Status{ID: id, State: managerapi.Running, Workers: -1}
