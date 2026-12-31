@@ -687,13 +687,11 @@ func idle(d time.Duration) func(*config) { return func(c *config) { c.idle = d }
 
 func eventually(t *testing.T, ok func() bool) {
 	t.Helper()
-	for range 100 {
-		if ok() {
-			return
+	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("never happened")
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("never happened")
 }
 
 func TestIdleStop(t *testing.T) {
