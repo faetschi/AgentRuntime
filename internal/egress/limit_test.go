@@ -140,8 +140,19 @@ func TestBodyChecks(t *testing.T) {
 	if status, _ := post(chat, `{"model":"gpt","stream":true,"stream_options":`+strings.Replace(named(maxNames), `"model":"gpt"`, `"include_usage":true,"a":0`, 1)+`}`); status != 400 || got != "" {
 		t.Error("too many names inside", status)
 	}
-	if status, _ := post(chat, `{"model":"gpt"}`); status != 200 || e.buffered.Used("it") != 0 || e.requests.Used("it") != 0 {
-		t.Error("not given back", status, e.buffered.Used("it"), e.requests.Used("it"))
+	if status, _ := post(chat, `{"model":"gpt"}`); status != 200 {
+		t.Error("the last one", status)
+	}
+	eventually(t, "not given back", func() bool { return e.buffered.Used("it") == 0 && e.requests.Used("it") == 0 })
+}
+
+// eventually waits for a state: a handler gives back only after the client has the answer.
+func eventually(t *testing.T, failed string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal(failed)
+		}
 	}
 }
 
@@ -253,15 +264,12 @@ func TestBodyMemory(t *testing.T) {
 	}
 
 	// Announcing much and sending little claims little.
+	eventually(t, "not given back", func() bool { return held() == 0 })
 	in, out := io.Pipe()
 	done := make(chan int)
 	go func() { done <- post(in) }()
 	io.WriteString(out, `{"input":`)
-	for deadline := time.Now().Add(5 * time.Second); held() == 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the slow request did not arrive")
-		}
-	}
+	eventually(t, "the slow request did not arrive", func() bool { return held() != 0 })
 	if n := held(); n > 64<<10 {
 		t.Error("claimed", n)
 	}
@@ -275,9 +283,11 @@ func TestBodyMemory(t *testing.T) {
 	if status := <-done; status != 200 {
 		t.Error("the slow one", status)
 	}
-	if status := post(strings.NewReader(`{"input":"b"}`)); status != 200 || held() != 0 {
-		t.Error("not given back", status, held())
+	eventually(t, "the slow one was not given back", func() bool { return held() == 0 })
+	if status := post(strings.NewReader(`{"input":"b"}`)); status != 200 {
+		t.Error("after the slow one", status)
 	}
+	eventually(t, "not given back", func() bool { return held() == 0 })
 }
 
 func TestUpstreamLimits(t *testing.T) {
