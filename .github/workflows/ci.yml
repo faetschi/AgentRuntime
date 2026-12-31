@@ -39,9 +39,13 @@ jobs:
       # TestIoctlRules tries all 2^32 commands, too slow with -race; the integration job runs it without.
       - name: go test -race
         run: go test -race -gcflags=golang.org/x/crypto/...=-race=false -skip '^TestIoctlRules$' ./...
+      # With Pi Roam beside it, the plugin runs on Pi Roam's own test server.
       - name: bridge plugin
         working-directory: plugins/bridge
-        run: node --test "test/*.test.ts"
+        run: |
+          npm ci --no-audit --no-fund --prefix ../../deploy/instance/pi-roam
+          ln -s ../../deploy/instance/pi-roam/node_modules node_modules
+          node --test "test/*.test.ts"
 
   integration:
     runs-on: ubuntu-24.04

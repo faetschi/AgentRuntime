@@ -1,5 +1,4 @@
-// Limited rights on Pi Roam's own test server, with its real roles and store. It needs Pi Roam's package as node_modules
-// beside or above this folder, Linux, and a minute or two: see the README.
+// Limited rights on Pi Roam's own test server, with its real roles and store. It needs Pi Roam's package, see the README.
 
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
@@ -16,6 +15,8 @@ try {
 } catch {
 	hasPiRoam = false;
 }
+// CI must notice when it is missing.
+if (process.env.CI) hasPiRoam = true;
 const real = { skip: !hasPiRoam && "Pi Roam is not installed" };
 
 const KEY = "k".repeat(64);

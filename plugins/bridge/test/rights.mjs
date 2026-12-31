@@ -161,3 +161,28 @@ export async function rights(boss, person, workspace) {
 
 /** The column of `TABLE` a person should have. */
 export const column = (name) => Object.fromEntries(Object.entries(TABLE).map(([what, who]) => [what, who[name]]));
+
+// In a running instance: BOSS and PERSON are Pi Roam sign-in tokens, COLUMN the column PERSON should have, PLACE the
+// workspace, or the top. `docker exec -i -w /opt/pi-roam ... node --input-type=module -` finds the imports.
+if (process.env.COLUMN) {
+	const { createHost, webSocketLink } = await import("@earendil-works/chord");
+	const { WebSocket } = await import("@earendil-works/pi-roam/v1/server");
+	const connect = async (token) => {
+		const host = "pi.agentruntime.internal";
+		const socket = new WebSocket("ws://127.0.0.1:8799/chord", ["pi-roam", `pi.token.${token}`], {
+			headers: { host, origin: `https://${host}` },
+		});
+		const client = createHost({ onError: () => {} });
+		// Listening before "open", as the page does: Pi Roam's hello can arrive with it and would be lost.
+		client.connect(webSocketLink(socket), { principal: { kind: "server" } }, ctx);
+		await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
+		await client.load([], ctx);
+		return client;
+	};
+	const [boss, person] = [await connect(process.env.BOSS), await connect(process.env.PERSON)];
+	const place = process.env.PLACE || (await at(boss, v1.PI_WORKSPACE)).info.value.workspace;
+	const found = await rights(boss, person, place);
+	const wrong = Object.entries(column(process.env.COLUMN)).filter(([what, may]) => found[what] !== may);
+	for (const [what, may] of wrong) console.log(`${what}: should be ${may ? "possible" : "refused"}, but isn't`);
+	process.exit(wrong.length === 0 ? 0 : 1);
+}
