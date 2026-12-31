@@ -735,8 +735,11 @@ func TestStack(t *testing.T) {
 		post("/admin/instances", url.Values{"id": {"ops"}, "name": {"Operations"}})
 		post("/admin/instances/ops/members", url.Values{"user": {"dora"}, "role": {"member"}})
 		post("/admin/instances/ops/key", url.Values{"key": {"team"}})
-		if _, body := page("/admin/instances/ops"); !strings.Contains(body, "Uses: team") {
+		if _, body := page("/admin/api/instances/ops"); !strings.Contains(body, `"key":"team"`) {
 			t.Error("the key is not shown:", body)
+		}
+		if _, body := page("/admin/instances/ops"); !strings.Contains(body, "/_agentruntime/app/") {
+			t.Error("the image has no built admin pages:", body)
 		}
 		if _, body := page("/admin/keys"); !strings.Contains(body, "team") || strings.Contains(body, "real-team-key") {
 			t.Error("keys page:", body)
@@ -751,7 +754,7 @@ func TestStack(t *testing.T) {
 		}
 		post("/admin/instances/ops/members/dora/remove", url.Values{})
 		eventually(t, 30*time.Second, "the restart is done", func() bool {
-			_, body := page("/admin/instances/ops")
+			_, body := page("/admin/api/instances/ops")
 			return strings.Contains(body, "It was not running.")
 		})
 		if _, body := page("/admin/audit?instance=ops"); !strings.Contains(body, "member remove") || !strings.Contains(body, "key assign team") || !strings.Contains(body, ">root<") {

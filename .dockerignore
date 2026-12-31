@@ -3,8 +3,11 @@
 !go.sum
 !cmd
 !internal
+!web/admin
 !deploy/instance
 !deploy/ca
 !deploy/trust-ca.sh
 !plugins/bridge
 plugins/bridge/test
+web/admin/node_modules
+internal/edge/app/dist

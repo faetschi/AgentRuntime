@@ -36,6 +36,8 @@ type admin struct {
 	r  *http.Request
 	me store.User
 	db *store.Store // logs changes as me
+
+	api bool // answers with JSON, see api.go
 }
 
 type data map[string]any
@@ -65,12 +67,19 @@ var done = map[string]string{
 func (e *edge) adminHandler() http.Handler {
 	mux := http.NewServeMux()
 	type key struct{}
-	handle := func(pattern string, f func(*admin)) {
+	serve := func(pattern string, api bool, f func(*admin)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			me := r.Context().Value(key{}).(store.User)
-			f(&admin{e, w, r, me, e.store.As(me.Name)})
+			f(&admin{e, w, r, me, e.store.As(me.Name), api})
 		})
 	}
+	handle := func(pattern string, f func(*admin)) { serve(pattern, false, f) }
+	// A change to an instance, for the form and for the script: one handler, so one set of rules.
+	change := func(path string, f func(*admin)) {
+		handle("POST /admin/instances/{id}/"+path, f)
+		serve("POST "+apiPath+"instances/{id}/"+path, true, f)
+	}
+	serve("GET "+apiPath+"instances/{id}", true, (*admin).instanceJSON)
 	handle("GET /admin", (*admin).overview)
 	handle("GET /admin/people", (*admin).people)
 	handle("GET /admin/new-person", func(a *admin) { a.newPerson(http.StatusOK, "") })
@@ -87,20 +96,20 @@ func (e *edge) adminHandler() http.Handler {
 	handle("GET /admin/instances", (*admin).instanceList)
 	handle("GET /admin/new-instance", func(a *admin) { a.newInstance(http.StatusOK, "") })
 	handle("POST /admin/instances", (*admin).createInstance)
-	handle("GET /admin/instances/{id}", func(a *admin) { a.instancePage(http.StatusOK, nil) })
-	handle("POST /admin/instances/{id}/rename", (*admin).rename)
-	handle("POST /admin/instances/{id}/members", (*admin).setMember)
+	handle("GET /admin/instances/{id}", (*admin).instance)
+	change("rename", (*admin).rename)
+	change("members", (*admin).setMember)
 	handle("GET /admin/instances/{id}/members/{name}/remove", (*admin).confirmRemove)
-	handle("POST /admin/instances/{id}/members/{name}/remove", (*admin).removeMember)
-	handle("POST /admin/instances/{id}/stop", func(a *admin) { a.long("stop") })
-	handle("POST /admin/instances/{id}/backup", func(a *admin) { a.long("backup") })
-	handle("POST /admin/instances/{id}/keep-running", (*admin).keepRunning)
+	change("members/{name}/remove", (*admin).removeMember)
+	change("stop", func(a *admin) { a.long("stop") })
+	change("backup", func(a *admin) { a.long("backup") })
+	change("keep-running", (*admin).keepRunning)
 	handle("GET /admin/instances/{id}/delete", func(a *admin) { a.confirmDelete(http.StatusOK, "") })
-	handle("POST /admin/instances/{id}/delete", (*admin).delete)
-	handle("POST /admin/instances/{id}/key", func(a *admin) {
+	change("delete", (*admin).delete)
+	change("key", func(a *admin) {
 		id := a.r.PathValue("id")
 		a.assign(id, "/admin/instances/"+id, func(message string) {
-			a.instancePage(http.StatusBadRequest, map[string]string{"key": message})
+			a.instanceError(http.StatusBadRequest, "key", message)
 		})
 	})
 	handle("GET /admin/keys", func(a *admin) { a.keys(http.StatusOK, "") })
@@ -146,6 +155,10 @@ func notFound(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *admin) page(status int, name string, d data) {
+	if a.api {
+		a.answer(status, outcome{Error: d.text("Error"), Ask: d.texts("Warnings")})
+		return
+	}
 	d["Done"] = done[a.r.URL.Query().Get("done")]
 	d["F"] = a.r.PostForm // what was typed; templates never put a password back
 	d["Me"] = a.me
@@ -155,6 +168,10 @@ func (a *admin) page(status int, name string, d data) {
 }
 
 func (a *admin) to(path, what string) {
+	if a.api {
+		a.answer(http.StatusOK, outcome{Done: done[what]})
+		return
+	}
 	http.Redirect(a.w, a.r, path+"?done="+what, http.StatusSeeOther)
 }
 
@@ -576,7 +593,28 @@ func (a *admin) createInstance() {
 	}
 }
 
-func (a *admin) instancePage(status int, errs map[string]string) {
+// jobRow is a job with when it was, in words.
+type jobRow struct {
+	store.Job
+	Ago string
+}
+
+// instanceView is what there is to show of an instance.
+type instanceView struct {
+	Row          instanceRow
+	Deleted      bool // then only the jobs are known
+	Jobs, Failed []jobRow
+	Busy         bool
+	Names        map[string]string
+	Others       []store.User // who are not in it
+	Memberships  []store.Membership
+	Listing      aikeys.Listing
+	KeyErr       error
+	Measured     time.Time // when the disk was
+}
+
+// readInstance reads the instance of the address, or answers and returns ok false.
+func (a *admin) readInstance() (v instanceView, ok bool) {
 	id := a.r.PathValue("id")
 	instances, err1 := a.store.Instances()
 	jobs, err2 := a.store.Jobs(id)
@@ -587,54 +625,66 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 	failures, _, err7 := a.failedJobs(instanceNames(instances))
 	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
 		fail(a.w, err)
-		return
+		return v, false
 	}
-	type job struct {
-		store.Job
-		Ago string
+	for _, j := range jobs {
+		v.Jobs = append(v.Jobs, jobRow{j, ago(j.At)})
 	}
-	rows := make([]job, len(jobs))
-	for n, j := range jobs {
-		rows[n] = job{j, ago(j.At)}
-		rows[n].At = when(j.At)
-	}
-	var failed []job
 	for _, j := range failures {
 		if j.Instance == id {
-			failed = append(failed, job{j, ago(j.At)})
+			v.Failed = append(v.Failed, jobRow{j, ago(j.At)})
 		}
 	}
-	busy := slices.ContainsFunc(jobs, func(j store.Job) bool { return j.State == store.JobWaiting || j.State == store.JobRunning })
+	v.Busy = slices.ContainsFunc(jobs, func(j store.Job) bool { return j.State == store.JobWaiting || j.State == store.JobRunning })
 	n := slices.IndexFunc(instances, func(i store.Instance) bool { return i.ID == id })
 	if n < 0 {
 		if !deleted {
 			notFound(a.w, a.r)
-			return
+			return v, false
 		}
-		a.page(status, "deleted", data{"ID": id, "Jobs": rows, "Failed": failed, "Busy": busy})
-		return
+		v.Deleted = true
+		return v, true
 	}
 	// A finished deletion was of an earlier instance with this ID. What it says to do would delete this one.
-	rows = slices.DeleteFunc(rows, func(j job) bool {
+	v.Jobs = slices.DeleteFunc(v.Jobs, func(j jobRow) bool {
 		return j.Action == "delete" && (j.State == store.JobDone || j.State == store.JobFailed)
 	})
-	listing, keyErr := a.listKeys()
+	v.Listing, v.KeyErr = a.listKeys()
 	sizes, at := a.sizes(instances) // all of them: the measurement is shared with the list
-	row := instanceRow{instances[n], a.states(a.r.Context(), instances[n:n+1])[id], keyName(listing, keyErr, id), membersOf(memberships, id),
+	v.Measured, v.Memberships, v.Names = at, memberships, displayNames(users)
+	v.Row = instanceRow{instances[n], a.states(a.r.Context(), instances[n:n+1])[id], keyName(v.Listing, v.KeyErr, id), membersOf(memberships, id),
 		diskText(sizes, at, id), jobTexts(unfinished)[id]}
-	names := displayNames(users)
-	others := slices.DeleteFunc(users, func(u store.User) bool {
-		return slices.ContainsFunc(row.Members, func(m store.Membership) bool { return m.User == u.Name })
+	v.Others = slices.DeleteFunc(users, func(u store.User) bool {
+		return slices.ContainsFunc(v.Row.Members, func(m store.Membership) bool { return m.User == u.Name })
 	})
-	name := row.Name
+	return v, true
+}
+
+func (a *admin) instancePage(status int, errs map[string]string) {
+	v, ok := a.readInstance()
+	if !ok {
+		return
+	}
+	for n := range v.Jobs {
+		v.Jobs[n].At = when(v.Jobs[n].At)
+	}
+	if v.Deleted {
+		a.page(status, "deleted", data{"ID": a.r.PathValue("id"), "Jobs": v.Jobs, "Failed": v.Failed, "Busy": v.Busy})
+		return
+	}
+	name := v.Row.Name
 	if a.r.PostForm.Has("name") {
 		name = a.r.PostForm.Get("name")
 	}
-	a.page(status, "instance", data{"I": row, "Name": name, "Jobs": rows, "Failed": failed, "Names": names, "Host": a.host, "Idle": a.idleText(), "Busy": busy, "Others": others,
-		"Keys": listing.Keys, "KeysDown": keyErr != nil, "Err": errs, "Measured": measuredAgo(at)})
+	a.page(status, "instance", data{"I": v.Row, "Name": name, "Jobs": v.Jobs, "Failed": v.Failed, "Names": v.Names, "Host": a.host, "Idle": a.idleText(), "Busy": v.Busy, "Others": v.Others,
+		"Keys": v.Listing.Keys, "KeysDown": v.KeyErr != nil, "Err": errs, "Measured": measuredAgo(v.Measured)})
 }
 
 func (a *admin) instanceError(status int, form, message string) {
+	if a.api {
+		a.answer(status, outcome{Error: message})
+		return
+	}
 	a.instancePage(status, map[string]string{form: message})
 }
 

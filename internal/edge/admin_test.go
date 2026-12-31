@@ -130,6 +130,7 @@ var adminPages = []string{
 	"/admin", "/admin/people", "/admin/people?q=a", "/admin/new-person", "/admin/people/bob", "/admin/people/bob/disable", "/admin/people/bob/delete",
 	"/admin/instances", "/admin/new-instance", "/admin/instances/it", "/admin/instances/it/members/ann/remove",
 	"/admin/instances/it/delete", "/admin/keys", "/admin/new-key", "/admin/keys/team/replace", "/admin/keys/team/delete", "/admin/audit", "/admin/audit?person=ann&instance=it&page=2",
+	"/admin/api/instances/it",
 }
 
 var adminPosts = []string{
@@ -138,6 +139,8 @@ var adminPosts = []string{
 	"/admin/instances/it/members/ann/remove", "/admin/instances/it/stop", "/admin/instances/it/backup",
 	"/admin/instances/it/keep-running", "/admin/instances/it/delete", "/admin/instances/it/key", "/admin/keys",
 	"/admin/new-key", "/admin/keys/team/replace", "/admin/keys/team/delete",
+	"/admin/api/instances/it/rename", "/admin/api/instances/it/members", "/admin/api/instances/it/members/ann/remove", "/admin/api/instances/it/stop",
+	"/admin/api/instances/it/backup", "/admin/api/instances/it/keep-running", "/admin/api/instances/it/delete", "/admin/api/instances/it/key",
 }
 
 // A form that would do something at every one of the addresses above.

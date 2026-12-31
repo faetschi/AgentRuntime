@@ -77,6 +77,7 @@ func (e *edge) portalHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", e.home)
 	mux.HandleFunc("GET "+stylePath, serveStyle)
+	mux.HandleFunc("GET "+appPath, e.serveApp)
 	mux.HandleFunc("POST /login", e.login)
 	if e.sso != nil {
 		mux.HandleFunc("GET /oidc/login", e.startCompanyLogin)

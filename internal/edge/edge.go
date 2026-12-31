@@ -36,6 +36,7 @@ type manager interface {
 	Usage(ctx context.Context, ids ...string) (map[string]managerapi.Usage, error)
 	UsageStill(ctx context.Context, id string) (managerapi.Usage, error)
 	List(ctx context.Context) (map[string]managerapi.Status, error)
+	Health(ctx context.Context) (map[string]managerapi.Health, error)
 }
 
 type config struct {
@@ -49,8 +50,9 @@ type config struct {
 	front    string                 // host name of the only client the portal answers; "" answers anyone
 
 	company      companySettings
-	localOff     bool          // no password logins
-	recheckEvery time.Duration // how often company sessions are checked; only tests change it
+	app          map[string]appFile // the admin pages that run in the browser; without them the server draws all
+	localOff     bool               // no password logins
+	recheckEvery time.Duration      // how often company sessions are checked; only tests change it
 }
 
 // maxConns is how many connections one address may have open. Only the reverse proxy, which brings everyone, may have
@@ -107,13 +109,17 @@ func Run(ctx context.Context) error {
 		return err
 	}
 
+	app, err := loadApp(appFiles)
+	if err != nil {
+		return err
+	}
 	api := &managerapi.Client{
 		BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
 		Token:   secret.Manager(),
 	}
 	e := newEdge(config{
 		secret: secret, host: host, idle: idle, store: db, front: "caddy",
-		company: settings, localOff: localOff, recheckEvery: 15 * time.Minute,
+		company: settings, app: app, localOff: localOff, recheckEvery: 15 * time.Minute,
 		manager:  api,
 		keyStore: aikeys.Client{BaseURL: "http://" + managerapi.EgressAdminAlias + ":3129", Token: secret.KeyAdmin()},
 		backend: func(id string) string {

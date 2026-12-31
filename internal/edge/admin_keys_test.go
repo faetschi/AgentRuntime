@@ -304,7 +304,7 @@ func TestAdminKeysSecretsRemoved(t *testing.T) {
 	form := url.Values{"name": {"team"}, "secret": {"s3cret"}, "password": {"wrong"}}
 	r := httptest.NewRequest("POST", "/admin/new-key", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	a := &admin{v.e, httptest.NewRecorder(), r, store.User{Name: "ann"}, v.db}
+	a := &admin{v.e, httptest.NewRecorder(), r, store.User{Name: "ann"}, v.db, false}
 	refused := false
 	a.setKey(false, func(int, string) {
 		refused = true
