@@ -40,7 +40,7 @@ const js = async (expression) => {
 	return r.result.value;
 };
 const until = async (what, expression) => {
-	for (let n = 0; n < 100; n++) { try { if (await js(expression)) return true; } catch { /* between two pages */ } await sleep(50); }
+	for (let n = 0; n < 300; n++) { try { if (await js(expression)) return true; } catch { /* between two pages */ } await sleep(50); }
 	console.log("  timed out:", what);
 	return false;
 };
@@ -91,8 +91,11 @@ try {
 
 	// The first of two quick changes is slow: the second is sent after it, and wins.
 	const sent = [];
-	await intercept("*/members", async p => { sent.push(/role=(\w+)/.exec(p.request.postData)[1]); if (sent.length === 1) await sleep(600); await goOn(p); });
+	let release;
+	const held = new Promise(r => { release = r; });
+	await intercept("*/members", async p => { sent.push(/role=(\w+)/.exec(p.request.postData)[1]); if (sent.length === 1) await held; await goOn(p); });
 	await choose(role, "member");
+	await until("the first request", `${q(sign)}.textContent === "Saving"`);
 	await sleep(100);
 	const early = await js(`${q(sign)}.textContent`);
 	await choose(role, "admin");
@@ -100,6 +103,7 @@ try {
 	await choose(role, "member");
 	await sleep(50);
 	await choose(role, "admin");
+	release();
 	ok("not Saved before the server said so", early === "Saving");
 	ok("the last change wins", await until("Saved", `${q(sign)}.textContent === "Saved"`) && sent.join() === "member,admin");
 	await page("Fetch.disable");
@@ -176,6 +180,9 @@ try {
 	await fill("#f-password", "winter26");
 	await tab();
 	ok("a short password", await until("the message", `${q("#r-password")}.textContent === "Too short: 8 of 12."`));
+	await fill("#f-password", "ü".repeat(37));
+	await tab();
+	ok("a password that is too long in bytes", await until("the message", `${q("#r-password")}.textContent === "Too long: 74 of 72 bytes."`));
 	ok("a wrong user name", await until("the message", `${q("#r-name")}.textContent.includes("without accents")`));
 
 	// By keyboard alone: everything can be reached and shows it.

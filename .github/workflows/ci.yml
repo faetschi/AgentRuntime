@@ -37,7 +37,10 @@ jobs:
           go vet -tags e2e ./...
       # x/crypto is left uninstrumented: with -race, password hashing takes seconds and the tests' time limits fail.
       # TestIoctlRules tries all 2^32 commands, too slow with -race; the integration job runs it without.
+      # With CHROME, TestInBrowser uses the admin pages in the runner's own Chrome.
       - name: go test -race
+        env:
+          CHROME: /usr/bin/google-chrome
         run: go test -race -gcflags=golang.org/x/crypto/...=-race=false -skip '^TestIoctlRules$' ./...
       - name: bridge plugin
         working-directory: plugins/bridge

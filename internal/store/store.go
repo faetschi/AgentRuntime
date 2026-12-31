@@ -161,15 +161,17 @@ func one(res sql.Result, err error, missing string) error {
 	return nil
 }
 
-// MinPassword is how many characters a password needs.
-const MinPassword = 12
+const (
+	MinPassword = 12 // characters
+	MaxPassword = 72 // bytes, all that bcrypt looks at
+)
 
 func hashPassword(password string) ([]byte, error) {
 	if utf8.RuneCountInString(password) < MinPassword {
 		return nil, fmt.Errorf("the password needs at least %d characters", MinPassword)
 	}
-	if len(password) > 72 {
-		return nil, errors.New("the password may have at most 72 bytes")
+	if len(password) > MaxPassword {
+		return nil, fmt.Errorf("the password may have at most %d bytes", MaxPassword)
 	}
 	return bcrypt.GenerateFromPassword([]byte(password), passwordCost)
 }

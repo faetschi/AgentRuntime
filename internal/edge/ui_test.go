@@ -41,7 +41,7 @@ const sample = `
 {{template "field" ((field "a" "A field" "Its rule, before the mistake").Is "typed")}}
 {{template "field" (((field "b" "A field with a mistake" "Its rule").Is "Typed").Wrong "What is wrong with it.")}}
 {{template "field" ((((((field "c" "With all" "Its rule").End ".example").From "x").NotNeeded).For "a").Checked "id")}}
-{{template "field" (((field "d" "Password" "At least 12 characters").Secret "new-password").AtLeast 12)}}
+{{template "field" (((field "d" "Password" "At least 12 characters").Secret "new-password").Between 12 72)}}
 {{template "field" (((field "e" "Again" "The same again").Secret "new-password").SameAs "d")}}
 {{template "buttons" (buttons "plus" "Create" "#")}}
 </form>

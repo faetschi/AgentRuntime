@@ -80,7 +80,7 @@ var _ = template.Must(pages.Parse(`
 <form method="post" action="/admin/people" class="plate form" data-checked>
 {{template "field" (((((field "display" "Name" "What others see. At most 80 characters").Is (.F.Get "display")).Wrong (index .Wrong "display").Message).Checked "display").NotNeeded)}}
 {{template "field" ((((field "name" "User name" "For the login. Letters without accents, digits and . _ @ + -. Can't be changed later").Is (.F.Get "name")).Wrong (index .Wrong "user").Message).Checked "user")}}
-{{template "field" ((((field "password" "Password" (printf "At least %d characters" .Min)).Secret "new-password").AtLeast .Min).Wrong (index .Wrong "password").Message)}}
+{{template "field" ((((field "password" "Password" (printf "At least %d characters" .Min)).Secret "new-password").Between .Min .Max).Wrong (index .Wrong "password").Message)}}
 {{template "field" ((((field "again" "Password again" "The same again").Secret "new-password").SameAs "password").Wrong (index .Wrong "again").Message)}}
 {{template "buttons" (buttons "user-plus" "Create person" "/admin/people")}}
 </form>
@@ -105,7 +105,7 @@ var _ = template.Must(pages.Parse(`
 <div class="stack">
 {{if and (not .P.Company) (not .P.Admin)}}{{template "panel" ((panel "password" "New password").Help "a new password" "They are logged out at once and need the new password to come back.")}}
 <form method="post" action="/admin/people/{{.P.Name}}/password" class="form" data-checked>
-{{template "field" (((field "password" "New password" (printf "At least %d characters" .Min)).Secret "new-password").AtLeast .Min)}}
+{{template "field" (((field "password" "New password" (printf "At least %d characters" .Min)).Secret "new-password").Between .Min .Max)}}
 {{template "field" (((field "again" "New password again" "The same again").Secret "new-password").SameAs "password")}}
 <p class="buttons"><button class="quiet">Set password</button></p></form>{{template "panelEnd"}}{{end}}
 <section class="plate one"><h2>Platform admin <span class="count">{{if .P.Admin}}Yes{{else}}No{{end}}</span>{{template "info" (info "platform admins" "Sees these admin pages and can change everything here.")}}</h2>

@@ -136,17 +136,18 @@ func TestPicking(t *testing.T) {
 	// A key for a person is that of the instance only they are in.
 	keys := v.e.keyStore.(*fakeKeys)
 	v.done(ann, "/admin/keys/team/instances", "instance", "ann")
-	if keys.assigned["it"] != "team" {
-		t.Error(keys.assigned)
+	assigned := func(id string) string { keys.mu.Lock(); defer keys.mu.Unlock(); return keys.assigned[id] }
+	if assigned("it") != "team" {
+		t.Error(assigned("it"))
 	}
 	if status, out := v.post(ann, "/admin/keys/team/instances", "instance", "Mia Chen"); status != 400 || !strings.Contains(out, "0 instances where nobody else is a member") {
 		t.Error(status, out)
 	}
 	// Releasing takes only an ID: a name could be that of another instance.
 	v.must(v.db.CreateInstance("other", "vanished", false))
-	keys.assigned["other"] = "team"
+	v.done(ann, "/admin/instances/other/key", "key", "team")
 	v.done(ann, "/admin/keys", "instance", "vanished", "key", "default")
-	if keys.assigned["other"] != "team" {
+	if assigned("other") != "team" {
 		t.Error("released the key of an instance with that name")
 	}
 }

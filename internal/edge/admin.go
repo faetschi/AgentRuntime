@@ -297,7 +297,7 @@ func (a *admin) people() {
 }
 
 func (a *admin) newPerson(status int, message string, wrong map[string]fieldCheck) {
-	a.page(status, "new-person", data{"Error": message, "Wrong": wrong, "LocalOff": a.localOff, "Min": store.MinPassword})
+	a.page(status, "new-person", data{"Error": message, "Wrong": wrong, "LocalOff": a.localOff, "Min": store.MinPassword, "Max": store.MaxPassword})
 }
 
 func (a *admin) createPerson() {
@@ -351,7 +351,7 @@ func (a *admin) person(status int, errs map[string]string) {
 	others = slices.DeleteFunc(byName(others), func(i store.Instance) bool {
 		return slices.ContainsFunc(p.In, func(m store.Membership) bool { return m.Instance == i.ID })
 	})
-	a.page(status, "person", data{"P": p, "Others": others, "Self": p.Name == a.me.Name, "LoginOff": a.loginOff(p.User), "Err": errs, "Names": names, "Min": store.MinPassword})
+	a.page(status, "person", data{"P": p, "Others": others, "Self": p.Name == a.me.Name, "LoginOff": a.loginOff(p.User), "Err": errs, "Names": names, "Min": store.MinPassword, "Max": store.MaxPassword})
 }
 
 // personError shows the person's page again with message next to one of its forms.

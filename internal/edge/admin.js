@@ -91,10 +91,12 @@ const checked = form => {
 	};
 	const other = name => form.elements[name];
 	const check = async (input, sending) => {
-		const value = input.value, { check, min, same, fills } = input.dataset;
+		const value = input.value, { check, min, max, same, fills } = input.dataset;
 		const wrong = input.closest(".field").classList.contains("wrong");
 		let message = "";
 		if (min && [...value].length < min) message = `Too short: ${[...value].length} of ${min}.`;
+		const bytes = new TextEncoder().encode(value).length; // checked here, as a password is sent only with its form
+		if (max && bytes > max) message = `Too long: ${bytes} of ${max} bytes.`;
 		if (same && value !== other(same).value) message = "The two passwords differ.";
 		if (check && value.trim()) {
 			const answer = await post("/admin/check", new URLSearchParams({ field: check, value }));

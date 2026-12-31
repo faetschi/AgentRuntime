@@ -246,7 +246,7 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 | `/admin/audit?person=&instance=&page=`, `/admin/help` | |
 | | `/admin/check` (what is wrong with a field; changes nothing) |
 
-With `Accept: application/json`, which only the script sends, a `POST` answers `{"done", "message"}` in place of the redirect, or `{"error"}`. Something is saved only with `done`. A page as the answer is a question, such as before taking away the last Admin. `/admin/check` takes `field` (`id`, `name`, `display`, `user` or `key`) and `value`, and answers `{"message", "suggest", "old"}`. The forms use the same checks, so the browser has no rules of its own but the shortest password, which the page names.
+With `Accept: application/json`, which only the script sends, a `POST` answers `{"done", "message"}` in place of the redirect, or `{"error"}`. Something is saved only with `done`. A page as the answer is a question, such as before taking away the last Admin. `/admin/check` takes `field` (`id`, `name`, `display`, `user` or `key`) and `value`, and answers `{"message", "suggest", "old"}`. The forms use the same checks, so the browser has no rules of its own but the shortest and longest password, which the page names.
 
 The instance pages show each instance's disk use, limit and whether the server enforces it. They never wait for a measurement: `edge` shows the last one with its age, and starts a new one in the background if it is older than a minute.
 

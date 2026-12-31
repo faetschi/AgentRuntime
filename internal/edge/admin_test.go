@@ -478,6 +478,7 @@ func TestOverviewNotices(t *testing.T) {
 	v.manager.set(func() { v.manager.running["other"], v.manager.max, v.manager.lacks = "x", 1, managerapi.CodeDisk })
 	v.must(v.db.SetKeepRunning("it", true))
 	shows(false, "1 instance is stopped, but set to keep running")
+	v.stopWatcher() // it may be starting this one just now
 	v.must(v.db.SetKeepRunning("it", false))
 	v.manager.set(func() { clear(v.manager.running); v.manager.max = 0 })
 	shows(true, "<strong>0 <small>of 7 places")

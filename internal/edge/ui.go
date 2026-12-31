@@ -117,7 +117,7 @@ type field struct {
 	Value, Error            string
 	Check, Fills, Same      string
 	Complete, Suffix, List  string
-	Min                     int
+	Min, Max                int // characters at least, bytes at most
 	Optional                bool
 }
 
@@ -129,7 +129,7 @@ func (f field) End(suffix string) field    { f.Suffix = suffix; return f }
 func (f field) From(list string) field     { f.List = list; return f }
 func (f field) NotNeeded() field           { f.Optional = true; return f }
 func (f field) SameAs(name string) field   { f.Same = name; return f }
-func (f field) AtLeast(n int) field        { f.Min = n; return f }
+func (f field) Between(min, max int) field { f.Min, f.Max = min, max; return f }
 func (f field) Secret(auto string) field   { f.Type, f.Complete = "password", auto; return f }
 
 // rename is a title that can be changed in place. Now is the name it has, and Typed what someone tried instead.
@@ -247,7 +247,7 @@ const uiParts = `
 {{define "empty"}}<p class="empty">{{icon .Icon}}<strong>{{.Title}}</strong>{{with .Text}}<span>{{.}}</span>{{end}}{{if .First.Href}}<a class="button" href="{{.First.Href}}">{{.First.Text}}</a>{{end}}</p>{{end}}
 
 {{define "field"}}<div class="field{{if .Error}} wrong{{end}}"><label for="f-{{.Name}}">{{.Label}}</label>
-<span class="box"><input id="f-{{.Name}}" name="{{.Name}}" type="{{.Type}}" value="{{.Value}}" aria-describedby="r-{{.Name}}" autocapitalize="none" autocomplete="{{or .Complete "off"}}"{{if not .Optional}} required{{end}}{{if .Error}} aria-invalid="true"{{end}}{{with .Check}} data-check="{{.}}"{{end}}{{with .Fills}} data-fills="{{.}}"{{end}}{{with .Same}} data-same="{{.}}"{{end}}{{with .Min}} data-min="{{.}}"{{end}}{{with .List}} list="{{.}}"{{end}}>{{with .Suffix}}<span class="suffix">{{.}}</span>{{end}}<span class="mark-good">{{icon "circle-check"}}</span><span class="mark-wrong">{{icon "circle-alert"}}</span></span>
+<span class="box"><input id="f-{{.Name}}" name="{{.Name}}" type="{{.Type}}" value="{{.Value}}" aria-describedby="r-{{.Name}}" autocapitalize="none" autocomplete="{{or .Complete "off"}}"{{if not .Optional}} required{{end}}{{if .Error}} aria-invalid="true"{{end}}{{with .Check}} data-check="{{.}}"{{end}}{{with .Fills}} data-fills="{{.}}"{{end}}{{with .Same}} data-same="{{.}}"{{end}}{{with .Min}} data-min="{{.}}"{{end}}{{with .Max}} data-max="{{.}}"{{end}}{{with .List}} list="{{.}}"{{end}}>{{with .Suffix}}<span class="suffix">{{.}}</span>{{end}}<span class="mark-good">{{icon "circle-check"}}</span><span class="mark-wrong">{{icon "circle-alert"}}</span></span>
 <p class="rule" id="r-{{.Name}}" aria-live="polite" data-rule="{{.Rule}}">{{or .Error .Rule}}</p></div>{{end}}
 {{define "finder"}}<label class="find">{{icon "search"}}<span class="hidden">{{.Label}}</span><input {{if .List}}list="{{.List}}"{{else}}type="search"{{end}}{{if .Required}} required{{end}} name="{{.Name}}" value="{{.Value}}" placeholder="{{.Label}}" autocomplete="off" autocapitalize="none"></label>{{end}}
 {{define "role"}}<span class="pick">{{icon "user"}}{{icon "shield"}}<select name="role" aria-label="{{.Whose}}"><option value="member">User</option><option value="admin"{{if .Admin}} selected{{end}}>Admin</option></select>{{icon "chevron-down"}}</span>{{end}}
