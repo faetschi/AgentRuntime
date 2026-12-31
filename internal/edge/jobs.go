@@ -106,8 +106,11 @@ func (e *edge) runJob(ctx context.Context, job store.Job) {
 	case "restart":
 		var did int
 		did, err = actions.Restart(ctx, db, e.manager, job.Instance)
-		message = [...]string{"It was not running.", "Restarted.", "Stopped. Nobody may use it, so it stays stopped."}[did]
+		message = [...]string{"It was not running.", "Restarted.", "Stopped. Nobody may use it, so it stays stopped, unless it is set to keep running."}[did]
 		failed = "Access has ended, but the restart failed, so programs left there may still run. Use Stop to end them. "
+		if did == actions.LeftStopped {
+			failed = "Access has ended and the instance was stopped, but starting it again failed. "
+		}
 	case "stop":
 		message, err = "Stopped.", actions.Stop(ctx, db, e.manager, job.Instance)
 	case "backup":

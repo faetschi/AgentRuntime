@@ -389,7 +389,8 @@ func (s *Store) SetKeepRunning(id string, on bool) error {
 }
 
 // Changing marks that an instance's run is about to be stopped or replaced, also for edge when this is another
-// process, and returns how to say that this is over. Run is odd in between, and different afterwards.
+// process, and returns how to say that this is over. Run is odd in between, and different afterwards. Never said, it
+// stays odd until the next change is over.
 func (s *Store) Changing(id string) (done func(), err error) {
 	mark := func(q string) error {
 		_, err := s.db.Exec(q, id)
