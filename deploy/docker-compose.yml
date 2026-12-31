@@ -7,6 +7,7 @@ x-hardened: &hardened
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   tmpfs: [/tmp]
+  oom_score_adj: -500 # when the whole server runs out of memory, Linux kills in the instances first
   logging: # or a flood of refused requests fills the disk
     driver: json-file
     options: {max-size: 20m, max-file: "5"}

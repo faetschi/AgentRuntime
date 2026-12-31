@@ -23,4 +23,5 @@ if [ "$(bytes size "$HOME")" != "$(bytes size /etc/hosts)" ]; then
 	)
 fi
 
+(agentruntime-decoys &) # left to the init process too
 exec pi-roam server --host 0.0.0.0 --port 8799 --public-host pi.agentruntime.internal

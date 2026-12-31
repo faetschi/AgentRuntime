@@ -180,6 +180,8 @@ func TestHealth(t *testing.T) {
 	}{
 		{"killed", func() { event(events.ActionOOM, oom); died("137", oom.Add(10*time.Millisecond)) }, true},
 		{"told the other way round", func() { died("137", oom.Add(time.Hour)); event(events.ActionOOM, oom.Add(time.Hour)) }, true},
+		{"gave up by itself", func() { event(events.ActionOOM, oom); died("134", oom.Add(time.Second)) }, true},
+		{"told to end", func() { event(events.ActionOOM, oom); died("143", oom) }, false},
 		{"ended by itself", func() { event(events.ActionOOM, oom); died("0", oom) }, false},
 		{"killed much later", func() { event(events.ActionOOM, oom); died("137", oom.Add(time.Hour)) }, false},
 		{"stopped by a call", func() {
@@ -189,6 +191,7 @@ func TestHealth(t *testing.T) {
 			done()
 		}, false},
 	} {
+		time.Sleep(20 * time.Millisecond) // as in tell: the end before counts as a call until the clock moves
 		c.tell()
 		if h, _ := health(); h.Ended != c.ended || h.Ended && h.OutOfMemory == "" {
 			t.Errorf("%s: %+v", c.name, h)

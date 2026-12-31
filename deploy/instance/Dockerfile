@@ -45,11 +45,6 @@ RUN printf '[global]\nbreak-system-packages = true\n' > /etc/pip.conf
 # A login shell resets PATH; user-installed tools go last so they can't replace the image's.
 RUN echo 'export PATH="$PATH:$HOME/.local/bin:$HOME/go/bin"' > /etc/profile.d/agentruntime.sh
 
-# When memory runs out, Linux kills programs from agents (bash -c reads BASH_ENV) and terminals (bash.bashrc) first.
-# They would inherit from Pi Roam that they are never killed.
-RUN echo '{ echo 500 >/proc/self/oom_score_adj; } 2>/dev/null' | tee /etc/agentruntime-bash.sh >>/etc/bash.bashrc
-ENV BASH_ENV=/etc/agentruntime-bash.sh
-
 COPY deploy/instance/pi.json /etc/pi/pi.json
 COPY plugins/bridge/plugin.json plugins/bridge/package.json plugins/bridge/*.ts /opt/agentruntime/plugins/bridge/
 # Both must be root's and writable by no one else, or Pi Roam refuses the policy.
@@ -59,6 +54,8 @@ RUN chmod -R u=rwX,go=rX /etc/pi /opt/agentruntime
 # image has there, and could not delete root's files.
 RUN find /tmp -mindepth 1 -delete && rm -rf /var/tmp && ln -s /tmp /var/tmp && chmod 755 /run/lock
 COPY --chmod=755 deploy/instance/start.sh /usr/local/bin/agentruntime-start
+COPY --chmod=755 deploy/instance/decoys.sh /usr/local/bin/agentruntime-decoys
+RUN ln -s /bin/sleep /usr/local/bin/agentruntime-decoy
 
 ENV NPM_CONFIG_PREFIX=/home/pi/.local \
 	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/pi/.local/bin:/home/pi/go/bin \

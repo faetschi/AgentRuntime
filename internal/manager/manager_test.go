@@ -140,6 +140,16 @@ func TestDiskFullOutput(t *testing.T) {
 	}
 }
 
+func TestPrograms(t *testing.T) {
+	own := [][]string{{"1", "/sbin/docker-init -- docker-entrypoint.sh /usr/local/bin/agentruntime-start"}, {"7", "node /usr/local/bin/pi-roam server"}}
+	decoys := [][]string{{"8", "/bin/sh /usr/local/bin/agentruntime-decoys"}, {"9", "agentruntime-decoy 61"}}
+	for want, processes := range [][][]string{slices.Concat(own, decoys), slices.Concat(own, decoys, [][]string{{"10", "sleep 5"}})} {
+		if got := programs(processes); got != want {
+			t.Errorf("%d programs, want %d", got, want)
+		}
+	}
+}
+
 func TestParseWorkers(t *testing.T) {
 	for out, want := range map[string]int{
 		"running\n  pid             7\n  workers         none\n  version         1\n": 0,
@@ -172,7 +182,7 @@ func TestSpecAndFiles(t *testing.T) {
 	s := m.spec("it", "ar-v-it", "sha256:a", "n1")
 	h := s.HostConfig
 	if s.Name != "ar-i-it" || s.Config.User != "1000:1000" || h.CapDrop[0] != "ALL" || !slices.Contains(h.SecurityOpt, "no-new-privileges") ||
-		!*h.Init || h.OomScoreAdj != -1000 || h.Memory != h.MemorySwap || *h.PidsLimit != 1024 || h.Privileged || h.PortBindings != nil {
+		!*h.Init || h.OomScoreAdj < 0 || h.Memory != h.MemorySwap || *h.PidsLimit != 1024 || h.Privileged || h.PortBindings != nil {
 		t.Errorf("hardening: %+v %+v", s.Config, h)
 	}
 	before := configHash(s, files("it"))

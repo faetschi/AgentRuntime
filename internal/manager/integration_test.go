@@ -32,18 +32,23 @@ import (
 var standIn = map[string]string{
 	"Dockerfile": `FROM node:22-bookworm-slim
 RUN userdel -r node && useradd -u 1000 -m -d /home/pi pi
-COPY server.js /opt/server.js
+COPY server.js start.sh /opt/
 COPY --chmod=755 pi-roam /usr/local/bin/pi-roam
 COPY --chmod=755 find /opt/fake/find
+COPY --chmod=755 decoys.sh /usr/local/bin/agentruntime-decoys
+RUN ln -s /bin/sleep /usr/local/bin/agentruntime-decoy
 USER pi
 WORKDIR /home/pi
-CMD ["node", "/opt/server.js"]
+CMD ["sh", "/opt/start.sh"]
+`,
+	"start.sh": `(agentruntime-decoys &)
+exec node /opt/server.js
 `,
 	"server.js": `require('http').createServer((q, s) => {
   s.statusCode = q.headers.host === 'pi.agentruntime.internal' ? 200 : 403; s.end('ok')
 }).listen(8799, '0.0.0.0')
 process.on('SIGTERM', () => process.exit(0))
-if (process.env.AGENTRUNTIME_INSTANCE.endsWith('hungry')) setInterval(() => { global.x = Buffer.alloc(1 << 20, 1) }, 2)
+if ((process.env.AGENTRUNTIME_INSTANCE || '').endsWith('-d')) setInterval(() => { global.x = Buffer.alloc(1 << 20, 1) }, 2)
 `,
 	"pi-roam": "#!/bin/sh\nprintf 'running\\n  pid             1\\n  workers         %s\\n' \"$(cat /home/pi/workers 2>/dev/null || echo none)\"\n",
 	"find":    "#!/bin/sh\nprintf \"$FOUND\"\nexit $EXIT\n",
@@ -68,6 +73,11 @@ func TestIntegration(t *testing.T) {
 	run := "zt" + strings.ToLower(rand.Text())[:6]
 	image := run + "-image:test"
 	dir := t.TempDir()
+	decoys, err := os.ReadFile("../../deploy/instance/decoys.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	standIn["decoys.sh"] = string(decoys)
 	for name, content := range standIn {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
@@ -242,8 +252,11 @@ func TestIntegration(t *testing.T) {
 	}
 	t.Logf("health: %+v, with a file in the cache %+v", fresh, cached)
 
-	// Programs run out of memory, and the instance goes on. Linux 7.0 kills a second one if someone asks for memory just
-	// then, as the server here does all the time; that ended the instance in one of a few tries.
+	// Programs run out of memory, and the instance goes on. Linux 7.0 kills a second process if someone asks for memory just
+	// then, as this server does all the time. Five tries, because the decoys that went are back only after a minute.
+	// With more memory, as a real server has far less than the third of it that would make it go before the decoys.
+	usual := m.memory
+	m.memory = 512 << 20
 	ensure(hungry)
 	hn := managerapi.ContainerName(hungry)
 	until := func(what string, ok func(managerapi.Health) bool) {
@@ -262,11 +275,11 @@ func TestIntegration(t *testing.T) {
 		}
 	}
 	since := inspect(hn).State.StartedAt
-	for try := range 20 {
+	for try := range 5 {
 		health(hungry)
 		before := time.Now()
 		_, code, err := m.exec(ctx, hn, time.Minute, "sh", "-c",
-			`echo 500 > /proc/self/oom_score_adj; exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'`)
+			`exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'`)
 		if s := inspect(hn).State; !s.Running || s.StartedAt != since {
 			t.Fatalf("try %d ended the instance: %+v", try, s)
 		}
@@ -278,12 +291,13 @@ func TestIntegration(t *testing.T) {
 
 	// If it ends all the same, that is known until it runs again.
 	m.exec(ctx, hn, time.Minute, "sh", "-c",
-		`(echo 500 > /proc/self/oom_score_adj; exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'); kill -9 -1`)
+		`(exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'); kill -9 -1`)
 	until("nobody knows why it ended", func(h managerapi.Health) bool { return h.Ended && h.OutOfMemory != "" })
 	ensure(hungry)
 	if h := health(hungry); h.Ended || h.OutOfMemory == "" {
 		t.Errorf("after a new start: %+v", h)
 	}
+	m.memory = usual
 	if err := api.Remove(ctx, hungry); err != nil {
 		t.Error(err)
 	}

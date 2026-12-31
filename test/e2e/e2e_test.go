@@ -658,11 +658,6 @@ func TestStack(t *testing.T) {
 			}
 		}()
 		eventually(t, 30*time.Second, "both programs run", func() bool { return sleeping() == "sleep 98765 sleep 98766" })
-		// When memory runs out, Linux takes the agent's program first, then its session, and never Pi Roam's server.
-		if out, _ := inside("it", `for p in /proc/[0-9]*; do [ "$(tr '\0' ' ' <$p/cmdline)" != "sleep 98765 " ] ||
-			cat $p/oom_score_adj /proc/$(awk '/^PPid/ {print $2}' $p/status)/oom_score_adj; done 2>/dev/null; cat /proc/1/oom_score_adj`); out != "500\n0\n-1000" {
-			t.Errorf("who is killed first: %q", out)
-		}
 		admin(t, "", "member", "remove", "it", "bob")
 		if out := sleeping(); out != "" {
 			t.Errorf("still running: %s", out)
