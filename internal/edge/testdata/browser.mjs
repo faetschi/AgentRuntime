@@ -119,10 +119,15 @@ try {
 	await escape();
 	ok("and no is no", await until("the old role", `!document.querySelector("dialog") && ${q(alex)}.value === "admin"`));
 
-	await js(`${q("[role=switch]")}.click()`);
-	ok("the switch saves", await until("Saved", `${q(".do .sign")}.textContent === "Saved"`));
-	await js(`${q("[role=switch]")}.click()`);
-	await until("Saved again", `${q(".do .sign")}.textContent === "Saved"`);
+	for (const what of ["limited-users", "keep-running"]) {
+		const form = `form[action$=${what}] `;
+		await click(form + "[role=switch]");
+		ok(`the switch ${what} saves`, await until("Saved", `${q(form + ".sign")}.textContent === "Saved"`));
+		await open("/admin/instances/legal");
+		ok("and is on", await js(`${q(form + "[role=switch]")}.checked`));
+		await click(form + "[role=switch]");
+		await until("Saved again", `${q(form + ".sign")}.textContent === "Saved"`);
+	}
 	await sleep(300);
 	await open("/admin/instances/legal");
 	ok("and off again", await js(`!${q("[role=switch]")}.checked`));
@@ -149,9 +154,71 @@ try {
 	ok("the menu opens", await js(`${q(".do .menu")}.open`));
 	await escape();
 	ok("and closes with Escape", await js(`!${q(".do .menu")}.open && document.activeElement === ${q(".do .menu summary")}`));
-	await fill("[name=user][list]", "Bob Brandt");
-	await loaded(() => click(".add button"));
-	ok("a person is added by the name people see", await js(`location.search === "?done=saved" && !!document.querySelector("form [name=user][value=bob]")`));
+
+	// The person search, by keyboard.
+	const search = "[role=combobox]", chosen = `document.getElementById(${q(search)}.getAttribute("aria-activedescendant"))`;
+	await fill(search, "b");
+	ok("the search lists who fits", await js(`${q(search)}.ariaExpanded === "true" && [...document.querySelectorAll(".options li")].map(l => l.textContent).join() === "Jo Berg jo,Bob Brandt bob,Tom Becker tom"`) || await js(`[...document.querySelectorAll(".options li")].map(l => l.textContent).sort().join() === "Bob Brandt bob,Jo Berg jo,Tom Becker tom"`));
+	ok("and shows what fits", await js(`[...document.querySelectorAll(".options mark")].every(m => m.textContent.toLowerCase() === "b")`));
+	const first = await js(chosen + ".textContent");
+	await key("ArrowDown", "ArrowDown", 40);
+	const second = await js(chosen + ".textContent");
+	await key("ArrowUp", "ArrowUp", 38);
+	ok("arrow keys choose, and a screen reader is told", first !== second && await js(chosen + ".textContent") === first && await js(chosen + `.ariaSelected === "true" && ${q(".options")}.role === "listbox"`));
+	await escape();
+	ok("Escape closes it", await js(`${q(".options")}.hidden && ${q(search)}.ariaExpanded === "false" && ${q(search)}.value === "b"`));
+	await fill(search, "zzz");
+	ok("nobody fits", await js(`${q(".options")}.textContent === "Nothing found"`));
+	await fill(search, "brandt");
+	await enter();
+	ok("Enter picks, and sends nothing yet", await js(`${q(search)}.value === "Bob Brandt" && ${q("input[type=hidden][name=user]:not([disabled])")} !== null && ${q(".options")}.hidden && location.search === ""`));
+	await loaded(() => enter());
+	ok("the next Enter adds", await until("the member", `!!document.querySelector("form [name=user][value=bob]")`));
+	ok("a notice says so", await until("the notice", `${q(".notice")}.textContent === "Saved." && ${q(".notice")}.role === "status"`) && await js(`location.search === ""`));
+
+	// The page keeps itself up to date. later() lets the page think that a minute has passed.
+	const later = () => js(`{ const now = Date.now; Date.now = () => now() + 60000; 0 }`);
+	const elsewhere = (path, body) => js(`fetch(${JSON.stringify(path)}, { method: "POST", body: new URLSearchParams(${JSON.stringify(body)}) }).then(r => r.status)`);
+	const mia = "form:has([name=user][value=mia]) select";
+	await fill(search, "half typed");
+	await escape();
+	await js(`{ window.row = ${q(mia)}; scrollTo(0, 150); 0 }`);
+	const y = await js("scrollY");
+	await elsewhere("/admin/instances/legal/members", { user: "mia", role: "admin" });
+	await elsewhere("/admin/instances/legal/rename", { name: "Law" });
+	await click(".do .menu summary");
+	await later();
+	await sleep(1500);
+	ok("it does not refresh while a menu is open", await js(`${q(mia)}.value === "member"`));
+	await escape();
+	await js(`${q(search)}.focus({ preventScroll: true })`);
+	ok("then it shows what someone else changed", await until("the role", `${q(mia)}.value === "admin" && ${q(".rename textarea")}.value === "Law" && document.title.startsWith("Law")`));
+	ok("in place: same elements, typed text, focus and scroll position", await js(`row === ${q(mia)} && ${q(search)}.value === "half typed" && document.activeElement === ${q(search)}`) && await js("scrollY") === y);
+	await choose(mia, "member");
+	ok("and saving goes on from there", await until("Saved", `${q("form:has([name=user][value=mia]) .sign")}.textContent === "Saved"`));
+	await elsewhere("/admin/instances/legal/rename", { name: "Legal department" });
+	await elsewhere("/admin/instances/legal/members/bob/remove", { "no-restart": "1" });
+	await later();
+	ok("a row goes", await until("the row", `!document.querySelector("form [name=user][value=bob]")`));
+	await elsewhere("/admin/instances/legal/members", { user: "bob", role: "member" });
+	await later();
+	ok("a new row comes", await until("the row", `!!document.querySelector("form [name=user][value=bob] ~ .pick")`));
+	const bob = "form:has([name=user][value=bob]) ";
+	await choose(bob + "select", "admin");
+	ok("and saves itself like the others", await until("Saved", `${q(bob + ".sign")}.textContent === "Saved"`));
+	await choose(bob + "select", "member");
+	await until("Saved", `${q(bob + ".sign")}.textContent === "Saved"`);
+
+	ok("times are local", await js(`(() => { const t = document.querySelector("#jobs time"); return t.title === new Date(t.dateTime).toLocaleString("sv") + " your time"; })()`));
+
+	// An action that takes a while.
+	await click(".do a[href$=backup]");
+	await until("the question", `!!document.querySelector("dialog[open]")`);
+	await loaded(() => click("dialog button"));
+	ok("a backup goes on", await until("the state", `${q(".sub .state")}.textContent === "Backing up" && ${q(".do button[disabled]")} !== null && ${q(".notice")}.textContent.startsWith("Started")`));
+	await js(`fetch("/test/end-backups").then(() => 0)`);
+	ok("and says when it is done", await until("the notice", `${q(".notice")}.textContent === "Backup done" && ${q(".sub .state")}.textContent === "Healthy"`));
+
 
 	await open("/admin/new-instance");
 	await fill("#f-name", "Büro München");
@@ -273,6 +340,25 @@ try {
 		await js(`document.activeElement.blur()`);
 		await until("the message", `!!document.querySelector(".use")`);
 		await shot(`instance-new-taken-${width}-${scheme}`);
+
+		await open("/admin/instances/legal");
+		await shot(`v3-instance-${width}-${scheme}`);
+		await fill("[role=combobox]", "be");
+		const found = await js(look + `(${width < 400})`);
+		if (found.length) ok(`the open search ${width} ${scheme}: ${found}`, false);
+		await shot(`v3-search-${width}-${scheme}`);
+		await open("/admin/instances/legal/backup");
+		await loaded(() => click("main button"));
+		await until("the notice", `${q(".notice")}.textContent === "Backup done"`);
+		const said = await js(look + `(${width < 400})`);
+		if (said.length) ok(`the notice ${width} ${scheme}: ${said}`, false);
+		await shot(`v3-ended-${width}-${scheme}`);
+		await open("/admin/instances/legal");
+		const at = await js(`(() => { const r = document.querySelector("#key select").getBoundingClientRect(); scrollTo(0, r.top - 200); const s = document.querySelector("#key select").getBoundingClientRect(); return [s.x + 30, s.y + 10]; })()`);
+		for (const type of ["mousePressed", "mouseReleased"]) await page("Input.dispatchMouseEvent", { type, x: at[0], y: at[1], button: "left", clickCount: 1 });
+		await sleep(300);
+		if (SHOTS) writeFileSync(join(SHOTS, `v3-key-${width}-${scheme}.png`), Buffer.from((await page("Page.captureScreenshot")).data, "base64"));
+		await escape();
 	}
 	// The longest name there can be, without a space.
 	await open("/admin/instances/legal");
@@ -287,6 +373,10 @@ try {
 		if (path === "/instances/legal") await shot("long-name-" + width);
 	}
 	await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+	await open("/admin/instances/legal");
+	await elsewhere("/logout", {});
+	await later();
+	ok("the end of the login is said", await until("the notice", `${q(".notice")}.textContent.startsWith("You are logged out")`));
 	await page("Network.clearBrowserCookies");
 	await open("/");
 	const wrong = await js(look + "(true)");

@@ -36,8 +36,8 @@ type health struct {
 	Silent     bool
 	Memory     *size
 	Limit      string // of the memory
-	Answered   string // when it last answered; "" if never
-	Up         string // for how long it has been running; "" when not known
+	Answered   string // when it last answered, RFC 3339 like the next ones; "" if never
+	Since      string // when it was started; "" when not known
 	RanOut     string // when its memory last ran out; "" if not known to have
 }
 
@@ -50,20 +50,14 @@ func healthOf(state, job string, m managerapi.Health, disk diskRow) (h health) {
 		if last == "" {
 			last = m.StartedAt
 		} else {
-			h.Answered = ago(last)
+			h.Answered = last
 		}
 		h.Silent = last != "" && since(last)-since(m.CheckedAt) >= silentFor
 		if m.MemoryLimit > 0 {
 			share := float64(m.Memory) / float64(m.MemoryLimit)
 			h.Memory, h.Limit = &size{Text: gb(m.Memory), Percent: int(min(share, 1) * 100)}, limitText(m.MemoryLimit)
 		}
-		if m.StartedAt != "" {
-			h.Up = strings.TrimSuffix(strings.Replace(ago(m.StartedAt), "just now", "less than a minute", 1), " ago")
-			h.Up = strings.Replace(h.Up, "on ", "since ", 1)
-		}
-		if m.OutOfMemory != "" {
-			h.RanOut = ago(m.OutOfMemory)
-		}
+		h.Since, h.RanOut = m.StartedAt, m.OutOfMemory
 	}
 	full := func(s size) bool { return s.Near() || s.Over }
 	switch {
@@ -105,12 +99,13 @@ func (e *edge) healths(ctx context.Context) (map[string]managerapi.Health, error
 
 // budget is what a key of the AI gateway has spent, in words.
 type budget struct {
-	Unknown bool   // the gateway did not answer
-	Limit   string // "" when there is none, and then the gateway does not say what was spent
-	Spent   string
-	Share   size
-	Resets  string // "" when not known
-	Partial bool   // it covers only some of the key's models
+	Unknown  bool   // the gateway did not answer
+	Limit    string // "" when there is none, and then the gateway does not say what was spent
+	Spent    string
+	Share    size
+	Resets   string // RFC 3339, "" when not known
+	Expected bool   // Resets may turn out wrong
+	Partial  bool   // it covers only some of the key's models
 }
 
 func (b budget) Word() string {
@@ -140,11 +135,8 @@ func budgetOf(k aikeys.Entry) *budget {
 	}
 	b := &budget{Limit: usd(k.Budget.Limit), Spent: usd(k.Budget.Spent), Partial: k.Budget.Partial}
 	b.Share = size{Percent: int(min(k.Budget.Spent/k.Budget.Limit, 1) * 100), Over: k.Budget.Spent >= k.Budget.Limit}
-	if at, err := time.Parse(time.RFC3339, k.Budget.Resets); err == nil {
-		b.Resets = "Starts again on " + at.UTC().Format("2 Jan")
-		if k.Budget.ResetsExpected {
-			b.Resets = "Starts again, expected on " + at.UTC().Format("2 Jan")
-		}
+	if _, err := time.Parse(time.RFC3339, k.Budget.Resets); err == nil {
+		b.Resets, b.Expected = k.Budget.Resets, k.Budget.ResetsExpected
 	}
 	return b
 }

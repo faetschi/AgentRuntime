@@ -6,6 +6,7 @@ import (
 	"html"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -221,13 +222,82 @@ func TestBudgetOf(t *testing.T) {
 		{aikeys.Entry{Provider: aikeys.Anthropic}, nil, ""},
 		{aikeys.Entry{BudgetError: true}, &budget{Unknown: true}, ""},
 		{aikeys.Entry{Budget: &aikeys.Budget{Spent: 3}}, &budget{}, ""}, // without a limit nobody says what was spent
-		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 89.9, Resets: "2027-02-01T00:00:00Z"}}, &budget{Limit: "$100", Spent: "$89.90", Share: size{Percent: 89}, Resets: "Starts again on 1 Feb"}, ""},
-		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 90, Resets: "2027-02-01T00:00:00Z", ResetsExpected: true, Partial: true}}, &budget{Limit: "$100", Spent: "$90", Share: size{Percent: 90}, Resets: "Starts again, expected on 1 Feb", Partial: true}, "Nearly used up"},
+		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 89.9, Resets: "2027-02-01T00:00:00Z"}}, &budget{Limit: "$100", Spent: "$89.90", Share: size{Percent: 89}, Resets: "2027-02-01T00:00:00Z"}, ""},
+		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 90, Resets: "2027-02-01T00:00:00Z", ResetsExpected: true, Partial: true}}, &budget{Limit: "$100", Spent: "$90", Share: size{Percent: 90}, Resets: "2027-02-01T00:00:00Z", Expected: true, Partial: true}, "Nearly used up"},
 		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 80, Spent: 80.12}}, &budget{Limit: "$80", Spent: "$80.12", Share: size{Percent: 100, Over: true}}, "Used up"},
 	} {
 		got := budgetOf(c.k)
 		if (got == nil) != (c.want == nil) || got != nil && (*got != *c.want || got.Word() != c.word) {
 			t.Errorf("%+v: %+v", c.k.Budget, got)
 		}
+	}
+}
+
+func TestTimes(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	long := time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	hour := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	for _, c := range []struct{ got, want moment }{
+		{agoMoment(hour), moment{hour, "1 h ago", ""}},
+		{agoMoment(long), moment{long, long[:10], "date"}},
+		{lasting(hour), moment{hour, "1 h", ""}},
+		{day("2027-02-01T00:00:00Z"), moment{"2027-02-01T00:00:00Z", "1 Feb", "day"}},
+	} {
+		if c.got != c.want {
+			t.Error(c.got, c.want)
+		}
+	}
+	if u := agoMoment("2027-02-01T10:20:30Z").UTC(); u != "2027-02-01 10:20:30 UTC" {
+		t.Error(u)
+	}
+	// Without the script a time is in UTC and says so.
+	if page := v.view(ann, "/admin/audit", 200); !regexp.MustCompile(`<time datetime="[^"]+Z" title="[^"]+ UTC" data-show="clock">20\d\d-\d\d-\d\d \d\d:\d\d:\d\d</time>`).MatchString(page) || !strings.Contains(page, `<span class="nojs"> (UTC)</span>`) {
+		t.Error(page)
+	}
+}
+
+// Refreshing measures no disk, and is no use of an instance.
+func TestRefreshing(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.stopWatcher()
+	for _, p := range []string{"/admin", "/admin/instances", "/admin/instances/it", "/admin/keys"} {
+		res := v.want(v.do("GET", host, p, "", cookie(portalCookie, ann), header("X-Refresh", "1")), 200)
+		if b, _ := io.ReadAll(res.Body); !strings.Contains(string(b), `<main id="content" data-live>`) {
+			t.Error(p, "does not refresh itself")
+		}
+	}
+	v.e.jobs.wg.Wait()
+	if n := v.manager.count(&v.manager.measured) + v.manager.count(&v.manager.ensures); n != 0 {
+		t.Error("measured or started", n)
+	}
+	v.view(ann, "/admin/instances", 200)
+	v.e.jobs.wg.Wait()
+	if n := v.manager.count(&v.manager.measured); n != 1 {
+		t.Error("the first look measured", n)
+	}
+	for _, p := range []string{"/admin/new-instance", "/admin/people/bob", "/admin/instances/it/stop"} {
+		if strings.Contains(v.view(ann, p, 200), "data-live>") {
+			t.Error(p, "refreshes itself")
+		}
+	}
+}
+
+func TestLimitedSwitch(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	const label = "Limited rights for users<"
+	if strings.Contains(v.view(ann, "/admin/instances/it", 200), label) {
+		t.Error("shown for one person")
+	}
+	v.must(v.db.SetLimitedUsers("it", true))
+	if !strings.Contains(v.view(ann, "/admin/instances/it", 200), "checked>"+label) {
+		t.Error("hidden though it is on")
+	}
+	v.must(v.db.SetLimitedUsers("it", false))
+	v.must(v.db.AddMember("it", "bob", false))
+	if !strings.Contains(v.view(ann, "/admin/instances/it", 200), ">"+label) {
+		t.Error("not shown for two")
 	}
 }

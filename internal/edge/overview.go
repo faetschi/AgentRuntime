@@ -437,10 +437,50 @@ func ago(at string) string {
 	return "on " + at[:min(len(at), len(time.DateOnly))]
 }
 
+// moment is a time as the pages show it. The script changes it to the reader's time zone, and needs to know from Show
+// what kind of text it is: a "clock", a "date" or a "day", or "" for one that is the same everywhere.
+type moment struct{ At, Text, Show string }
+
+func (m moment) UTC() string { return when(m.At) + " UTC" }
+
+func agoMoment(at string) moment {
+	m := moment{At: at, Text: ago(at)}
+	if date, dated := strings.CutPrefix(m.Text, "on "); dated {
+		m.Text, m.Show = date, "date"
+	}
+	return m
+}
+
+// lasting is how long something has been going on.
+func lasting(at string) moment {
+	m := agoMoment(at)
+	if m.Text = strings.TrimSuffix(m.Text, " ago"); m.Text == "just now" {
+		m.Text = "less than a minute"
+	}
+	return m
+}
+
+func clock(at string) moment { return moment{at, when(at), "clock"} }
+
+func day(at string) moment {
+	t, _ := time.Parse(time.RFC3339, at) // checked by who has it
+	return moment{at, t.UTC().Format("2 Jan"), "day"}
+}
+
+// ended says in a few words how an action went, or nothing while it goes on.
+func ended(j store.Job) string {
+	switch j.State {
+	case store.JobDone:
+		return map[string]string{"backup": "Backup done", "stop": "Stopped", "restart": "Restart done", "delete": "Deleted"}[j.Action]
+	case store.JobFailed:
+		return strings.ToUpper(j.Action[:1]) + j.Action[1:] + " failed"
+	}
+	return ""
+}
+
 // line is an audit entry in words. The entry itself is what was recorded.
 type line struct {
 	store.Entry
-	Ago  string
 	Who  piece
 	What []piece
 }
@@ -478,6 +518,8 @@ var sentences = map[string]string{
 	"instance backup":                       "backed up {i}",
 	"instance keep-running true":            "turned keep running on for {i}",
 	"instance keep-running false":           "turned keep running off for {i}",
+	"instance limited-users true":           "limited the rights of users in {i}",
+	"instance limited-users false":          "gave the users in {i} their full rights back",
 	"key assign " + aikeys.Default:          "gave {i} the default AI key",
 	"key assign " + aikeys.None:             "took the company's AI key from {i}",
 }
@@ -554,8 +596,7 @@ func tell(entries []store.Entry, users []store.User, instances []store.Instance)
 		case e.Actor == "edge" && (e.Action == "instance create" || e.Action == "member add admin=true"):
 			who = piece{Text: "edge"}
 		}
-		lines[n] = line{e, ago(e.At), who, what}
-		lines[n].At = when(e.At)
+		lines[n] = line{e, who, what}
 	}
 	return lines
 }

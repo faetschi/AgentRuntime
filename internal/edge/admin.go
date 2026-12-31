@@ -97,6 +97,7 @@ func (e *edge) adminHandler() http.Handler {
 	handle("POST /admin/instances/{id}/stop", func(a *admin) { a.long("stop") })
 	handle("POST /admin/instances/{id}/backup", func(a *admin) { a.long("backup") })
 	handle("POST /admin/instances/{id}/keep-running", (*admin).keepRunning)
+	handle("POST /admin/instances/{id}/limited-users", (*admin).limitedUsers)
 	handle("GET /admin/instances/{id}/delete", func(a *admin) { a.confirmDelete(http.StatusOK, "") })
 	handle("POST /admin/instances/{id}/delete", (*admin).delete)
 	handle("POST /admin/instances/{id}/key", func(a *admin) {
@@ -172,6 +173,8 @@ func (a *admin) page(status int, name string, d data) {
 	d["Me"] = a.me
 	section, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a.r.URL.Path, "/admin"), "/"), "/")
 	d["Section"] = section
+	// The pages that show what goes on, so the script keeps them up to date.
+	d["Live"] = slices.Contains([]string{"overview", "instances", "instance", "deleted", "keys"}, name) && status == http.StatusOK
 	// The script is ours, asks only this server, and is on no page but these.
 	a.w.Header().Set("Content-Security-Policy", a.csp("'self'; connect-src 'self'"))
 	render(a.w, status, name, d)
@@ -592,6 +595,15 @@ func keyName(l aikeys.Listing, err error, instance string) string {
 	return aikeys.Default
 }
 
+// measured is how much disk these instances use. A page that refreshes itself does not start a measurement: it could
+// stay open for days.
+func (a *admin) measured(instances []store.Instance) (map[string]managerapi.Usage, time.Time) {
+	if a.r.Header.Get("X-Refresh") != "" {
+		instances = nil
+	}
+	return a.sizes(instances)
+}
+
 func (a *admin) listKeys() (aikeys.Listing, error) {
 	l, err := a.keyStore.List(a.r.Context())
 	if err != nil {
@@ -624,7 +636,7 @@ func (a *admin) instanceList() {
 		healths, _ = a.healths(a.r.Context()) // the rows say what is not known
 	}
 	listing, keyErr := a.listKeys()
-	sizes, at := a.sizes(instances)
+	sizes, at := a.measured(instances)
 	doing := jobTexts(unfinished)
 	var rows []instanceRow
 	for _, i := range byName(instances) {
@@ -686,21 +698,8 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 		fail(a.w, err)
 		return
 	}
-	type job struct {
-		store.Job
-		Ago string
-	}
-	rows := make([]job, len(jobs))
-	for n, j := range jobs {
-		rows[n] = job{j, ago(j.At)}
-		rows[n].At = when(j.At)
-	}
-	var failed []job
-	for _, j := range failures {
-		if j.Instance == id {
-			failed = append(failed, job{j, ago(j.At)})
-		}
-	}
+	rows := slices.Clone(jobs)
+	failed := slices.DeleteFunc(failures, func(j store.Job) bool { return j.Instance != id })
 	busy := slices.ContainsFunc(jobs, func(j store.Job) bool { return j.State == store.JobWaiting || j.State == store.JobRunning })
 	n := slices.IndexFunc(instances, func(i store.Instance) bool { return i.ID == id })
 	if n < 0 {
@@ -712,11 +711,11 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 		return
 	}
 	// A finished deletion was of an earlier instance with this ID. What it says to do would delete this one.
-	rows = slices.DeleteFunc(rows, func(j job) bool {
+	rows = slices.DeleteFunc(rows, func(j store.Job) bool {
 		return j.Action == "delete" && (j.State == store.JobDone || j.State == store.JobFailed)
 	})
 	listing, keyErr := a.listKeys()
-	sizes, at := a.sizes(instances) // all of them: the measurement is shared with the list
+	sizes, at := a.measured(instances) // all of them: the measurement is shared with the list
 	state, disk := a.states(a.r.Context(), instances[n:n+1])[id], diskText(sizes, at, id)
 	healths, _ := a.healths(a.r.Context()) // the page says what is not known
 	row := instanceRow{Instance: instances[n], State: state, Key: keyName(listing, keyErr, id), Members: membersOf(memberships, id),

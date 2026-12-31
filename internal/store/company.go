@@ -31,6 +31,8 @@ var migrations = []string{
 	// 3: the audit log is searched by what a line is about; run marks an instance being restarted (see Changing).
 	`CREATE INDEX audit_target ON audit (target, action);
 	ALTER TABLE instances ADD COLUMN run INTEGER NOT NULL DEFAULT 0;`,
+	// 4: limited rights for users.
+	`ALTER TABLE instances ADD COLUMN limited_users INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func migrate(db *sql.DB) error {
@@ -134,9 +136,9 @@ func (s *Store) personalInstance(tx *sql.Tx, u User) error {
 	return s.audit(tx, "edge", "member add admin=true", id+" "+u.Name)
 }
 
-func exists(tx *sql.Tx, query string, args ...any) (bool, error) {
+func exists(db interface{ QueryRow(string, ...any) *sql.Row }, query string, args ...any) (bool, error) {
 	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM (`+query+`)`, args...).Scan(&n)
+	err := db.QueryRow(`SELECT count(*) FROM (`+query+`)`, args...).Scan(&n)
 	return n > 0, err
 }
 

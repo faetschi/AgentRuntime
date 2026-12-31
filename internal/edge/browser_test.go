@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -115,7 +116,17 @@ func TestInBrowser(t *testing.T) {
 	})
 	v.stopWatcher()
 
-	front := httptest.NewTLSServer(v.e)
+	// The browser says when a backup may end.
+	hold := make(chan struct{})
+	v.manager.set(func() { v.manager.hold = hold })
+	front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/test/end-backups" {
+			v.manager.set(func() { v.manager.hold = nil })
+			close(hold)
+			return
+		}
+		v.e.ServeHTTP(w, r)
+	}))
 	defer front.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()

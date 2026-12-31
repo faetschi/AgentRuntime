@@ -39,7 +39,7 @@ var _ = template.Must(pages.Parse(`
 </div>
 {{template "panel" (panel "latest" "Latest")}}
 <ul class="rows">{{range .Log}}
-<li><div>{{template "piece" .Who}} {{template "what" .What}}<small>{{.Ago}}</small></div></li>{{else}}
+<li><div>{{template "piece" .Who}} {{template "what" .What}}<small>{{template "time" (ago .At)}}</small></div></li>{{else}}
 <li>Nothing yet.</li>{{end}}
 </ul>
 <p class="hint"><a href="/admin/audit">Audit log</a></p>
@@ -174,7 +174,7 @@ var _ = template.Must(pages.Parse(`
 <thead><tr><th scope="col">Name</th><th scope="col">Health</th><th scope="col">Members</th><th scope="col">AI key</th><th scope="col">Memory</th><th scope="col">Disk</th><th scope="col"><span class="hidden">More</span></th></tr></thead>
 <tbody>{{range .Rows}}<tr>
 <td data-label="Instance" class="name"><a href="/admin/instances/{{.ID}}">{{.Name}}</a>{{if .KeepRunning}} <span class="tag">{{icon "infinity"}}Keeps running</span>{{end}}<small>{{.ID}}</small></td>
-<td data-label="Health">{{template "lamp" (lamp .Health.Kind .Health.Word)}}{{if .Health.Silent}}<small>{{with .Health.Answered}}last answer {{.}}{{else}}never answered{{end}}</small>{{end}}</td>
+<td data-label="Health">{{template "lamp" (lamp .Health.Kind .Health.Word)}}{{if .Health.Silent}}<small>{{with .Health.Answered}}last answer {{template "time" (ago .)}}{{else}}never answered{{end}}</small>{{end}}</td>
 <td data-label="Members"><span class="tag">{{icon "users"}}{{len .Members}}<span class="hidden"> members</span></span></td>
 <td data-label="AI key"><span class="tag">{{icon "key-round"}}{{.Key}}</span></td>
 <td data-label="Memory">{{with .Health.Memory}}<div class="small-meter"><span>{{.Text}}</span>{{template "bar" .}}</div>{{else}}{{if .Health.Running}}<small>not known</small>{{end}}{{end}}</td>
@@ -198,9 +198,10 @@ var _ = template.Must(pages.Parse(`
 {{define "instance"}}{{template "head" .I.Name}}{{template "admin" .}}
 <div class="head"><div>{{template "back" (to "/admin/instances" "Instances")}}{{template "rename" (rename (printf "/admin/instances/%s/rename" .I.ID) "name" "Name of the instance" .I.Name (.F.Get "name"))}}
 <div class="sub">{{template "lamp" (lamp .I.Health.Kind .I.Health.Word)}}<span>{{.I.ID}}.{{.Host}}</span></div></div>
-<div class="do"><form method="post" action="/admin/instances/{{.I.ID}}/keep-running" class="auto" autocomplete="off" data-auto><label class="switch"><input type="checkbox" role="switch" name="on" value="on"{{if .I.KeepRunning}} checked{{end}}>Keep running</label><input type="hidden" name="on" value="off">{{template "info" (info "keep running" (printf "On: it also runs when nobody uses it, starts again after a crash, and always takes one of the places for running instances. Off: it stops after %s without use." .Idle))}}<button class="quiet nojs">Save</button>{{template "sign"}}</form>
-{{if .Busy}}<a class="button quiet" href="">{{icon "refresh-cw"}}Check again</a>{{else}}<a class="button quiet" href="/admin/instances/{{.I.ID}}/backup" data-ask>{{icon "hard-drive-download"}}Back up</a>{{if ne .I.State "stopped"}}<a class="button stop" href="/admin/instances/{{.I.ID}}/stop" data-ask>{{icon "square"}}Stop</a>{{end}}{{end}}
-{{template "menu" (((menu .I.Name).Item "history" "#restore" "Restore a backup").Item "scroll-text" (printf "/admin/audit?instance=%s" .I.ID) "Audit log")}}</div></div>
+<div class="do">{{if .Busy}}<a class="button quiet nojs" href="">{{icon "refresh-cw"}}Check again</a><button disabled>{{icon "hard-drive-download"}}Back up</button>{{if ne .I.State "stopped"}}<button disabled>{{icon "square"}}Stop</button>{{end}}{{else}}<a class="button quiet" href="/admin/instances/{{.I.ID}}/backup" data-ask>{{icon "hard-drive-download"}}Back up</a>{{if ne .I.State "stopped"}}<a class="button stop" href="/admin/instances/{{.I.ID}}/stop" data-ask>{{icon "square"}}Stop</a>{{end}}{{end}}
+{{template "menu" (((menu .I.Name).Item "history" "#restore" "Restore a backup").Item "scroll-text" (printf "/admin/audit?instance=%s" .I.ID) "Audit log")}}
+<div class="switches">{{if or .I.LimitedUsers (gt (len .I.Members) 1)}}{{template "switch" ((switch (printf "/admin/instances/%s/limited-users" .I.ID) "Limited rights for users" .I.LimitedUsers).Help "Each User works in a project of their own and can't change what applies to everyone. This is against accidents and no wall: all still share the files and the terminal.")}}{{end}}
+{{template "switch" ((switch (printf "/admin/instances/%s/keep-running" .I.ID) "Keep running" .I.KeepRunning).Help (printf "On: it also runs when nobody uses it, starts again after a crash, and always takes one of the places for running instances. Off: it stops after %s without use." .Idle))}}</div></div></div>
 {{template "done" .Done}}{{template "errs" .Err}}{{template "failed" .Failed}}
 <div class="cols"><div class="stack">
 {{template "panel" (((panel "member" "Members").Of (len .I.Members)).Help "members" "Members share all files, chats and agents in it. An Admin can also change its settings.")}}
@@ -213,19 +214,19 @@ var _ = template.Must(pages.Parse(`
 </tr>{{end}}</tbody></table>{{else}}{{template "empty" (empty "users" "No members yet" "Nobody can open it until you add someone.")}}{{end}}
 {{if .Others}}<form method="post" action="/admin/instances/{{.I.ID}}/members" class="add" autocomplete="off">{{template "finder" ((finder "user" "Add a person" "everyone").Needed)}}{{template "role" (role "Role of the new member" false)}}<button>{{icon "user-plus"}}Add</button></form>
 <datalist id="everyone">{{range .Others}}<option value="{{.Name}}">{{.Display}}{{if .Disabled}} (disabled){{end}}</option>{{end}}</datalist>{{end}}
-{{template "panelEnd"}}
+{{template "panelEnd"}}{{template "jobs" .}}
 </div><div class="stack">
 {{template "panel" ((panel "disk" "Health").Help "disk and memory" (printf "%s %s To make room, its members delete files in it." .Measured .DiskHelp))}}
 <div class="meters">{{with .I.Health.Memory}}{{template "meter" (meter "Memory" . $.I.Health.Limit)}}{{end}}
 {{template "meter" (meter "Disk" .I.Disk.Home .I.Disk.Limit)}}{{if .I.Disk.Tmp.Text}}{{template "meter" (meter "Temporary files" .I.Disk.Tmp .I.Disk.Limit)}}{{end}}</div>
-<dl class="facts">{{if .I.Health.Running}}{{if .I.Health.Measured}}<div><dt>Last answer</dt><dd>{{or .I.Health.Answered "none yet"}}</dd></div>{{else}}<div><dt>Memory and answers</dt><dd>not known now</dd></div>{{end}}{{with .I.Health.Up}}<div><dt>Running for</dt><dd>{{.}}</dd></div>{{end}}{{end}}
-{{with .I.Health.RanOut}}<div class="warn"><dt>{{icon "triangle-alert"}}Memory ran out</dt><dd>{{.}}</dd></div>{{end}}{{if eq .I.Disk.Enforced "not enforced"}}<div><dt>Disk limit</dt><dd>not enforced</dd></div>{{end}}</dl>
+<dl class="facts">{{if .I.Health.Running}}{{if .I.Health.Measured}}<div><dt>Last answer</dt><dd>{{with .I.Health.Answered}}{{template "time" (ago .)}}{{else}}none yet{{end}}</dd></div>{{else}}<div><dt>Memory and answers</dt><dd>not known now</dd></div>{{end}}{{with .I.Health.Since}}<div><dt>Running for</dt><dd>{{template "time" (lasting .)}}</dd></div>{{end}}{{end}}
+{{with .I.Health.RanOut}}<div class="warn"><dt>{{icon "triangle-alert"}}Memory ran out</dt><dd>{{template "time" (ago .)}}</dd></div>{{end}}{{if eq .I.Disk.Enforced "not enforced"}}<div><dt>Disk limit</dt><dd>not enforced</dd></div>{{end}}</dl>
 {{template "panelEnd"}}
 {{template "panel" ((panel "key" "AI key").Help "the AI key" "Pays for the AI in this instance. default is the company's shared key. With none, an Admin adds a plan of their own in Pi Roam, under Models → Add provider. After a change to another provider or to none, stop the instance and open it again.")}}
 {{if .KeysDown}}<p class="hint">The AI keys can't be read right now.</p>{{else}}
 <form method="post" action="/admin/instances/{{.I.ID}}/key" class="auto" autocomplete="off" data-auto="reload">{{template "key" (keyChoice .Keys .I.Key)}}<button class="quiet nojs">Save</button>{{template "sign"}}</form>
 {{with .KeyEntry}}<p class="hint">{{.Provider}}, <a href="/admin/keys/{{.Name}}">details</a></p>{{with budget .}}{{template "budget" .}}{{end}}{{else}}<p class="hint">{{.KeyNote}}</p>{{end}}{{end}}{{template "panelEnd"}}
-</div>{{template "jobs" .}}</div>
+</div></div>
 <details class="more"><summary>Restore a backup</summary><p id="restore">On the server, with the backup's file name. It replaces what is in the instance now.</p><p><code>docker exec -it agentruntime-edge agentruntime instance restore {{.I.ID}} &lt;file&gt;</code></p></details>
 <p class="end"><a class="button grave" href="/admin/instances/{{.I.ID}}/delete" data-ask>{{icon "trash-2"}}Delete instance</a> <small>Files and backups stay on the server.</small></p>{{end}}
 
@@ -233,7 +234,7 @@ var _ = template.Must(pages.Parse(`
 {{template "heading" ((heading (printf "%s was deleted" .ID)).Under "/admin/instances" "Instances")}}
 {{template "done" .Done}}{{template "failed" .Failed}}
 <p>Its data and backups are still on the server, the data in the Docker volume <code>ar-v-{{.ID}}</code>.</p>
-{{if .Busy}}<p><a class="button quiet" href="">{{icon "refresh-cw"}}Check again</a></p>{{else}}<p>If its container is still there, <a href="/admin/instances/{{.ID}}/delete">delete it again</a>.</p>{{end}}
+{{if .Busy}}<p class="nojs"><a class="button quiet" href="">{{icon "refresh-cw"}}Check again</a></p>{{else}}<p>If its container is still there, <a href="/admin/instances/{{.ID}}/delete">delete it again</a>.</p>{{end}}
 {{template "jobs" .}}{{end}}
 
 {{define "delete"}}{{template "head" "Delete"}}{{template "admin" .}}
@@ -277,8 +278,8 @@ var _ = template.Must(pages.Parse(`
 <datalist id="people">{{range .Users}}<option value="{{.Name}}">{{.Display}}</option>{{end}}</datalist>{{template "places" .}}
 </form>
 {{if .Log}}<div class="plate table"><table class="audit">
-<thead><tr><th scope="col">When (UTC)</th><th scope="col">What happened</th><th scope="col">As recorded</th></tr></thead>
-<tbody>{{range .Log}}<tr><td data-label="When"><small>{{.At}}</small></td><td data-label="What"><div>{{template "piece" .Who}} {{template "what" .What}}</div></td><td data-label="Recorded"><div class="items"><span>{{.Actor}}</span> <span>{{.Action}}</span> <span>{{.Target}}</span></div></td></tr>
+<thead><tr><th scope="col">When<span class="nojs"> (UTC)</span></th><th scope="col">What happened</th><th scope="col">As recorded</th></tr></thead>
+<tbody>{{range .Log}}<tr><td data-label="When"><small>{{template "time" (clock .At)}}</small></td><td data-label="What"><div>{{template "piece" .Who}} {{template "what" .What}}</div></td><td data-label="Recorded"><div class="items"><span>{{.Actor}}</span> <span>{{.Action}}</span> <span>{{.Target}}</span></div></td></tr>
 {{end}}</tbody></table></div>{{else}}{{template "empty" (empty "search" "Nothing found" "Filter by a user name or an instance ID.")}}{{end}}
 <p class="pages">{{with .Newer}}<a href="{{.}}">Newer</a>{{end}} <span>Page {{.Page}}</span> {{with .Older}}<a href="{{.}}">Older</a>{{end}}</p>{{end}}
 `))

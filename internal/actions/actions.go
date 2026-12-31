@@ -60,7 +60,7 @@ func Restart(ctx context.Context, db *store.Store, m Manager, id string) (did in
 	if err := db.Record("instance restart", id); err != nil {
 		return LeftStopped, err
 	}
-	if members, _, err := db.Allowed(id); err != nil || len(members) == 0 {
+	if members, _, _, err := db.Allowed(id); err != nil || len(members) == 0 {
 		return LeftStopped, err
 	}
 	if _, err := m.Ensure(ctx, id); err != nil {

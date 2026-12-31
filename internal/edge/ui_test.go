@@ -19,7 +19,7 @@ const sample = `
 {{define "sample"}}{{template "head" "Parts"}}{{template "admin" .}}
 {{template "heading" (((heading "Every part").Under "#" "Back").Action "plus" "#" "Do it")}}
 <div class="head"><div>{{template "rename" (rename "#" "name" "Name" "Changed in place" "")}}</div>
-<div class="do"><form class="auto" data-auto><label class="switch"><input type="checkbox" role="switch" checked>On</label><label class="switch"><input type="checkbox" role="switch">Off</label><button class="quiet nojs">Save</button>{{template "sign"}}</form>
+<div class="do">{{template "switch" ((switch "#" "On" true).Help "What it does.")}}{{template "switch" ((switch "#" "Off" false).Help "What it does.")}}
 <a class="button quiet" href="#">{{icon "history"}}Quiet</a><a class="button stop" href="#">{{icon "square"}}Stop</a>{{template "menu" ((((menu "this").Item "pencil" "#" "Edit").Asks "square" "#" "Stop").Grave "trash-2" "#" "Delete")}}</div></div>
 {{template "done" "Saved."}}{{template "err" "That is wrong."}}{{template "errs" .Errs}}{{template "failed" .Failed}}
 <div class="cols"><div class="stack">
@@ -68,21 +68,16 @@ func TestUI(t *testing.T) {
 		}
 	}
 
-	job := struct {
-		store.Job
-		Ago string
-	}{store.Job{Action: "backup", Actor: "ann", State: store.JobFailed, Message: "No space."}, "1 h ago"}
-	jobs := []any{job, job, job}
+	job := store.Job{Action: "backup", Actor: "ann", State: store.JobFailed, Message: "No space.", At: "2027-01-01T10:00:00Z"}
+	jobs := []store.Job{job, job, job}
 	for n, state := range []string{store.JobFailed, store.JobDone, store.JobRunning} {
-		j := job
-		j.State = state
-		jobs[n] = j
+		jobs[n].State = state
 	}
 	d := data{"Section": "", "Me": store.User{Display: "Ann"}, "Errs": map[string]string{"one": "Wrong."},
 		"Warnings": []string{"Nobody else can open it."}, "Busy": true, "Jobs": jobs, "Failed": jobs[:1],
 		"Lamps": []string{"running", "enabled", "warn", "failed", "busy", "ok", "stopped", "disabled", "unknown"},
 		"Bar":   size{Text: "4.0 GB", Percent: 40}, "Near": size{Text: "9.4 GB", Percent: 94}, "Full": size{Text: "11.0 GB", Percent: 100, Over: true},
-		"Budgets": []budget{{Unknown: true}, {}, {Limit: "$100", Spent: "$62.40", Share: size{Percent: 62}, Resets: "Starts again on 1 Feb", Partial: true}, {Limit: "$80", Spent: "$79", Share: size{Percent: 98}}, {Limit: "$80", Spent: "$81", Share: size{Percent: 100, Over: true}}},
+		"Budgets": []budget{{Unknown: true}, {}, {Limit: "$100", Spent: "$62.40", Share: size{Percent: 62}, Resets: "2027-02-01T00:00:00Z", Partial: true}, {Limit: "$80", Spent: "$79", Share: size{Percent: 98}}, {Limit: "$80", Spent: "$81", Share: size{Percent: 100, Over: true}}},
 		"What":    []piece{{Text: "A link", Href: "#"}, {Text: " and "}, {Text: "AgentRuntime", Tag: "system"}}, "Keys": []aikeys.Entry{{Name: "team", Provider: "anthropic"}}}
 	for file, name := range map[string]string{"sample.html": "sample", "gate.html": "sample-gate"} {
 		var b strings.Builder

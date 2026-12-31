@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -97,11 +98,15 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 		i.started = ""
 		return err
 	}
-	members, admins, err := e.store.Allowed(id)
+	members, admins, projects, err := e.store.Allowed(id)
 	if err != nil {
 		return err
 	}
-	list := strings.Join(members, ",") + "|" + strings.Join(admins, ",")
+	names, err := json.Marshal(projects)
+	if err != nil {
+		return err
+	}
+	list := strings.Join(members, ",") + "|" + strings.Join(admins, ",") + "|" + string(names)
 	// Read before asking the manager, so a restart that begins meanwhile is noticed next time.
 	run, err := e.store.Run(id)
 	if err != nil {
@@ -155,15 +160,15 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 		return nil
 	}
 	i.started = ""
-	if err := e.sync(ctx, id, members, admins); err != nil {
+	if err := e.sync(ctx, id, members, admins, projects); err != nil {
 		return fmt.Errorf("sync: %w", err)
 	}
 	i.started, i.synced, i.run = status.StartedAt, list, run
 	return nil
 }
 
-func (e *edge) sync(ctx context.Context, id string, members, admins []string) error {
-	body, err := json.Marshal(map[string]string{"note": note.Sync(e.secret.Bridge(id), id, members, admins)})
+func (e *edge) sync(ctx context.Context, id string, members, admins []string, projects map[string]string) error {
+	body, err := json.Marshal(map[string]string{"note": note.Sync(e.secret.Bridge(id), id, members, admins, projects)})
 	if err != nil {
 		return err
 	}
@@ -178,9 +183,13 @@ func (e *edge) sync(ctx context.Context, id string, members, admins []string) er
 	if err != nil {
 		return err
 	}
-	res.Body.Close()
+	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("the bridge answered %s", res.Status)
+	}
+	var answer struct{ Limited *int }
+	if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&answer); len(projects) > 0 && (err != nil || answer.Limited == nil) {
+		slog.Warn("the rights of users are not limited yet: the instance runs since before an update. Stop it once", "instance", id)
 	}
 	return nil
 }

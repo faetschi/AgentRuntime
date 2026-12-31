@@ -244,6 +244,7 @@ type env struct {
 	mu       sync.Mutex
 	last     *http.Request // the last proxied request the backend saw
 	syncs    [][]string
+	projects []map[string]string // with each sync
 	syncFail bool
 }
 
@@ -325,8 +326,12 @@ func (v *env) backend(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&body)
 		payload, _, _ := strings.Cut(body.Note, ".")
 		raw, _ := base64.RawURLEncoding.DecodeString(payload)
-		var claims struct{ Members []string }
+		var claims struct {
+			Members  []string
+			Projects map[string]string
+		}
 		json.Unmarshal(raw, &claims)
+		v.projects = append(v.projects, claims.Projects)
 		v.syncs = append(v.syncs, claims.Members)
 		return
 	}
@@ -705,6 +710,55 @@ func TestSync(t *testing.T) {
 	if syncs() != before+1 {
 		t.Fatal("no sync after restart")
 	}
+}
+
+func TestLimitedUsers(t *testing.T) {
+	v := setup(t)
+	id := func(name string) string {
+		all, err := v.db.Users()
+		v.must(err)
+		return all[slices.IndexFunc(all, func(u store.User) bool { return u.Name == name })].ID
+	}
+	v.must(v.db.AddMember("it", "ann", true))
+	v.must(v.db.AddMember("it", "bob", false))
+	told := func(want map[string]string) {
+		t.Helper()
+		eventually(t, func() bool {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			return len(v.projects) > 0 && maps.Equal(v.projects[len(v.projects)-1], want) && (v.projects[len(v.projects)-1] == nil) == (want == nil)
+		})
+	}
+	// The note the browser takes to the bridge.
+	project := func(name string) any {
+		t.Helper()
+		ticket := v.ticket(v.login(name), "it")
+		res := v.do("POST", it, enterPath, "t="+ticket, portalOrigin)
+		v.want(res, 303)
+		_, text, _ := strings.Cut(res.Header.Get("Location"), "#")
+		payload, _, _ := strings.Cut(text, ".")
+		raw, err := base64.RawURLEncoding.DecodeString(payload)
+		v.must(err)
+		var claims map[string]any
+		v.must(json.Unmarshal(raw, &claims))
+		return claims["project"]
+	}
+	if project("bob") != nil {
+		t.Fatal("limited by default")
+	}
+	told(nil)
+	// While it runs: switching on, a new name, someone with the same name, another role, switching off.
+	v.must(v.db.SetLimitedUsers("it", true))
+	told(map[string]string{id("bob"): "bob"})
+	if project("bob") != "bob" || project("ann") != nil {
+		t.Fatal(project("bob"), project("ann"))
+	}
+	v.must(v.db.RenameUser("bob", "ann"))
+	told(map[string]string{id("bob"): "ann (bob)"})
+	v.must(v.db.AddMember("it", "ann", false))
+	told(map[string]string{id("bob"): "ann (bob)", id("ann"): "ann (ann)"})
+	v.must(v.db.SetLimitedUsers("it", false))
+	told(nil)
 }
 
 func TestOnlyPageVisitsWake(t *testing.T) {

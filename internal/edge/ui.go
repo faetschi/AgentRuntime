@@ -38,6 +38,12 @@ var partFuncs = template.FuncMap{
 	"buttons":   func(icon, label, cancel string) buttons { return buttons{Icon: icon, Label: label, Cancel: cancel} },
 	"keyChoice": func(keys []aikeys.Entry, current string) keyChoice { return keyChoice{keys, current} },
 	"budget":    budgetOf,
+	"ago":       agoMoment,
+	"lasting":   lasting,
+	"clock":     clock,
+	"day":       day,
+	"ended":     ended,
+	"switch":    func(action, label string, on bool) toggle { return toggle{Action: action, Label: label, On: on} },
 	"to":        func(href, text string) piece { return piece{Text: text, Href: href} },
 	"meter":     func(label string, of size, limit string) meter { return meter{label, of, limit} },
 	"rename": func(action, name, label, now, typed string) rename {
@@ -135,6 +141,15 @@ func (f field) Secret(auto string) field   { f.Type, f.Complete = "password", au
 // rename is a title that can be changed in place. Now is the name it has, and Typed what someone tried instead.
 type rename struct{ Action, Field, Label, Now, Typed string }
 
+// toggle is a switch that saves itself.
+type toggle struct {
+	Action, Label string
+	On            bool
+	Info          info
+}
+
+func (t toggle) Help(text string) toggle { t.Info = info{t.Label, text}; return t }
+
 // meter is how much there is of a limit, if there is one.
 type meter struct {
 	Label string
@@ -211,11 +226,12 @@ const uiParts = `
 <a href="/admin/keys"{{if or (eq .Section "keys") (eq .Section "new-key")}} aria-current="page"{{end}}>{{icon "key-round"}}AI keys</a>
 <a href="/admin/audit"{{if eq .Section "audit"}} aria-current="page"{{end}}>{{icon "scroll-text"}}Audit log</a>
 </nav>
+<p class="notice" role="status"></p>
 <div class="me"><strong>{{.Me.Display}}</strong><a href="/" title="My instances">{{icon "grid-2x2"}}<span>My instances</span></a><a href="/admin/help" title="Help">{{icon "circle-help"}}<span>Help</span></a>
 <form method="post" action="/logout"><button title="Log out">{{icon "log-out"}}<span>Log out</span></button></form></div>
 </header>
 <template id="sign-saving">{{icon "loader-circle"}}</template><template id="sign-saved">{{icon "check"}}</template><template id="sign-failed">{{icon "circle-alert"}}</template>
-<main id="content">{{end}}
+<main id="content"{{if .Live}} data-live{{end}}>{{end}}
 
 {{define "back"}}<p class="crumb"><a href="{{.Href}}">{{icon "arrow-left"}}{{.Text}}</a></p>{{end}}
 {{define "heading"}}<div class="head"><div>{{if .Back.Href}}{{template "back" .Back}}{{end}}<h1>{{.Title}}</h1></div>{{if .Do.Href}}<div class="do"><a class="button" href="{{.Do.Href}}">{{icon .Icon}}{{.Do.Text}}</a></div>{{end}}</div>{{end}}
@@ -224,16 +240,18 @@ const uiParts = `
 
 {{define "lamp"}}<span class="state {{.Kind}}">{{if eq .Kind "failed"}}{{icon "circle-alert"}}{{else if eq .Kind "warn"}}{{icon "triangle-alert"}}{{else if eq .Kind "ok"}}{{icon "check"}}{{else if eq .Kind "busy"}}{{icon "loader-circle"}}{{end}}{{.Word}}</span>{{end}}
 {{define "state"}}<span class="state {{.}}">{{if eq . "running"}}Running{{else if eq . "stopped"}}Stopped{{else}}State unknown{{end}}</span>{{end}}
+{{define "time"}}<time datetime="{{.At}}" title="{{.UTC}}"{{with .Show}} data-show="{{.}}"{{end}}>{{.Text}}</time>{{end}}
+{{define "switch"}}<form method="post" action="{{.Action}}" class="auto" autocomplete="off" data-auto><label class="switch"><input type="checkbox" role="switch" name="on" value="on"{{if .On}} checked{{end}}>{{.Label}}</label><input type="hidden" name="on" value="off">{{template "info" .Info}}<button class="quiet nojs">Save</button>{{template "sign"}}</form>{{end}}
 {{define "sign"}}<span class="sign" role="status"></span>{{end}}
 {{define "bar"}}<svg class="bar{{if .Over}} over{{else if .Near}} near{{end}}" aria-hidden="true"><rect width="{{.Percent}}%" height="100%"/></svg>{{end}}
 {{define "meter"}}<div class="meter"><p><span>{{.Label}}</span><span class="num"><strong>{{.Of.Text}}</strong>{{with .Limit}} of {{.}}{{end}}</span></p>{{if .Limit}}{{template "bar" .Of}}{{end}}</div>{{end}}
-{{define "budget"}}<div class="meter">{{if .Unknown}}<p class="hint">Not known right now</p>{{else if not .Limit}}<p class="hint">No budget</p>{{else}}<p><span class="num"><strong>{{.Spent}}</strong> of {{.Limit}}</span>{{if .Share.Over}}{{template "lamp" (lamp "failed" .Word)}}{{else if .Share.Near}}{{template "lamp" (lamp "warn" .Word)}}{{end}}</p>{{template "bar" .Share}}{{with .Resets}}<small>{{.}}</small>{{end}}{{if .Partial}}<small>For some of its models only</small>{{end}}{{end}}</div>{{end}}
+{{define "budget"}}<div class="meter">{{if .Unknown}}<p class="hint">Not known right now</p>{{else if not .Limit}}<p class="hint">No budget</p>{{else}}<p><span class="num"><strong>{{.Spent}}</strong> of {{.Limit}}</span>{{if .Share.Over}}{{template "lamp" (lamp "failed" .Word)}}{{else if .Share.Near}}{{template "lamp" (lamp "warn" .Word)}}{{end}}</p>{{template "bar" .Share}}{{if .Resets}}<small>Starts again{{if .Expected}}, expected{{end}} on {{template "time" (day .Resets)}}</small>{{end}}{{if .Partial}}<small>For some of its models only</small>{{end}}{{end}}</div>{{end}}
 
-{{define "done"}}{{with .}}<p class="done" role="status">{{icon "check"}}<span>{{.}}</span></p>{{end}}{{end}}
+{{define "done"}}{{with .}}<p class="done{{if lt (len .) 60}} short{{end}}" role="status">{{icon "check"}}<span>{{.}}</span></p>{{end}}{{end}}
 {{define "err"}}{{with .}}<p class="error" role="alert">{{icon "circle-alert"}}<span>{{.}}</span></p>{{end}}{{end}}
 {{define "errs"}}{{range $at, $message := .}}<p class="error" role="alert">{{icon "circle-alert"}}<span><strong>That did not work.</strong> {{$message}}</span></p>{{end}}{{end}}
 {{define "warnings"}}{{range .}}<li class="ends">{{icon "triangle-alert"}}<strong>{{.}}</strong></li>{{end}}{{end}}
-{{define "failed"}}{{range .}}<div class="error">{{icon "circle-alert"}}<span><strong>The last {{.Action}} failed, {{.Ago}}.</strong> {{.Message}}</span></div>{{end}}{{end}}
+{{define "failed"}}{{range .}}<div class="error">{{icon "circle-alert"}}<span><strong>The last {{.Action}} failed, {{template "time" (ago .At)}}.</strong> {{.Message}}</span></div>{{end}}{{end}}
 
 {{define "piece"}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{with .Tag}} <span class="tag">{{.}}</span>{{end}}{{end}}{{end}}
 {{define "what"}}{{range .}}{{template "piece" .}}{{end}}{{end}}
@@ -249,10 +267,10 @@ const uiParts = `
 {{define "field"}}<div class="field{{if .Error}} wrong{{end}}"><label for="f-{{.Name}}">{{.Label}}</label>
 <span class="box"><input id="f-{{.Name}}" name="{{.Name}}" type="{{.Type}}" value="{{.Value}}" aria-describedby="r-{{.Name}}" autocapitalize="none" autocomplete="{{or .Complete "off"}}"{{if not .Optional}} required{{end}}{{if .Error}} aria-invalid="true"{{end}}{{with .Check}} data-check="{{.}}"{{end}}{{with .Fills}} data-fills="{{.}}"{{end}}{{with .Same}} data-same="{{.}}"{{end}}{{with .Min}} data-min="{{.}}"{{end}}{{with .Max}} data-max="{{.}}"{{end}}{{with .List}} list="{{.}}"{{end}}>{{with .Suffix}}<span class="suffix">{{.}}</span>{{end}}<span class="mark-good">{{icon "circle-check"}}</span><span class="mark-wrong">{{icon "circle-alert"}}</span></span>
 <p class="rule" id="r-{{.Name}}" aria-live="polite" data-rule="{{.Rule}}">{{or .Error .Rule}}</p></div>{{end}}
-{{define "finder"}}<label class="find">{{icon "search"}}<span class="hidden">{{.Label}}</span><input {{if .List}}list="{{.List}}"{{else}}type="search"{{end}}{{if .Required}} required{{end}} name="{{.Name}}" value="{{.Value}}" placeholder="{{.Label}}" autocomplete="off" autocapitalize="none"></label>{{end}}
+{{define "finder"}}<span class="find">{{icon "search"}}<input aria-label="{{.Label}}" {{if .List}}list="{{.List}}"{{else}}type="search"{{end}}{{if .Required}} required{{end}} name="{{.Name}}" value="{{.Value}}" placeholder="{{.Label}}" autocomplete="off" autocapitalize="none"></span>{{end}}
 {{define "role"}}<span class="pick">{{icon "user"}}{{icon "shield"}}<select name="role" aria-label="{{.Whose}}"><option value="member">User</option><option value="admin"{{if .Admin}} selected{{end}}>Admin</option></select>{{icon "chevron-down"}}</span>{{end}}
-{{define "key"}}<span class="pick">{{icon "key-round"}}<select name="key" aria-label="AI key"><option value="default">default</option>
-{{range .Keys}}{{if ne .Name "none"}}<option value="{{.Name}}"{{if eq .Name $.Current}} selected{{end}}>{{.Name}}</option>{{end}}{{end}}<option value="none"{{if eq .Current "none"}} selected{{end}}>none, own plan</option></select>{{icon "chevron-down"}}</span>{{end}}
+{{define "key"}}<span class="pick">{{icon "key-round"}}<select name="key" aria-label="AI key"><option value="default" data-note="shared">default</option>
+{{range .Keys}}{{if ne .Name "none"}}<option value="{{.Name}}"{{if eq .Name $.Current}} selected{{end}} data-note="{{.Provider}}">{{.Name}}</option>{{end}}{{end}}<option value="none"{{if eq .Current "none"}} selected{{end}} data-note="own plan">none</option></select>{{icon "chevron-down"}}</span>{{end}}
 {{define "check"}}<label class="check"><input type="checkbox" name="{{.Name}}" value="1"{{if .Checked}} checked{{end}}><span>{{.Text}}{{with .Help}}<small>{{.}}</small>{{end}}</span></label>{{end}}
 {{define "buttons"}}<p class="buttons"><button{{with .Kind}} class="{{.}}"{{end}}>{{icon .Icon}}{{.Label}}</button><a class="button quiet cancel" href="{{.Cancel}}">Cancel</a></p>{{end}}
 
@@ -262,6 +280,6 @@ const uiParts = `
 {{define "stays"}}<li class="stays">{{icon "check"}}<span>{{.}}</span></li>{{end}}
 
 {{define "jobs"}}{{if .Jobs}}{{template "panel" (panel "jobs" "Recent actions")}}
-<table><tbody>{{range .Jobs}}<tr><td class="name" data-label="Action">{{.Action}}</td><td data-label="State">{{if eq .State "failed"}}{{template "lamp" (lamp "failed" "Failed")}}{{else if eq .State "done"}}{{template "lamp" (lamp "ok" "Done")}}{{else if eq .State "waiting"}}{{template "lamp" (lamp "busy" "Waiting")}}{{else}}{{template "lamp" (lamp "busy" "Working")}}{{end}}</td><td data-label="Result"><small>{{.Message}}</small></td><td data-label="By"><small>{{.Actor}}, {{.Ago}}</small></td></tr>
+<table><tbody>{{range .Jobs}}<tr id="job-{{.ID}}" data-ended="{{ended .}}"><td class="name" data-label="Action">{{.Action}}</td><td data-label="State">{{if eq .State "failed"}}{{template "lamp" (lamp "failed" "Failed")}}{{else if eq .State "done"}}{{template "lamp" (lamp "ok" "Done")}}{{else if eq .State "waiting"}}{{template "lamp" (lamp "busy" "Waiting")}}{{else}}{{template "lamp" (lamp "busy" "Working")}}{{end}}</td><td data-label="Result"><small>{{.Message}}</small></td><td data-label="By"><small>{{.Actor}}, {{template "time" (ago .At)}}</small></td></tr>
 {{end}}</tbody></table>{{template "panelEnd"}}{{end}}{{end}}
 `

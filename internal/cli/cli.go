@@ -23,7 +23,7 @@ import (
 
 const usage = `usage:
   agentruntime user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | rename <name> <display> | delete <name> [--no-restart] | admin <name> on|off | list
-  agentruntime instance create <id> [--name <text>] [--reuse] | rename <id> <name> | list | stop <id> | delete <id> | keep-running <id> on|off
+  agentruntime instance create <id> [--name <text>] [--reuse] | rename <id> <name> | list | stop <id> | delete <id> | keep-running <id> on|off | limited-users <id> on|off
   agentruntime instance backup <id> | restore <id> <file>
   agentruntime member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 in the egress container:
@@ -68,7 +68,7 @@ func Run(ctx context.Context, args []string) error {
 		want = 2
 	case "user disable", "user delete":
 		flags.BoolVar(&noRestart, "no-restart", false, "")
-	case "instance keep-running", "instance restore", "instance rename", "user admin", "user rename":
+	case "instance keep-running", "instance limited-users", "instance restore", "instance rename", "user admin", "user rename":
 		want = 2
 	case "user list", "instance list":
 		want = 0
@@ -187,6 +187,11 @@ func Run(ctx context.Context, args []string) error {
 			return Usage()
 		}
 		return db.SetKeepRunning(pos[0], pos[1] == "on")
+	case "instance limited-users":
+		if pos[1] != "on" && pos[1] != "off" {
+			return Usage()
+		}
+		return db.SetLimitedUsers(pos[0], pos[1] == "on")
 	default:
 		return instanceCommand(ctx, db, table, cmd, pos)
 	}
@@ -210,14 +215,14 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "ID\tNAME\tSTATE\tKEEP-RUNNING")
+		fmt.Fprintln(out, "ID\tNAME\tSTATE\tKEEP-RUNNING\tLIMITED-USERS")
 		all, failed := manager.List(ctx)
 		for _, i := range instances {
 			state := cmp.Or(all[i.ID].State, managerapi.Stopped)
 			if failed != nil {
 				state = "unknown"
 			}
-			fmt.Fprintf(out, "%s\t%s\t%s\t%t\n", i.ID, i.Name, state, i.KeepRunning)
+			fmt.Fprintf(out, "%s\t%s\t%s\t%t\t%t\n", i.ID, i.Name, state, i.KeepRunning, i.LimitedUsers)
 		}
 		return failed
 	case "instance stop":
