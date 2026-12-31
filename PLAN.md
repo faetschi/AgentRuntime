@@ -134,11 +134,13 @@ Behind a proxy, Pi Roam treats every request as HTTPS and only accepts host name
 |---|---|
 | **Platform admin** | Create instances, assign members, assign AI keys, add plugins |
 | **Instance admin** | Manage everything in their instance except plugins |
-| **Member** | Work with agents, documents and files in their instances |
+| **Member** | Work with agents, documents and files in their instances, and change their shared settings unless their rights are limited |
 
 A member's role is stored in AgentRuntime and passed to Pi Roam at sign-in. Pi Roam's machine owner is a service account that no person uses. Instance admins get Pi Roam's Admin role, not ownership: Pi Roam lets only an owner create owners, and only owners install plugins. Plugins therefore come from the platform admin.
 
 **Inside an instance, roles are a convenience and not a security boundary.** Anyone whose agent can run shell commands could make themselves its owner. They still can't reach another instance, the host or the AI keys. So people in a shared instance must trust each other.
+
+**Limited rights for users** are a choice per instance, off by default. Members then only take part at the top of Pi Roam, and each works in a project of their own. That keeps shared settings and colleagues' chats safe from accidents. It is no boundary either. One shared project for all would only move the problem there, and Viewers at the top could no longer write in shared chats.
 
 An earlier idea, a `guarded` profile where an admin approves commands, was rejected: a prototype showed that approvals control what agents do but do not protect members from each other, since terminals, the file browser and add-on tool servers never ask. The recommended way for departments is in [docs/proposals/shared-instances.md](docs/proposals/shared-instances.md). Decided: personal instances for now, department instances later. Nothing built until then may assume that an instance has only one member.
 

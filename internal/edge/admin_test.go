@@ -136,7 +136,7 @@ var adminPosts = []string{
 	"/admin/people", "/admin/people/bob/disable", "/admin/people/bob/enable", "/admin/people/bob/password",
 	"/admin/people/bob/instances", "/admin/people/bob/rename", "/admin/people/bob/delete", "/admin/instances", "/admin/instances/it/rename", "/admin/instances/it/members",
 	"/admin/instances/it/members/ann/remove", "/admin/instances/it/stop", "/admin/instances/it/backup",
-	"/admin/instances/it/keep-running", "/admin/instances/it/delete", "/admin/instances/it/key", "/admin/keys",
+	"/admin/instances/it/keep-running", "/admin/instances/it/limited-users", "/admin/instances/it/delete", "/admin/instances/it/key", "/admin/keys",
 	"/admin/new-key", "/admin/keys/team/replace", "/admin/keys/team/delete",
 }
 
@@ -282,6 +282,11 @@ func TestAdminActions(t *testing.T) {
 	v.done(ann, "/admin/instances/ops/rename", "name", "Ops team")
 	v.done(ann, "/admin/instances/ops/keep-running", "on", "on")
 	v.done(ann, "/admin/instances/ops/keep-running", "on", "off")
+	v.done(ann, "/admin/instances/ops/limited-users", "on", "on")
+	if !strings.Contains(v.view(ann, "/admin/instances/ops", 200), "Turn limited rights off") {
+		t.Fatal("limited rights are not shown")
+	}
+	v.done(ann, "/admin/instances/ops/limited-users", "on", "off")
 	v.done(ann, "/admin/instances/ops/stop")
 	v.settled()
 	v.done(ann, "/admin/instances/ops/backup")
@@ -314,7 +319,8 @@ func TestAdminActions(t *testing.T) {
 	v.logged("ann: user add cat", "ann: user passwd cat", "ann: member add admin=true legal cat",
 		"ann: member add admin=false legal bob", "ann: member remove legal bob", "ann: instance restart legal",
 		"ann: user disable cat", "ann: user enable cat", "ann: instance create ops", "ann: instance rename ops",
-		"ann: instance keep-running true ops", "ann: instance keep-running false ops", "ann: instance stop ops",
+		"ann: instance keep-running true ops", "ann: instance keep-running false ops",
+		"ann: instance limited-users true ops", "ann: instance limited-users false ops", "ann: instance stop ops",
 		"ann: instance backup ops", "ann: key assign team ops", "ann: key assign none it", "ann: instance delete ops")
 
 	// Refusals keep what was typed, but never a password.
@@ -334,6 +340,7 @@ func TestAdminActions(t *testing.T) {
 		{"/admin/instances/it/key", "key", "nope"},
 		{"/admin/keys", "instance", "nope", "key", "team"},
 		{"/admin/instances/it/keep-running", "on", "maybe"},
+		{"/admin/instances/it/limited-users", "on", "maybe"},
 	} {
 		if status, out := v.post(ann, c[0], c[1:]...); status != 400 || !strings.Contains(out, `class="error"`) {
 			t.Errorf("%v: %d %s", c, status, out)

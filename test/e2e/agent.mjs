@@ -1,5 +1,6 @@
 // One agent turn inside a running instance, without a browser. PI_TOKEN is a Pi Roam sign-in token, WANT the text the
-// answer must contain, MODEL and PROVIDER a model to use instead of OpenCode's. With WANT=role it only prints whether the token's person is an admin of the instance. No static imports, so that `docker exec -i ... node -` can run it from stdin.
+// answer must contain, MODEL and PROVIDER a model to use instead of OpenCode's, PLACE the workspace to
+// work in instead of the top. With WANT=role it only prints whether the token's person is an admin of the instance. No static imports, so that `docker exec -i ... node -` can run it from stdin.
 (async () => {
 	const { PI_TOKEN, WANT } = process.env;
 	if (!PI_TOKEN || !WANT) throw new Error("set PI_TOKEN and WANT");
@@ -34,7 +35,7 @@
 	});
 	await client.load([], ctx);
 
-	const root = await client.get(v1.Workspace, { workspace: v1.PI_WORKSPACE }, ctx);
+	const root = await client.get(v1.Workspace, { workspace: process.env.PLACE ?? v1.PI_WORKSPACE }, ctx);
 	await v1.until(root.info, (info) => info.present, ctx);
 	if (WANT === "role") {
 		console.log(v1.withTicks(root, "share") === undefined ? "member" : "admin");

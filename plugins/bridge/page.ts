@@ -21,9 +21,9 @@ export function signInPage(nonce: string): string {
 		let answer = await post();
 		if (answer.status === 401 && headers.authorization) { delete headers.authorization; answer = await post(); }
 		if (!answer.ok) throw new Error(String(answer.status));
-		const { token } = await answer.json();
+		const { token, open } = await answer.json();
 		if (token) localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, token);
-		location.replace("/");
+		location.replace(open ?? "/");
 	} catch {
 		document.getElementById("status").textContent = "This sign-in link no longer works. Open the instance from AgentRuntime again.";
 	}

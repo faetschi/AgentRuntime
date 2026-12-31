@@ -411,6 +411,8 @@ var sentences = map[string]string{
 	"instance backup":                       "backed up {i}",
 	"instance keep-running true":            "turned keep running on for {i}",
 	"instance keep-running false":           "turned keep running off for {i}",
+	"instance limited-users true":           "limited the rights of users in {i}",
+	"instance limited-users false":          "gave the users in {i} their full rights back",
 	"key assign " + aikeys.Default:          "gave {i} the default AI key",
 	"key assign " + aikeys.None:             "took the company's AI key from {i}",
 }

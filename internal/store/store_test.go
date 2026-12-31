@@ -194,6 +194,9 @@ func upgradeFrom(t *testing.T, from int) {
 		if len(members) != 1 || !members[0].Admin {
 			t.Fatal(members)
 		}
+		if _, _, projects, err := s.Allowed("it"); err != nil || projects != nil {
+			t.Fatal("rights of users limited by an upgrade", projects, err)
+		}
 		if deleted, _ := s.WasDeleted("gone"); !deleted {
 			t.Fatal("audit log lost")
 		}
