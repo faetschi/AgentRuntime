@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -19,6 +20,23 @@ var instanceID = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`)
 // ValidInstanceID reports whether id may name an instance: it becomes a host name and part of Docker names.
 func ValidInstanceID(id string) bool {
 	return instanceID.MatchString(id) && !strings.Contains(id, "--")
+}
+
+// CheckInstanceID is ValidInstanceID in words, for the person who typed id.
+func CheckInstanceID(id string) error {
+	switch {
+	case ValidInstanceID(id):
+		return nil
+	case id == "":
+		return errors.New("an ID is missing")
+	case strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != "":
+		return errors.New("an ID has only a-z, 0-9 and -")
+	case id[0] < 'a':
+		return errors.New("an ID starts with a letter")
+	case len(id) > 30:
+		return fmt.Errorf("an ID has at most 30 characters, not %d", len(id))
+	}
+	return errors.New("an ID does not end with - and has no --")
 }
 
 // FromEnv reads AGENTRUNTIME_SECRET.

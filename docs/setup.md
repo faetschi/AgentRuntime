@@ -92,7 +92,7 @@ For several people, OpenCode has team workspaces with monthly budgets per member
 
 ## Admin page
 
-A web page for the everyday work, at `https://<your domain>/admin`. It works on a phone and needs no JavaScript.
+A web page for the everyday work, at `https://<your domain>/admin`. It works on a phone. A small script of ours saves changes at once and checks fields while you type. It also keeps the overview, the instances and the AI keys up to date while you look at them, and shows times in your time zone. Without JavaScript everything works too, with buttons to save and times in UTC.
 
 ### The first admin
 
@@ -106,10 +106,11 @@ They then see an **Admin** link after logging in. To everyone else the page does
 
 ### What it does
 
-- **Overview:** what needs your attention (a nearly full disk, a failed backup, instances over their disk limit, a missing AI key, people without an instance), what runs, what happened last, and what the words on these pages mean.
-- **People:** who is in no instance yet comes first. Search, create a local user, change the display name, disable and enable, delete, set a new password, add to or remove from instances.
-- **Instances:** running ones first, then the stopped ones. Create, rename, members and their roles, [limited rights for users](#limited-rights-for-users), stop, keep running, back up, delete.
-- **AI keys:** see which instance uses which key, and assign one, `default` or `none`. Create, replace and delete keys. For the first two the page asks for your own password; if you use the company login, you must have logged in during the last 10 minutes. No page shows a key again. Instances whose key you delete get `none`, not the default key, as that could cost money. If creating, replacing or deleting fails halfway, the audit log says that it was tried.
+- **Overview:** what needs your attention (a nearly full disk, a failed backup, instances over their disk limit, a missing AI key, people without an instance), how the running instances do, and what happened last. **Help** says what the words on these pages mean.
+- **People:** who is in no instance yet comes first. Search, create a local user, change the name in the title, disable and enable, delete, set a new password, add to or remove from instances.
+- **Instances:** those that need a look first, the stopped ones last. Create, rename in the title, members and their roles, [limited rights for users](#limited-rights-for-users), stop, keep running, back up, delete.
+- **Health:** *Not answering* means that it was asked at least twice in a row without an answer: stop it and open it again. *Memory* or *Disk nearly full* is from 90%. *Answers slowly* is a second or more. *Stopped* is normal.
+- **AI keys:** see which instance uses which key, and assign one, `default` or `none`. A key for one person is the key of their own instance, where nobody else is a member. Create, replace and delete keys. For the first two the page asks for your own password; if you use the company login, you must have logged in during the last 10 minutes. No page shows a key again. Instances whose key you delete get `none`, not the default key, as that could cost money. If creating, replacing or deleting fails halfway, the audit log says that it was tried.
 - **Audit log:** each entry in words and as it was recorded. Filter by person or instance.
 
 A key typed on the keys page passes through Caddy and `edge`, the public services, once. They don't store or log it. If you don't want that, or your browser offers to save it, use `ark add <name>` on the server instead.
@@ -126,7 +127,7 @@ Run these on the server:
 | Set a platform admin's password, or enable a disabled one | `ar user passwd <name>`, `ar user enable <name>` |
 | Restore a backup (the instance's page shows the command) | `ar instance restore <id> <file>` |
 
-You can't disable yourself there. It never shows a secret, and never changes `.env` or provider settings.
+Budgets are changed on the AI gateway's own page, see [AI gateway](#ai-gateway-optional). You can't disable yourself there. It never shows a secret, and never changes `.env` or provider settings.
 
 A platform admin can make themselves a member of any instance and then read it. The audit log records that.
 

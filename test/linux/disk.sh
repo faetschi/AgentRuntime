@@ -50,7 +50,7 @@ admin_shows() {
 	wait_until 90 sh -c '. /src/test/linux/lib.sh; web -b /root/alice.jar "https://$DOMAIN/admin/instances" | grep -q "Disk use measured"' || return 1
 	page=$(web -b /root/alice.jar "https://$DOMAIN/admin/instances")
 	for text in "$@"; do echo "$page" | grep -q "$text" || { echo "missing: $text"; return 1; }; done
-	echo "$page" | sed -n 's/.*data-label="Instance".*admin\/instances\/\([a-z]*\)".*/      \1:/p;s/.*data-label="Disk used"><div>\(.*\)<\/div><\/td>/        used \1/p;s/.*data-label="Limit"><div>\(.*\)<\/div>.*/        limit \1/p' |
+	echo "$page" | sed -n 's/.*data-label="Instance".*admin\/instances\/\([a-z]*\)".*/      \1:/p;s/.*data-label="Disk">\(.*\)<\/td>/        disk \1/p' |
 		sed 's/<small>/, /;s/<[^>]*>//g' >/root/admin.txt
 }
 
@@ -131,7 +131,7 @@ hard() {
 	set -- $(df -Pi /disk | tail -1)
 	echo "      room for $4 files of $2, after $(($(date +%s) - start)) s"
 	login alice /root/alice.jar
-	check "the admin overview says so" sh -c '. /src/test/linux/lib.sh; web -b /root/alice.jar "https://$DOMAIN/admin" | grep -q "The disk is nearly full.*more files"'
+	check "the admin overview says so" sh -c '. /src/test/linux/lib.sh; web -b /root/alice.jar "https://$DOMAIN/admin" | tr "\n" " " | grep -q "The disk is nearly full.*more files"'
 	check "edge stops it" wait_until 200 logged edge "over its disk limit.*instance=it"
 	check "the other one goes on and can make files" inst alice 'touch ~/new'
 	check "the admin page says why" wait_until 120 admin_shows "too many files"
@@ -219,7 +219,8 @@ hard() {
 	check "it opens" use it /root/alice.jar
 
 	echo "--- the admin page"
-	check "shows use, limit and who enforces it" admin_shows "<small>enforced by the server</small>" "<small>not enforced</small>"
+	check "shows use, limit and where it is not enforced" admin_shows " of 1 GB" "<small>not enforced</small>"
+	check "and who enforces it" sh -c '. /src/test/linux/lib.sh; web -b /root/alice.jar "https://$DOMAIN/admin/instances/it" | grep -q "The limit is enforced by the server"'
 	sed 's/^/  /' /root/admin.txt
 	finish
 }
@@ -253,7 +254,7 @@ again() {
 	check "it is empty and has the limit" sh -c "[ $(size_of ops /home/pi) = $GB ] && . /src/test/linux/lib.sh && inst ops '[ ! -e ~/top ] && [ ! -e ~/old ]'"
 	check "the old one goes" wait_until 900 is_gone "$home"
 	echo "      after $(($(date +%s) - start)) s"
-	check "the admin page shows it" admin_shows "<small>enforced by the server</small>"
+	check "the admin page shows it" admin_shows " of 1 GB"
 	refute "an instance without an enforced limit" grep "not enforced" /root/admin.txt
 	sed 's/^/  /' /root/admin.txt
 
