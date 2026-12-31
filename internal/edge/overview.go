@@ -123,12 +123,14 @@ func (a *admin) overview() {
 	doing := jobTexts(unfinished)
 	sizes, at := a.sizes(nil) // what there is: looking at this page measures nothing
 	var running, busy []place
+	notAllKnown := healthErr != nil && len(states) > 0
 	var down []piece                         // though they should run
 	var silent, fullMemory, fullDisk []piece // the last two only nearly
 	for _, i := range byName(instances) {
 		disk := diskText(sizes, at, i.ID)
 		h := healthOf(cmp.Or(states[i.ID].State, managerapi.Stopped), doing[i.ID], healths[i.ID], disk)
 		p := link(i.ID)
+		notAllKnown = notAllKnown || h.Running && !h.Measured
 		if h.Silent {
 			silent = append(silent, p)
 		}
@@ -273,6 +275,7 @@ func (a *admin) overview() {
 	}
 	var spent, nearlySpent []piece
 	for _, k := range listing.Keys {
+		notAllKnown = notAllKnown || k.BudgetError
 		b := budgetOf(k)
 		if b == nil || b.Word() == "" {
 			continue
@@ -351,7 +354,7 @@ func (a *admin) overview() {
 	}
 	a.page(http.StatusOK, "overview", data{"Places": places, "People": len(users), "Disabled": disabled, "Instances": len(instances), "Unknown": stateErr != nil,
 		"Running": running, "Free": max(limits.MaxRunning-len(running), 0), "Busy": busy, "Stopped": stopped, "NoHealth": healthErr != nil && len(running) > 0, "KeyCount": named, "KeysDown": keyErr != nil,
-		"Notices": notices, "Problems": problems, "Disk": disk, "Log": tell(latest, users, instances)})
+		"Notices": notices, "Problems": problems, "NotAllKnown": notAllKnown, "Disk": disk, "Log": tell(latest, users, instances)})
 }
 
 func links(ids []string, link func(string) piece) (all []piece) {

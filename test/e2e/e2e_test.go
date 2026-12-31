@@ -793,7 +793,7 @@ func TestStack(t *testing.T) {
 		post("/admin/instances", url.Values{"id": {"ops"}, "name": {"Operations"}})
 		post("/admin/instances/ops/members", url.Values{"user": {"dora"}, "role": {"member"}})
 		post("/admin/instances/ops/key", url.Values{"key": {"team"}})
-		if _, body := page("/admin/instances/ops"); !strings.Contains(body, `<option value="team" selected>`) {
+		if _, body := page("/admin/instances/ops"); !strings.Contains(body, `<option value="team" selected`) {
 			t.Error("the key is not shown:", body)
 		}
 		if _, body := page("/admin/keys"); !strings.Contains(body, "team") || strings.Contains(body, "real-team-key") {

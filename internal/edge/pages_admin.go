@@ -14,7 +14,7 @@ var _ = template.Must(pages.Parse(`
 <div class="plate tile"><span>Server disk</span>{{with .Disk}}<strong>{{.Free}} GB <small>free of {{.Total}}</small></strong>{{template "bar" .Bar}}{{else}}<strong>not known</strong>{{end}}</div>
 </div>
 <div class="cols"><div class="stack">
-<section class="plate">{{if .Problems}}<h2>Needs attention <span class="count">{{.Problems}}</span></h2>{{else}}<h2>{{template "lamp" (lamp "running" "Everything is all right")}}</h2>{{end}}
+<section class="plate">{{if .Problems}}<h2>Needs attention <span class="count">{{.Problems}}</span></h2>{{else if .NotAllKnown}}<h2>{{template "lamp" (lamp "unknown" "Not everything is known right now")}}</h2>{{else}}<h2>{{template "lamp" (lamp "running" "Everything is all right")}}</h2>{{end}}
 {{with .Notices}}<ul class="rows">{{range .}}
 <li class="{{.Level}}">{{if eq .Level "hint"}}{{icon "user-plus"}}{{else if eq .Level "warn"}}{{icon "triangle-alert"}}{{else}}{{icon "circle-alert"}}{{end}}<div><strong>{{.Title}}</strong>
 {{with .Links}}<p class="links">{{range .}}{{template "piece" .}} {{end}}</p>{{end}}
@@ -224,7 +224,7 @@ var _ = template.Must(pages.Parse(`
 {{template "panelEnd"}}
 {{template "panel" ((panel "key" "AI key").Help "the AI key" "Pays for the AI in this instance. default is the company's shared key. With none, an Admin adds a plan of their own in Pi Roam, under Models → Add provider. After a change to another provider or to none, stop the instance and open it again.")}}
 {{if .KeysDown}}<p class="hint">The AI keys can't be read right now.</p>{{else}}
-<form method="post" action="/admin/instances/{{.I.ID}}/key" class="auto" autocomplete="off" data-auto="reload">{{template "key" (keyChoice .Keys .I.Key)}}<button class="quiet nojs">Save</button>{{template "sign"}}</form>
+<form method="post" action="/admin/instances/{{.I.ID}}/key" class="auto" autocomplete="off" data-auto="reload" data-page="/admin/instances/{{.I.ID}}">{{template "key" (keyChoice .Keys .I.Key)}}<button class="quiet nojs">Save</button>{{template "sign"}}</form>
 {{with .KeyEntry}}<p class="hint">{{.Provider}}, <a href="/admin/keys/{{.Name}}">details</a></p>{{with budget .}}{{template "budget" .}}{{end}}{{else}}<p class="hint">{{.KeyNote}}</p>{{end}}{{end}}{{template "panelEnd"}}
 </div></div>
 <details class="more"><summary>Restore a backup</summary><p id="restore">On the server, with the backup's file name. It replaces what is in the instance now.</p><p><code>docker exec -it agentruntime-edge agentruntime instance restore {{.I.ID}} &lt;file&gt;</code></p></details>

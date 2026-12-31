@@ -106,6 +106,15 @@ try {
 	release();
 	ok("not Saved before the server said so", early === "Saving");
 	ok("the last change wins", await until("Saved", `${q(sign)}.textContent === "Saved"`) && sent.join() === "member,admin");
+	// Changed and changed back before the first change is refused.
+	let refuse;
+	const refused = new Promise(r => { refuse = r; });
+	await intercept("*/members", async p => { await refused; await page("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 503, body: btoa(`{"error":"Out of order."}`) }); });
+	await choose(role, "member");
+	await until("the request", `${q(sign)}.textContent === "Saving"`);
+	await choose(role, "admin");
+	refuse();
+	ok("changed back before a refusal", await until("the error", `${q(sign)}.textContent === "Out of order."`) && await js(`${q(role)}.value === "admin"`));
 	await page("Fetch.disable");
 	await choose(role, "member");
 	await until("Saved", `${q(sign)}.textContent === "Saved"`);
@@ -146,6 +155,14 @@ try {
 	await enter();
 	await until("Saved", `${q(".rename .sign")}.textContent === "Saved"`);
 
+	await js(`${q(".stop")}.click(); ${q(".stop")}.click()`);
+	await until("the question", `!!document.querySelector("dialog[open]")`);
+	await sleep(300);
+	ok("a double click asks once", await js(`document.querySelectorAll("dialog").length === 1`));
+	await escape();
+	await click(".do .menu summary");
+	await click(".do .menu a[href='#restore']");
+	ok("a menu closes when something in it is chosen", await js(`!${q(".do .menu")}.open`));
 	await click(".stop");
 	ok("Stop asks first", await until("the question", `document.querySelector("dialog[open] h1")?.textContent === "Stop Legal department?"`));
 	await click("dialog .cancel");
@@ -169,9 +186,18 @@ try {
 	ok("Escape closes it", await js(`${q(".options")}.hidden && ${q(search)}.ariaExpanded === "false" && ${q(search)}.value === "b"`));
 	await fill(search, "zzz");
 	ok("nobody fits", await js(`${q(".options")}.textContent === "Nothing found"`));
+	await fill(search, "sam");
+	await key("ArrowDown", "ArrowDown", 40);
+	await enter();
+	const samPicked = `${q(search)}.value === "Sam Sand (sam2)" && ${q(".add input[type=hidden]")}.value === "sam2"`;
+	ok("of two people with one name, the one picked is named", await js(samPicked));
+	await click(search);
+	ok("opened again it shows everyone, with the picked one marked", await js(`document.querySelectorAll(".options li").length > 2 && ${chosen}.dataset.id === "sam2"`));
+	await enter();
+	ok("and Enter keeps them", await js(samPicked));
 	await fill(search, "brandt");
 	await enter();
-	ok("Enter picks, and sends nothing yet", await js(`${q(search)}.value === "Bob Brandt" && ${q("input[type=hidden][name=user]:not([disabled])")} !== null && ${q(".options")}.hidden && location.search === ""`));
+	ok("Enter picks, and sends nothing yet", await js(`${q(search)}.value === "Bob Brandt (bob)" && ${q("input[type=hidden][name=user]:not([disabled])")} !== null && ${q(".options")}.hidden && location.search === ""`));
 	await loaded(() => enter());
 	ok("the next Enter adds", await until("the member", `!!document.querySelector("form [name=user][value=bob]")`));
 	ok("a notice says so", await until("the notice", `${q(".notice")}.textContent === "Saved." && ${q(".notice")}.role === "status"`) && await js(`location.search === ""`));
@@ -209,12 +235,73 @@ try {
 	await choose(bob + "select", "member");
 	await until("Saved", `${q(bob + ".sign")}.textContent === "Saved"`);
 
+	// An answer that is older than a change does not undo it.
+	let letGo;
+	const old = new Promise(r => { letGo = r; });
+	let asked = false;
+	await intercept("*/admin/instances/legal", async p => { if (p.request.headers["X-Refresh"]) { asked = true; const body = await js(`fetch("/admin/instances/legal").then(r => r.text())`); await old; await page("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }], body: Buffer.from(body).toString("base64") }); } else await goOn(p); });
+	await later();
+	for (let n = 0; n < 100 && !asked; n++) await sleep(50);
+	await sleep(500);
+	await choose(mia, "admin");
+	await until("Saved", `${q("form:has([name=user][value=mia]) .sign")}.textContent === "Saved"`);
+	letGo();
+	await sleep(700);
+	ok("an older answer does not undo a change", asked && await js(`${q(mia)}.value === "admin"`));
+	await page("Fetch.disable");
+	await choose(mia, "member");
+	await until("Saved", `${q("form:has([name=user][value=mia]) .sign")}.textContent === "Saved"`);
+
+	// Text that was refused stays, whatever else changes.
+	await fill(".rename textarea", "y".repeat(81));
+	await enter();
+	await until("the message", `${q(".rename .sign")}.textContent.includes("not 81")`);
+	await js(`{ window.row = ${q(mia)}; 0 }`);
+	await elsewhere("/admin/instances/legal/rename", { name: "Law" });
+	await elsewhere("/admin/instances/legal/members/bob/remove", { "no-restart": "1" });
+	await later();
+	await until("the refresh", `!document.querySelector("form [name=user][value=bob]")`);
+	ok("a refresh keeps text that is not saved", await js(`${q(".rename textarea")}.value === "y".repeat(81)`));
+	ok("a row stays the row of its person when one above it goes", await js(`row === ${q(mia)} && row.form.elements.user.value === "mia" && row.closest("tr").textContent.includes("Mia Chen")`));
+	await elsewhere("/admin/instances/legal/rename", { name: "Legal department" });
+	await elsewhere("/admin/instances/legal/members", { user: "bob", role: "member" });
+
+	// A form that was refused leaves its own address behind.
+	await open("/admin/instances/legal");
+	await loaded(() => js(`{ const s = ${q("[name=key]")}; s.add(new Option("nope", "nope")); s.value = "nope"; s.form.submit(); }`));
+	ok("a refused key", await js(`location.pathname === "/admin/instances/legal/key" && !!document.querySelector(".error")`));
+	await loaded(() => choose("[name=key]", "marketing"));
+	ok("saving from there leads back to the page", await until("the page", `location.pathname === "/admin/instances/legal" && ${q("[name=key]")}.value === "marketing"`));
+	await loaded(() => choose("[name=key]", "legal-team"));
+
+	// The question from a row's menu gives the focus back.
+	await open("/admin/instances");
+	await click(".list .menu summary");
+	await click(".list .menu a[data-ask]");
+	await until("the question", `!!document.querySelector("dialog[open]")`);
+	await escape();
+	ok("the focus goes back to the menu it came from", await until("the focus", `document.activeElement === ${q(".list .menu summary")}`));
+
+	// A browser whose closed selects change with each arrow key.
+	const { identifier } = await page("Page.addScriptToEvaluateOnNewDocument", { source: `const real = CSS.supports.bind(CSS); CSS.supports = (...a) => a[1] !== "base-select" && real(...a);` });
+	await open("/admin/instances/legal");
+	const passed = [];
+	await intercept("*/key", async p => { passed.push(/key=([\w-]+)/.exec(p.request.postData)[1]); await goOn(p); });
+	await js(`{ const s = ${q("[name=key]")}; s.focus(); for (const v of ["marketing", "research", "sales"]) { s.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); s.value = v; s.dispatchEvent(new Event("change", { bubbles: true })); } }`);
+	await until("the page", `${q("[name=key]")}.value === "sales" && ${q("#key .meter")}.textContent.includes("80.12")`);
+	ok("keys that were only passed are not saved", passed.join() === "sales");
+	await page("Fetch.disable");
+	await page("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+	await open("/admin/instances/legal");
+	await loaded(() => choose("[name=key]", "legal-team"));
+	await open("/admin/instances/legal");
+
 	ok("times are local", await js(`(() => { const t = document.querySelector("#jobs time"); return t.title === new Date(t.dateTime).toLocaleString("sv") + " your time"; })()`));
 
 	await open("/admin/people/tom");
 	await fill(search, "leg");
 	await enter();
-	ok("instances are found the same way", await js(`${q(search)}.value === "Legal department" && ${q("input[type=hidden][name=instance]")}.value === "legal"`));
+	ok("instances are found the same way", await js(`${q(search)}.value === "Legal department (legal)" && ${q("input[type=hidden][name=instance]")}.value === "legal"`));
 	await open("/admin/instances/legal");
 
 	// An action that takes a while.

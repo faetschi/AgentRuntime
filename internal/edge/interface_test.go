@@ -301,3 +301,28 @@ func TestLimitedSwitch(t *testing.T) {
 		t.Error("not shown for two")
 	}
 }
+
+// Nobody says that all is well about something nobody knows.
+func TestNotAllKnown(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	const unsure = "Not everything is known right now"
+	well := map[string]managerapi.Health{"it": {CheckedAt: time.Now().UTC().Format(time.RFC3339), AnsweredAt: time.Now().UTC().Format(time.RFC3339)}}
+	v.manager.set(func() { v.manager.limits, v.manager.running["it"], v.manager.health = roomNow, "x", well })
+	if page, right := v.overview(ann); !right || strings.Contains(page, unsure) {
+		t.Error(page)
+	}
+	v.manager.set(func() { v.manager.health = nil }) // never asked
+	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) {
+		t.Error(page)
+	}
+	v.manager.set(func() { v.manager.health, v.manager.healthErr = well, errors.New("no answer") })
+	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) {
+		t.Error(page)
+	}
+	v.manager.set(func() { v.manager.healthErr = nil })
+	v.e.keyStore = &demoKeys{uses: map[string]string{}, names: []string{"unreached"}}
+	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) {
+		t.Error(page)
+	}
+}

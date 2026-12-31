@@ -71,21 +71,28 @@ const autosave = form => {
 			if (done) {
 				saved = wanted;
 				if (get() !== saved) continue;
-				if (kind === "reload") return location.replace(location.pathname + "?done=" + done);
+				if (kind === "reload") return location.replace(form.dataset.page + "?done=" + done); // this address may be that of a form that was refused
 				sign(at, "saved", "Saved");
 				if (kind === "text") document.title = saved + " – AgentRuntime";
 				setTimeout(() => { if (at.classList.contains("saved")) sign(at, "", ""); }, 4000);
-			} else if (get() === wanted) {
+			} else if (get() === wanted || get() === saved) {
 				sign(at, page ? "" : "failed", error ?? "Not saved.");
 				if (kind === "text") break; // what was typed stays, to be corrected. Escape brings the old name back.
-				if (page && question(page, () => set(saved))) break;
+				if (page && get() !== saved && question(page, () => set(saved))) break;
 				set(saved);
 			}
 		}
 		busy = false;
 	};
 	form.addEventListener("submit", e => { e.preventDefault(); save(); });
-	control.addEventListener("change", save);
+	// Where arrow keys change a closed select, they pass others on the way: wait for a pause, or for the field to be left.
+	if (control.matches("select") && !CSS.supports("appearance", "base-select")) {
+		let keyed = false, wait;
+		control.addEventListener("keydown", () => { keyed = true; });
+		control.addEventListener("pointerdown", () => { keyed = false; });
+		control.addEventListener("change", () => { clearTimeout(wait); wait = setTimeout(save, keyed ? 800 : 0); });
+		control.addEventListener("blur", save);
+	} else control.addEventListener("change", save);
 	if (kind !== "text") return;
 	const fit = () => { if (!CSS.supports("field-sizing", "content")) { control.style.height = 0; control.style.height = control.scrollHeight + "px"; } };
 	fit();
@@ -184,8 +191,10 @@ const combobox = input => {
 		return from < 0 ? [text] : [text.slice(0, from), make("mark", { textContent: text.slice(from, from + part.length) }), text.slice(from + part.length)];
 	};
 	const open = () => {
-		const part = input.value.trim().toLowerCase();
-		const hits = [...list.options].filter(o => (o.text + "\n" + o.value).toLowerCase().includes(part)).slice(0, 50);
+		const all = [...list.options], chosen = !picked.disabled && all.find(o => o.value === picked.value); // then everyone is shown
+		const part = chosen ? "" : input.value.trim().toLowerCase();
+		const hits = all.filter(o => (o.text + "\n" + o.value).toLowerCase().includes(part)).slice(0, 50);
+		if (chosen && !hits.includes(chosen)) hits.unshift(chosen);
 		box.replaceChildren(...hits.map((o, n) => {
 			const row = make("li", { id: box.id + n, role: "option" }), id = make("small");
 			row.dataset.id = o.value;
@@ -197,12 +206,13 @@ const combobox = input => {
 		if (!hits.length) box.append(make("li", { role: "option", ariaDisabled: "true", className: "none", textContent: "Nothing found" }));
 		box.hidden = false;
 		input.ariaExpanded = "true";
-		go(0);
+		go(chosen ? hits.indexOf(chosen) : 0);
 	};
 	const pick = row => {
-		input.value = row.firstChild.textContent;
+		const shown = row.firstChild.textContent, { id } = row.dataset;
+		input.value = shown === id ? id : `${shown} (${id})`;
 		input.removeAttribute("name");
-		picked.value = row.dataset.id;
+		picked.value = id;
 		picked.disabled = false;
 		close();
 	};
@@ -252,7 +262,7 @@ const update = (was, now, added) => {
 	left.forEach(o => twin.get(o).remove());
 };
 const live = main => {
-	let was = main.cloneNode(true), at = Date.now(), asking = false;
+	let was = main.cloneNode(true), at = Date.now(), asking = false, busy = 0; // since when something is going on
 	pair(was, main);
 	const ended = row => { // says how an action went, if it is over
 		const text = row?.dataset.ended;
@@ -283,7 +293,8 @@ const live = main => {
 	const inUse = () => document.hidden || saves || Date.now() - typed < 5000 ||
 		document.querySelector("dialog[open], details.menu[open], details.info[open], [aria-expanded=true]") || CSS.supports("selector(select:open)") && document.querySelector("select:open");
 	const timer = setInterval(async () => {
-		if (asking || inUse() || Date.now() - at < (main.querySelector(".state.busy") ? 2000 : 15000)) return;
+		busy = main.querySelector(".state.busy") && (busy || Date.now());
+		if (asking || inUse() || Date.now() - at < (!busy ? 15000 : Date.now() - busy < 60000 ? 2000 : 10000)) return; // a backup may take an hour
 		asking = true;
 		if (await refresh().catch(() => false)) clearInterval(timer);
 		asking = false;
@@ -309,15 +320,19 @@ const start = () => {
 		history.replaceState(null, "", location.pathname + location.search.replace(/[?&]done=\w+/, ""));
 		if (!(started && ended && ended(main.querySelector("tr[data-ended]")))) notice("saved", done.textContent);
 	}
+	let opening = false; // a question is on its way: a double click asks once
 	document.addEventListener("click", async e => {
 		const inside = e.target.closest("details.menu, details.info");
 		document.querySelectorAll("details.menu[open], details.info[open]").forEach(d => { if (d !== inside) d.open = false; });
+		if (inside && e.target.closest("a")) inside.open = false;
 		const link = e.target.closest("a[data-ask]");
 		if (!link || e.ctrlKey || e.metaKey || e.shiftKey) return;
 		e.preventDefault();
+		if (opening) return;
+		opening = true;
 		const page = await fetch(link.href).then(answer => answer.ok ? answer.text() : "", () => "");
-		if (inside) inside.open = false;
-		if (!question(page, () => link.focus())) location.assign(link.href);
+		if (!question(page, () => (inside?.querySelector("summary") ?? link).focus())) location.assign(link.href);
+		opening = false;
 	});
 	document.addEventListener("keydown", e => {
 		const open = e.key === "Escape" && document.querySelector("details.menu[open], details.info[open]");

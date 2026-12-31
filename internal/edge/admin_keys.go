@@ -43,7 +43,7 @@ var _ = template.Must(pages.Parse(`
 {{template "panel" (((panel "used" "Used by").Of (len .Key.Instances)).Help "teams and people" "A person's key is the key of their own instance, where nobody else is a member. In a team's instance the team's key pays, whoever uses it.")}}
 {{if .Key.Instances}}<table><thead><tr><th scope="col">Name</th><th scope="col">AI key</th></tr></thead><tbody>{{range .Key.Instances}}<tr>
 <td class="name" data-label="Name">{{if index $.Known .}}<a href="/admin/instances/{{.}}">{{index $.Known .}}</a>{{else}}{{.}} (no such instance){{end}}<small>{{if index $.Owners .}}Person{{else}}Team{{end}}</small></td>
-<td data-label="AI key"><form method="post" action="/admin/instances/{{.}}/key" class="auto" autocomplete="off" data-auto="reload">{{template "key" (keyChoice $.Keys $.Key.Name)}}<button class="quiet nojs">Save</button>{{template "sign"}}</form></td></tr>{{end}}</tbody></table>
+<td data-label="AI key"><form method="post" action="/admin/instances/{{.}}/key" class="auto" autocomplete="off" data-auto="reload" data-page="/admin/keys/{{$.Key.Name}}">{{template "key" (keyChoice $.Keys $.Key.Name)}}<button class="quiet nojs">Save</button>{{template "sign"}}</form></td></tr>{{end}}</tbody></table>
 {{else}}{{template "empty" (empty "box" "Nobody uses it yet" "")}}{{end}}
 <form method="post" action="/admin/keys/{{.Key.Name}}/instances" class="add" autocomplete="off">{{template "finder" ((finder "instance" "Add a team or person" "places").Needed)}}<button>{{icon "plus"}}Add</button></form>
 {{template "panelEnd"}}</div>

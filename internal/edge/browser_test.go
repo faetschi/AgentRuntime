@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -51,6 +52,9 @@ func (k *demoKeys) List(context.Context) (aikeys.Listing, error) {
 func (k *demoKeys) Assign(_ context.Context, instance, key string) (bool, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if key != aikeys.Default && !slices.Contains(k.names, key) {
+		return false, errors.New("no such key")
+	}
 	k.uses[instance] = key
 	return false, nil
 }
@@ -74,7 +78,7 @@ func TestInBrowser(t *testing.T) {
 	v.must(v.db.RenameUser("ann", "Ann Admin"))
 	v.must(v.db.RenameUser("bob", "Bob Brandt"))
 	v.must(v.db.RenameInstance("legal", "Legal department"))
-	for name, display := range map[string]string{"alex": "Alex Weber", "jo": "Jo Berg", "kim": "Kim Roth", "lena": "Lena Vogt", "mia": "Mia Chen", "priya": "Priya Nair", "tom": "Tom Becker"} {
+	for name, display := range map[string]string{"alex": "Alex Weber", "jo": "Jo Berg", "kim": "Kim Roth", "lena": "Lena Vogt", "mia": "Mia Chen", "sam1": "Sam Sand", "sam2": "Sam Sand", "priya": "Priya Nair", "tom": "Tom Becker"} {
 		v.must(v.db.AddUser(name, display, password))
 	}
 	for id, name := range map[string]string{"support": "Support", "product": "Product team", "research": "Research", "finance": "Finance", "sales": "Sales", "alex-weber": "Alex Weber", "jo-berg": "Jo Berg", "old": "Old"} {
