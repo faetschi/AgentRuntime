@@ -41,6 +41,9 @@ type health struct {
 	RanOut     string // when its memory last ran out; "" if not known to have
 }
 
+// Wrong reports that someone should look at it.
+func (h health) Wrong() bool { return h.Kind == "failed" || h.Kind == "warn" }
+
 func healthOf(state, job string, m managerapi.Health, disk diskRow) (h health) {
 	h.Running = state == managerapi.Running
 	if h.Running && m.CheckedAt != "" && since(m.CheckedAt) < staleAfter {

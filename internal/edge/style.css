@@ -223,7 +223,11 @@ main > .crumb { margin-bottom: 1rem; }
 .one h2 { margin-bottom: .25rem; }
 .stack, .cols { display: grid; gap: 1.5rem; align-content: start; align-items: start; min-width: 0; }
 .stack > * { width: 100%; }
-@media (min-width: 72rem) { .cols { grid-template-columns: minmax(0, 1.75fr) minmax(19rem, 1fr); } }
+@media (min-width: 72rem) {
+	.cols { grid-template-columns: minmax(0, 1.75fr) minmax(19rem, 1fr); }
+	.cols > .stack { grid-area: 1 / 1; }
+	.cols > .side { grid-area: 1 / 2; } /* also when it comes first, as something in it is wrong */
+}
 .cols ~ .more { margin-top: 1.75rem; }
 .end { margin-top: 4rem; }
 .end small { margin-left: .75rem; }
@@ -256,7 +260,7 @@ a.tile:hover > span:first-child { color: var(--link); text-decoration: underline
 .sockets .lit { background: var(--on); border-color: var(--on); }
 /* What to do about it stands on the line of the title, and opens below. */
 .rows li > div { position: relative; }
-.rows .hint > div > strong, .rows .warn > div > strong, .rows .bad > div > strong { display: block; padding-right: 6rem; }
+.rows .hint > div > strong, .rows .unsure > div > strong, .rows .warn > div > strong, .rows .bad > div > strong { display: block; padding-right: 6rem; }
 .rows .advice summary { position: absolute; top: 0; right: 0; list-style: none; }
 .rows li { display: flex; gap: .85rem; padding: .75rem 0; border-top: 1px solid var(--line); }
 .rows li:first-child { border: 0; }
@@ -370,16 +374,13 @@ dialog::backdrop { background: #1f272b99; }
 @media (max-width: 71.99rem) {
 	.cols > .stack { display: contents; }
 	#jobs, #latest { order: 1; }
-	/* What is wrong comes before who is in it. */
-	.admin:has(.sub .failed, .sub .state.warn) #disk { order: -1; }
 	.head:has(.switches) .do { max-width: none; justify-content: flex-start; }
 	.switches { flex: 0 1 auto; justify-content: flex-start; }
 	.info .pop { position: fixed; z-index: 7; left: auto; right: 1rem; top: auto; bottom: 1rem; width: min(24rem, 100vw - 2rem); }
 }
 @media (min-width: 40.01rem) and (max-width: 71.99rem) {
 	.cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-	.cols > .stack:first-child > *, .cols > .stack > :only-child, #latest { grid-column: 1 / -1; }
-	.admin:has(.sub .failed, .sub .state.warn) #key { order: -1; }
+	.cols > .stack:not(.side) > *, .cols > .side > :only-child, #latest { grid-column: 1 / -1; }
 	.head:has(.switches) .menu .pop { left: 0; right: auto; }
 	main { padding: 2rem 2rem 4rem; }
 	th, td { padding-right: .9rem; }

@@ -272,7 +272,23 @@ try {
 	ok("a refused key", await js(`location.pathname === "/admin/instances/legal/key" && !!document.querySelector(".error")`));
 	await loaded(() => choose("[name=key]", "marketing"));
 	ok("saving from there leads back to the page", await until("the page", `location.pathname === "/admin/instances/legal" && ${q("[name=key]")}.value === "marketing"`));
-	await loaded(() => choose("[name=key]", "legal-team"));
+
+	// Changing the key keeps the page and the focus, and what belongs to the key follows.
+	const keySign = q("#key .sign"), keyIs = text => `${q("#key")}.textContent.includes("${text}")`;
+	await js(`{ window.stayed = true; ${q("[name=key]")}.focus(); 0 }`);
+	await choose("[name=key]", "sales");
+	ok("the budget follows the key", await until("the budget", `${keySign}.textContent === "Saved" && ${keyIs("80.12")}`));
+	ok("on the same page, with the focus where it was", await js(`window.stayed && document.activeElement === ${q("[name=key]")}`));
+	await intercept("*/key", async p => { await sleep(400); await goOn(p); });
+	await choose("[name=key]", "legal-team");
+	await loaded(() => js(`document.querySelector("nav a[href='/admin/people']").click()`));
+	await sleep(800);
+	ok("a key that is saved while someone leaves does not pull them back", await js(`location.pathname === "/admin/people"`));
+	await page("Fetch.disable");
+	await open("/admin/instances/legal");
+	ok("and is saved", await js(`${q("[name=key]")}.value === "legal-team"`));
+	await open("/admin/instances/support");
+	ok("what is wrong comes first, also for the keyboard", await js(`!!(${q("#disk")}.compareDocumentPosition(${q("#member")}) & Node.DOCUMENT_POSITION_FOLLOWING)`));
 
 	// The question from a row's menu gives the focus back.
 	await open("/admin/instances");
@@ -288,12 +304,17 @@ try {
 	const passed = [];
 	await intercept("*/key", async p => { passed.push(/key=([\w-]+)/.exec(p.request.postData)[1]); await goOn(p); });
 	await js(`{ const s = ${q("[name=key]")}; s.focus(); for (const v of ["marketing", "research", "sales"]) { s.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); s.value = v; s.dispatchEvent(new Event("change", { bubbles: true })); } }`);
-	await until("the page", `${q("[name=key]")}.value === "sales" && ${q("#key .meter")}.textContent.includes("80.12")`);
-	ok("keys that were only passed are not saved", passed.join() === "sales");
+	await sleep(1500);
+	ok("keys that were only passed are not saved, however long someone listens", passed.length === 0);
+	await enter();
+	ok("Enter saves", await until("the budget", `${keySign}.textContent === "Saved" && ${keyIs("80.12")}`) && passed.join() === "sales");
+	await js(`{ const s = ${q("[name=key]")}; s.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); s.value = "research"; s.dispatchEvent(new Event("change", { bubbles: true })); s.blur(); }`);
+	ok("and leaving the field", await until("the budget", `${keySign}.textContent === "Saved" && ${keyIs("191.10")}`) && passed.join() === "sales,research");
 	await page("Fetch.disable");
 	await page("Page.removeScriptToEvaluateOnNewDocument", { identifier });
 	await open("/admin/instances/legal");
-	await loaded(() => choose("[name=key]", "legal-team"));
+	await choose("[name=key]", "legal-team");
+	await until("Saved", `${keySign}.textContent === "Saved"`);
 	await open("/admin/instances/legal");
 
 	ok("times are local", await js(`(() => { const t = document.querySelector("#jobs time"); return t.title === new Date(t.dateTime).toLocaleString("sv") + " your time"; })()`));

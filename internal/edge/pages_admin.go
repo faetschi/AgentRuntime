@@ -16,7 +16,7 @@ var _ = template.Must(pages.Parse(`
 <div class="cols"><div class="stack">
 <section class="plate">{{if .Problems}}<h2>Needs attention <span class="count">{{.Problems}}</span></h2>{{else if .NotAllKnown}}<h2>{{template "lamp" (lamp "unknown" "Not everything is known right now")}}</h2>{{else}}<h2>{{template "lamp" (lamp "running" "Everything is all right")}}</h2>{{end}}
 {{with .Notices}}<ul class="rows">{{range .}}
-<li class="{{.Level}}">{{if eq .Level "hint"}}{{icon "user-plus"}}{{else if eq .Level "warn"}}{{icon "triangle-alert"}}{{else}}{{icon "circle-alert"}}{{end}}<div><strong>{{.Title}}</strong>
+<li class="{{.Level}}">{{if eq .Level "hint"}}{{icon "user-plus"}}{{else if eq .Level "warn"}}{{icon "triangle-alert"}}{{else if eq .Level "unsure"}}{{icon "circle-help"}}{{else}}{{icon "circle-alert"}}{{end}}<div><strong>{{.Title}}</strong>
 {{with .Links}}<p class="links">{{range .}}{{template "piece" .}} {{end}}</p>{{end}}
 {{with .More}}<details class="more"><summary>{{len .}} more</summary><p class="links">{{range .}}{{template "piece" .}} {{end}}</p></details>{{end}}
 <details class="more advice"><summary>What to do</summary><p>{{.Text}}{{with .Run}} <code>{{.}}</code>{{end}}</p></details></div></li>{{end}}
@@ -102,7 +102,7 @@ var _ = template.Must(pages.Parse(`
 </tr>{{end}}</tbody></table>{{else}}{{template "empty" (empty "box" "In no instance yet" "There is nothing they can open.")}}{{end}}
 {{if .Others}}<form method="post" action="/admin/people/{{.P.Name}}/instances" class="add" autocomplete="off">{{template "finder" ((finder "instance" "Add to an instance" "places").Needed)}}{{template "role" (role "Role there" false)}}<button>{{icon "plus"}}Add</button></form>{{end}}
 {{template "panelEnd"}}</div>
-<div class="stack">
+<div class="stack side">
 {{if and (not .P.Company) (not .P.Admin)}}{{template "panel" ((panel "password" "New password").Help "a new password" "They are logged out at once and need the new password to come back.")}}
 <form method="post" action="/admin/people/{{.P.Name}}/password" class="form" data-checked>
 {{template "field" (((field "password" "New password" (printf "At least %d characters" .Min)).Secret "new-password").Between .Min .Max)}}
@@ -203,7 +203,11 @@ var _ = template.Must(pages.Parse(`
 <div class="switches">{{if or .I.LimitedUsers (gt (len .I.Members) 1)}}{{template "switch" ((switch (printf "/admin/instances/%s/limited-users" .I.ID) "Limited rights for users" .I.LimitedUsers).Help "Each User works in a project of their own and can't change what applies to everyone. This is against accidents and no wall: all still share the files and the terminal.")}}{{end}}
 {{template "switch" ((switch (printf "/admin/instances/%s/keep-running" .I.ID) "Keep running" .I.KeepRunning).Help (printf "On: it also runs when nobody uses it, starts again after a crash, and always takes one of the places for running instances. Off: it stops after %s without use." .Idle))}}</div></div></div>
 {{template "done" .Done}}{{template "errs" .Err}}{{template "failed" .Failed}}
-<div class="cols"><div class="stack">
+<div class="cols">{{if .I.Health.Wrong}}{{template "instance-how" .}}{{template "instance-who" .}}{{else}}{{template "instance-who" .}}{{template "instance-how" .}}{{end}}</div>
+<details class="more"><summary>Restore a backup</summary><p id="restore">On the server, with the backup's file name. It replaces what is in the instance now.</p><p><code>docker exec -it agentruntime-edge agentruntime instance restore {{.I.ID}} &lt;file&gt;</code></p></details>
+<p class="end"><a class="button grave" href="/admin/instances/{{.I.ID}}/delete" data-ask>{{icon "trash-2"}}Delete instance</a> <small>Files and backups stay on the server.</small></p>{{end}}
+
+{{define "instance-who"}}<div class="stack" id="who">
 {{template "panel" (((panel "member" "Members").Of (len .I.Members)).Help "members" "Members share all files, chats and agents in it. An Admin can also change its settings.")}}
 {{if .I.Members}}<table class="members">
 <thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col"><span class="hidden">Remove</span></th></tr></thead>
@@ -215,7 +219,8 @@ var _ = template.Must(pages.Parse(`
 {{if .Others}}<form method="post" action="/admin/instances/{{.I.ID}}/members" class="add" autocomplete="off">{{template "finder" ((finder "user" "Add a person" "everyone").Needed)}}{{template "role" (role "Role of the new member" false)}}<button>{{icon "user-plus"}}Add</button></form>
 <datalist id="everyone">{{range .Others}}<option value="{{.Name}}">{{.Display}}{{if .Disabled}} (disabled){{end}}</option>{{end}}</datalist>{{end}}
 {{template "panelEnd"}}{{template "jobs" .}}
-</div><div class="stack">
+</div>{{end}}
+{{define "instance-how"}}<div class="stack side" id="how">
 {{template "panel" ((panel "disk" "Health").Help "disk and memory" (printf "%s %s To make room, its members delete files in it." .Measured .DiskHelp))}}
 <div class="meters">{{with .I.Health.Memory}}{{template "meter" (meter "Memory" . $.I.Health.Limit)}}{{end}}
 {{template "meter" (meter "Disk" .I.Disk.Home .I.Disk.Limit)}}{{if .I.Disk.Tmp.Text}}{{template "meter" (meter "Temporary files" .I.Disk.Tmp .I.Disk.Limit)}}{{end}}</div>
@@ -226,9 +231,7 @@ var _ = template.Must(pages.Parse(`
 {{if .KeysDown}}<p class="hint">The AI keys can't be read right now.</p>{{else}}
 <form method="post" action="/admin/instances/{{.I.ID}}/key" class="auto" autocomplete="off" data-auto="reload" data-page="/admin/instances/{{.I.ID}}">{{template "key" (keyChoice .Keys .I.Key)}}<button class="quiet nojs">Save</button>{{template "sign"}}</form>
 {{with .KeyEntry}}<p class="hint">{{.Provider}}, <a href="/admin/keys/{{.Name}}">details</a></p>{{with budget .}}{{template "budget" .}}{{end}}{{else}}<p class="hint">{{.KeyNote}}</p>{{end}}{{end}}{{template "panelEnd"}}
-</div></div>
-<details class="more"><summary>Restore a backup</summary><p id="restore">On the server, with the backup's file name. It replaces what is in the instance now.</p><p><code>docker exec -it agentruntime-edge agentruntime instance restore {{.I.ID}} &lt;file&gt;</code></p></details>
-<p class="end"><a class="button grave" href="/admin/instances/{{.I.ID}}/delete" data-ask>{{icon "trash-2"}}Delete instance</a> <small>Files and backups stay on the server.</small></p>{{end}}
+</div>{{end}}
 
 {{define "deleted"}}{{template "head" "Deleted"}}{{template "admin" .}}
 {{template "heading" ((heading (printf "%s was deleted" .ID)).Under "/admin/instances" "Instances")}}

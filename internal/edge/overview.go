@@ -33,7 +33,7 @@ type piece struct {
 }
 
 // notice is something the admin should know. Level is "bad" when something does not work, "warn" when it soon may
-// not, and "hint" when something waits for them.
+// not, "unsure" when it is not known whether it works, and "hint" when something waits for them.
 type notice struct {
 	Level, Title, Text string
 	Run                string // a command on the server that says more
@@ -123,14 +123,16 @@ func (a *admin) overview() {
 	doing := jobTexts(unfinished)
 	sizes, at := a.sizes(nil) // what there is: looking at this page measures nothing
 	var running, busy []place
-	notAllKnown := healthErr != nil && len(states) > 0
+	var unasked []piece                      // that run, and nobody knows how they do
 	var down []piece                         // though they should run
 	var silent, fullMemory, fullDisk []piece // the last two only nearly
 	for _, i := range byName(instances) {
 		disk := diskText(sizes, at, i.ID)
 		h := healthOf(cmp.Or(states[i.ID].State, managerapi.Stopped), doing[i.ID], healths[i.ID], disk)
 		p := link(i.ID)
-		notAllKnown = notAllKnown || h.Running && !h.Measured
+		if healthErr == nil && h.Running && !h.Measured && doing[i.ID] == "" && !a.justStarted(i.ID) {
+			unasked = append(unasked, p)
+		}
 		if h.Silent {
 			silent = append(silent, p)
 		}
@@ -273,9 +275,15 @@ func (a *admin) overview() {
 	if len(fullDisk) > 0 {
 		add("warn", "Disk nearly full in "+count(len(fullDisk), "instance", "instances"), "Its members can delete files they don't need.", fullDisk...)
 	}
-	var spent, nearlySpent []piece
+	if len(unasked) > 0 {
+		add("unsure", "Not known how "+count(len(unasked), "instance does", "instances do"), "It runs, but nobody could ask it. If that goes on for some minutes, stop it and open it again. To see why, run this on the server:", unasked...)
+		notices[len(notices)-1].Run = "docker logs " + managerapi.EdgeContainer
+	}
+	var spent, nearlySpent, uncounted []piece
 	for _, k := range listing.Keys {
-		notAllKnown = notAllKnown || k.BudgetError
+		if k.BudgetError {
+			uncounted = append(uncounted, piece{Text: k.Name, Href: "/admin/keys/" + url.PathEscape(k.Name)})
+		}
 		b := budgetOf(k)
 		if b == nil || b.Word() == "" {
 			continue
@@ -293,6 +301,9 @@ func (a *admin) overview() {
 	}
 	if len(nearlySpent) > 0 {
 		add("warn", count(len(nearlySpent), "AI key has", "AI keys have")+" nearly used up the budget", "Once it is used up, the AI gateway refuses requests until the budget starts again. "+change, nearlySpent...)
+	}
+	if len(uncounted) > 0 {
+		add("unsure", "Not known what "+count(len(uncounted), "AI key has", "AI keys have")+" spent", "The AI gateway did not answer, or does not know the key. If that goes on, look on the gateway's own page whether the key is still there, and replace it here if not.", uncounted...)
 	}
 	var over []piece
 	for _, i := range instances {
@@ -323,9 +334,10 @@ func (a *admin) overview() {
 	if len(waiting) > 0 {
 		add("hint", count(len(waiting), "person is", "people are")+" in no instance yet", "They can log in, but see nothing until you add them to one.", waiting...)
 	}
-	order := []string{"bad", "warn", "hint"}
+	order := []string{"bad", "warn", "unsure", "hint"}
 	slices.SortStableFunc(notices, func(a, b notice) int { return slices.Index(order, a.Level) - slices.Index(order, b.Level) })
-	problems := len(slices.DeleteFunc(slices.Clone(notices), func(n notice) bool { return n.Level == "hint" }))
+	problems := len(slices.DeleteFunc(slices.Clone(notices), func(n notice) bool { return n.Level == "hint" || n.Level == "unsure" }))
+	notAllKnown := healthErr != nil && len(states) > 0 || slices.ContainsFunc(notices, func(n notice) bool { return n.Level == "unsure" })
 
 	disabled := 0
 	for _, u := range users {
@@ -355,6 +367,18 @@ func (a *admin) overview() {
 	a.page(http.StatusOK, "overview", data{"Places": places, "People": len(users), "Disabled": disabled, "Instances": len(instances), "Unknown": stateErr != nil,
 		"Running": running, "Free": max(limits.MaxRunning-len(running), 0), "Busy": busy, "Stopped": stopped, "NoHealth": healthErr != nil && len(running) > 0, "KeyCount": named, "KeysDown": keyErr != nil,
 		"Notices": notices, "Problems": problems, "NotAllKnown": notAllKnown, "Disk": disk, "Log": tell(latest, users, instances)})
+}
+
+// justStarted reports whether an instance runs for so short a time that nobody can have asked it yet.
+func (a *admin) justStarted(id string) bool {
+	ctx, cancel := context.WithTimeout(a.r.Context(), 2*time.Second)
+	defer cancel()
+	status, err := a.manager.Status(ctx, id)
+	if err != nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, status.StartedAt)
+	return err == nil && time.Since(at) < staleAfter
 }
 
 func links(ids []string, link func(string) piece) (all []piece) {

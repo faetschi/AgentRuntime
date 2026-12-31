@@ -5,6 +5,7 @@ document.documentElement.classList.add("js"); // hides the buttons that are only
 
 let saves = 0, changes = 0; // what is being sent, and how often anything began or ended: a page asked for before is old
 let typed = 0; // when someone last typed
+let leaving = false; // for another page
 
 // post sends a form in the background. It never says that something is saved unless the server did.
 const post = async (address, body) => {
@@ -67,11 +68,15 @@ const autosave = form => {
 		while (get() !== saved) {
 			const wanted = get();
 			sign(at, "saving", "Saving");
-			const { done, page, error } = await post(form.action, new URLSearchParams(new FormData(form)));
+			const { done, message, page, error } = await post(form.action, new URLSearchParams(new FormData(form)));
 			if (done) {
 				saved = wanted;
 				if (get() !== saved) continue;
-				if (kind === "reload") return location.replace(form.dataset.page + "?done=" + done); // this address may be that of a form that was refused
+				if (kind === "reload") { // other things on the page belong to it
+					if ("live" in document.querySelector("main").dataset) document.dispatchEvent(new Event("refresh"));
+					else if (!leaving) return location.replace(form.dataset.page + "?done=" + done); // the page of a form that was refused
+				}
+				if (done === "reopen") { sign(at, "saved", message); continue; } // says what to do, so it stays
 				sign(at, "saved", "Saved");
 				if (kind === "text") document.title = saved + " – AgentRuntime";
 				setTimeout(() => { if (at.classList.contains("saved")) sign(at, "", ""); }, 4000);
@@ -85,12 +90,15 @@ const autosave = form => {
 		busy = false;
 	};
 	form.addEventListener("submit", e => { e.preventDefault(); save(); });
-	// Where arrow keys change a closed select, they pass others on the way: wait for a pause, or for the field to be left.
+	// Where arrow keys change a closed select, they pass others on the way: Enter saves, or leaving the field.
 	if (control.matches("select") && !CSS.supports("appearance", "base-select")) {
-		let keyed = false, wait;
-		control.addEventListener("keydown", () => { keyed = true; });
-		control.addEventListener("pointerdown", () => { keyed = false; });
-		control.addEventListener("change", () => { clearTimeout(wait); wait = setTimeout(save, keyed ? 800 : 0); });
+		let key = "";
+		control.addEventListener("keydown", e => {
+			key = e.key;
+			if (key === "Enter" && !form.isSaved()) { e.preventDefault(); save(); }
+		});
+		control.addEventListener("pointerdown", () => { key = ""; });
+		control.addEventListener("change", () => { if (!key || key === "Enter") save(); });
 		control.addEventListener("blur", save);
 	} else control.addEventListener("change", save);
 	if (kind !== "text") return;
@@ -285,11 +293,13 @@ const live = main => {
 		added.filter(n => n.nodeType === Node.ELEMENT_NODE).forEach(enhance);
 		untouched.forEach(f => f.refreshed());
 		localTimes(main);
-		if (focus.isConnected && focus !== document.activeElement) focus.focus({ preventScroll: true });
+		// What had the focus may be gone, such as the row of an instance that got another key.
+		if (focus !== document.activeElement) (focus.isConnected ? focus : main.querySelector("[role=combobox]"))?.focus({ preventScroll: true });
 		document.title = page.title;
 		now.querySelectorAll("tr[data-ended]").forEach(row => { if (was.querySelector("#" + row.id)?.dataset.ended === "") ended(row); });
 		was = now;
 	};
+	document.addEventListener("refresh", () => { at = 0; });
 	const inUse = () => document.hidden || saves || Date.now() - typed < 5000 ||
 		document.querySelector("dialog[open], details.menu[open], details.info[open], [aria-expanded=true]") || CSS.supports("selector(select:open)") && document.querySelector("select:open");
 	const timer = setInterval(async () => {
@@ -315,7 +325,8 @@ const start = () => {
 	const ended = "live" in main.dataset && live(main);
 	enhance(document);
 	localTimes(document);
-	document.addEventListener("input", () => { typed = Date.now(); });
+	document.addEventListener("input", e => { if (e.target.matches("input:not([type=checkbox]), textarea")) typed = Date.now(); });
+	addEventListener("beforeunload", () => { leaving = true; });
 	if (done) {
 		history.replaceState(null, "", location.pathname + location.search.replace(/[?&]done=\w+/, ""));
 		if (!(started && ended && ended(main.querySelector("tr[data-ended]")))) notice("saved", done.textContent);

@@ -174,7 +174,7 @@ func (a *admin) page(status int, name string, d data) {
 	section, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a.r.URL.Path, "/admin"), "/"), "/")
 	d["Section"] = section
 	// The pages that show what goes on, so the script keeps them up to date.
-	d["Live"] = slices.Contains([]string{"overview", "instances", "instance", "deleted", "keys"}, name) && status == http.StatusOK
+	d["Live"] = slices.Contains([]string{"overview", "instances", "instance", "deleted", "keys", "key-page"}, name) && status == http.StatusOK
 	// The script is ours, asks only this server, and is on no page but these.
 	a.w.Header().Set("Content-Security-Policy", a.csp("'self'; connect-src 'self'"))
 	render(a.w, status, name, d)

@@ -312,17 +312,30 @@ func TestNotAllKnown(t *testing.T) {
 	if page, right := v.overview(ann); !right || strings.Contains(page, unsure) {
 		t.Error(page)
 	}
-	v.manager.set(func() { v.manager.health = nil }) // never asked
-	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) {
+	at := func(ago time.Duration) string { return time.Now().Add(-ago).UTC().Format(time.RFC3339Nano) }
+	v.manager.set(func() { v.manager.health, v.manager.running["it"] = nil, at(5*time.Second) }) // just started
+	if page, right := v.overview(ann); !right {
 		t.Error(page)
 	}
+	v.manager.set(func() { v.manager.running["it"] = at(5 * time.Minute) }) // never asked
+	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) || !strings.Contains(page, "Not known how 1 instance does") || !strings.Contains(page, `<a href="/admin/instances/it">IT</a>`) {
+		t.Error(page)
+	}
+	hold := make(chan struct{})
+	v.manager.set(func() { v.manager.hold = hold })
+	v.done(ann, "/admin/instances/it/backup")
+	if page, right := v.overview(ann); !right {
+		t.Error("while a backup runs", page)
+	}
+	close(hold)
+	v.settled()
 	v.manager.set(func() { v.manager.health, v.manager.healthErr = well, errors.New("no answer") })
 	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) {
 		t.Error(page)
 	}
 	v.manager.set(func() { v.manager.healthErr = nil })
 	v.e.keyStore = &demoKeys{uses: map[string]string{}, names: []string{"unreached"}}
-	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) {
+	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) || !strings.Contains(page, `<a href="/admin/keys/unreached">unreached</a>`) {
 		t.Error(page)
 	}
 }

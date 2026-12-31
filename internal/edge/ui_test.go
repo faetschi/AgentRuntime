@@ -33,7 +33,7 @@ const sample = `
 {{template "panelEnd"}}
 {{template "jobs" .}}
 {{template "empty" ((empty "box" "Nothing here yet" "What to do about it.").Link "#" "Do this")}}
-</div><div class="stack">
+</div><div class="stack side">
 {{template "panel" (panel "two" "Meters")}}<div class="meters">{{template "meter" (meter "Some" .Bar "10 GB")}}{{template "meter" (meter "Nearly full" .Near "10 GB")}}{{template "meter" (meter "Too much" .Full "10 GB")}}{{template "meter" (meter "No limit" .Bar "")}}
 {{range .Budgets}}{{template "budget" .}}{{end}}</div>{{template "panelEnd"}}
 </div></div>
