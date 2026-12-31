@@ -136,11 +136,6 @@ const uiParts = `
 {{define "piece"}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{with .Tag}} {{template "tag" .}}{{end}}{{end}}{{end}}
 {{define "what"}}{{range .}}{{template "piece" .}}{{end}}{{end}}
 
-{{define "tiles"}}<dl class="facts">{{end}}
-{{define "tilesEnd"}}</dl>{{end}}
-{{define "after"}}<dl class="after">{{end}}
-{{define "afterEnd"}}</dl>{{end}}
-
 {{define "sheet"}}<section class="sheet{{if .Grave}} grave{{end}}"{{with .ID}} id="{{.}}"{{end}}>
 <div><h2>{{.Title}}</h2>{{end}}
 {{define "sheetBody"}}</div>
@@ -156,10 +151,6 @@ const uiParts = `
 {{range .Keys}}{{if ne .Name "none"}}<option value="{{.Name}}"{{if eq .Name $.Current}} selected{{end}}>{{.Name}} ({{.Provider}})</option>{{end}}{{end}}{{end}}
 
 {{define "buttons"}}<p class="buttons"><button{{if .Dangerous}} class="danger"{{end}}>{{.Label}}</button> <a href="{{.Cancel}}">Cancel</a></p>{{end}}
-
-{{define "confirm"}}<form method="post" action="{{.}}" class="plate narrow">{{end}}
-{{define "confirmEnd"}}{{template "buttons" .Danger}}
-</form>{{end}}
 
 {{define "jobs"}}{{if .Jobs}}<section class="sheet">
 <div><h2>Recent actions</h2><p>What was started from these pages. It goes on if you close the browser.</p></div>

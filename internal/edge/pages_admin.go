@@ -5,12 +5,12 @@ import "html/template"
 var _ = template.Must(pages.Parse(`
 {{define "overview"}}{{template "head" "Overview"}}{{template "admin" .}}
 {{template "heading" (heading "Overview" "")}}
-{{template "tiles"}}
+<dl class="facts">
 <div><dt>Running now</dt><dd>{{if .Unknown}}unknown{{else}}{{len .Running}}{{end}} <small>at most {{.Limit}}</small></dd></div>
 <div><dt>Instances</dt><dd><a href="/admin/instances">{{.Instances}}</a></dd></div>
 <div><dt>People</dt><dd><a href="/admin/people">{{.People}}</a>{{with .Disabled}} <small>{{.}} disabled</small>{{end}}</dd></div>
 <div><dt>Disk of the server</dt><dd>{{with .Disk}}{{.Free}} GB free <small>of {{.Total}} GB</small>{{template "bar" .Bar}}{{else}}unknown{{end}}</dd></div>
-{{template "tilesEnd"}}
+</dl>
 <div class="columns">
 <div>
 <section class="plate">
@@ -102,12 +102,12 @@ var _ = template.Must(pages.Parse(`
 {{template "heading" ((heading .P.Display "").Under "/admin/people" "People")}}
 <p class="lead">User name <strong>{{.P.Name}}</strong></p>
 {{template "done" .Done}}{{template "errs" .Err}}
-{{template "tiles"}}
+<dl class="facts">
 <div><dt>State</dt><dd>{{if .P.Disabled}}{{template "lamp" (lamp "disabled" "Disabled")}}{{else if .LoginOff}}{{template "lamp" (lamp "disabled" "Enabled")}}{{else}}{{template "lamp" (lamp "enabled" "Enabled")}}{{end}}<small>{{if .P.Disabled}}can't log in{{else if .LoginOff}}can't log in: {{.LoginOff}}{{else}}can log in{{end}}</small></dd></div>
 <div><dt>Login</dt><dd>{{if .P.Company}}Company<small>with the company account</small>{{else}}Local<small>with a password set here</small>{{end}}</dd></div>
 <div><dt>Instances</dt><dd>{{len .P.In}}</dd></div>
 <div><dt>Platform admin</dt><dd>{{if .P.Admin}}Yes<small>sees these admin pages</small>{{else}}No{{end}}</dd></div>
-{{template "tilesEnd"}}
+</dl>
 
 {{template "sheet" (sheet "add" "Instances")}}<p>What {{.P.Display}} can open. An instance admin can also change the instance's settings.</p>{{template "sheetBody"}}
 {{if .P.In}}<table>
@@ -148,37 +148,40 @@ var _ = template.Must(pages.Parse(`
 {{template "heading" (((heading (printf "Disable %s?" .P.Name) "").Under "/admin/people" "People").Under (printf "/admin/people/%s" .P.Name) .P.Display)}}
 {{if .Self}}{{template "err" "You can't disable yourself."}}
 <p><a href="/admin/people/{{.P.Name}}">Back</a></p>{{else}}
-{{template "confirm" (printf "/admin/people/%s/disable" .P.Name)}}
+<form method="post" action="/admin/people/{{.P.Name}}/disable" class="plate narrow">
 {{template "warnings" .Warnings}}
-{{template "after"}}
+<dl class="after">
 <div><dt>Ends</dt><dd>{{.P.Display}} is logged out at once and can't log in.</dd></div>
 <div><dt>Restarts</dt><dd>Their running instances restart, so nothing they left running goes on. Others there are back after a moment, but running agent tasks are interrupted.</dd></div>
 <div><dt>Stays</dt><dd>Their files, chats and memberships. You can enable them again{{if .P.Admin}} by command{{end}}.</dd></div>
-{{template "afterEnd"}}
+</dl>
 {{template "check" (check "no-restart" "Don't restart. What they left running then goes on.")}}
-{{template "confirmEnd" (buttons "Disable" (printf "/admin/people/%s" .P.Name))}}{{end}}{{end}}
+{{template "buttons" ((buttons "Disable" (printf "/admin/people/%s" .P.Name)).Danger)}}
+</form>{{end}}{{end}}
 
 {{define "remove"}}{{template "head" "Remove"}}{{template "admin" .}}
 {{template "heading" (((heading (printf "Remove %s from the instance “%s”?" .User .ID) "").Under "/admin/instances" "Instances").Under (printf "/admin/instances/%s" .ID) .ID)}}
-{{template "confirm" (printf "/admin/instances/%s/members/%s/remove" .ID .User)}}
+<form method="post" action="/admin/instances/{{.ID}}/members/{{.User}}/remove" class="plate narrow">
 {{template "warnings" .Warnings}}
 <input type="hidden" name="from" value="{{.From}}">
-{{template "after"}}
+<dl class="after">
 <div><dt>Ends</dt><dd>{{.User}} can't open this instance any more.</dd></div>
 <div><dt>Restarts</dt><dd>The instance restarts if it is running, so nothing they left running goes on. The others are back after a moment, but running agent tasks are interrupted.</dd></div>
 <div><dt>Stays</dt><dd>All files and chats in the instance, also theirs. You can add them again.</dd></div>
-{{template "afterEnd"}}
+</dl>
 {{template "check" (check "no-restart" "Don't restart, for someone who just changes teams. What they left running then goes on.")}}
 {{$back := printf "/admin/instances/%s" .ID}}{{if eq .From "person"}}{{$back = printf "/admin/people/%s" .User}}{{end}}
-{{template "confirmEnd" (buttons "Remove" $back)}}{{end}}
+{{template "buttons" ((buttons "Remove" $back).Danger)}}
+</form>{{end}}
 
 {{define "demote"}}{{template "head" "Change role"}}{{template "admin" .}}
 {{template "heading" (((heading (printf "Make %s a plain member of the instance “%s”?" .User .ID) "").Under "/admin/instances" "Instances").Under (printf "/admin/instances/%s" .ID) .ID)}}
-{{template "confirm" (printf "/admin/instances/%s/members" .ID)}}
+<form method="post" action="/admin/instances/{{.ID}}/members" class="plate narrow">
 {{template "warnings" .Warnings}}
 <p>Then nobody in it can change its settings, such as an own AI plan. The members can go on working.</p>
 <input type="hidden" name="user" value="{{.User}}"><input type="hidden" name="role" value="member"><input type="hidden" name="confirm" value="yes">
-{{template "confirmEnd" (buttons "Change role" (printf "/admin/instances/%s" .ID))}}{{end}}
+{{template "buttons" ((buttons "Change role" (printf "/admin/instances/%s" .ID)).Danger)}}
+</form>{{end}}
 
 {{define "instances"}}{{template "head" "Instances"}}{{template "admin" .}}
 {{template "heading" ((heading "Instances" "An instance is a workspace for a team or one person. It starts when a member opens it and stops by itself when nobody uses it.").Action "/admin/new-instance" "Create an instance")}}
@@ -217,12 +220,12 @@ var _ = template.Must(pages.Parse(`
 <p class="lead">ID <strong>{{.I.ID}}</strong>, address <span class="address">{{.I.ID}}.{{.Host}}</span></p>
 {{template "done" .Done}}{{template "errs" .Err}}{{template "working" .}}
 {{template "failed" .Failed}}
-{{template "tiles"}}
+<dl class="facts">
 <div><dt>State</dt><dd>{{if .I.Job}}{{template "lamp" (lamp "busy" .I.Job)}}{{else}}{{template "state" .I.State}}<small>{{if .I.KeepRunning}}keep running is on{{else if eq .I.State "running"}}stops after {{.Idle}} without use{{else if eq .I.State "stopped"}}starts when a member opens it{{else}}the server does not answer{{end}}</small>{{end}}</dd></div>
 <div><dt>Members</dt><dd><a href="#member">{{len .I.Members}}</a></dd></div>
 <div><dt>AI key</dt><dd><a href="#key">{{.I.Key}}</a></dd></div>
 <div><dt>Disk used</dt><dd><a href="#disk">{{.I.Disk.Home.Text}}</a>{{with .I.Disk.Limit}} <small>of {{.}}</small>{{end}}{{if .I.Disk.Limit}}{{template "bar" .I.Disk.Home}}{{end}}</dd></div>
-{{template "tilesEnd"}}
+</dl>
 
 {{template "sheet" (sheet "member" "Members")}}<p>Who can open this instance. They share all files, chats and agents in it. An instance admin can also change its settings.</p>{{template "sheetBody"}}
 {{if .I.Members}}<table>
@@ -288,14 +291,15 @@ var _ = template.Must(pages.Parse(`
 
 {{define "delete"}}{{template "head" "Delete"}}{{template "admin" .}}
 {{template "heading" (((heading (printf "Delete the instance “%s”?" .ID) "").Under "/admin/instances" "Instances").Under (printf "/admin/instances/%s" .ID) .ID)}}
-{{template "confirm" (printf "/admin/instances/%s/delete" .ID)}}
+<form method="post" action="/admin/instances/{{.ID}}/delete" class="plate narrow">
 {{template "alert" .Error}}
-{{template "after"}}
+<dl class="after">
 <div><dt>Ends</dt><dd>The instance, its list of members, its AI key assignment and its container are removed. Whatever runs in it stops.</dd></div>
 <div><dt>Stays</dt><dd>Its data, in the Docker volume <code>ar-v-{{.ID}}</code>, and its backups. To get at them again, create an instance with the same ID.</dd></div>
-{{template "afterEnd"}}
+</dl>
 <label>Type “{{.ID}}” to confirm <input name="confirm" required autocapitalize="none" autocomplete="off"></label>
-{{template "confirmEnd" (buttons "Delete" (printf "/admin/instances/%s" .ID))}}{{end}}
+{{template "buttons" ((buttons "Delete" (printf "/admin/instances/%s" .ID)).Danger)}}
+</form>{{end}}
 
 {{define "keys"}}{{template "head" "AI keys"}}{{template "admin" .}}
 {{template "heading" (heading "AI keys" "A key pays for the AI. Each instance uses one, and a key can serve many instances. This page shows names only, never a real key.")}}

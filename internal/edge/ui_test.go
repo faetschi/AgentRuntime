@@ -21,12 +21,12 @@ const sample = `
 {{template "heading" (heading "Without anything else" "")}}
 {{template "done" "Saved."}}{{template "err" "That is wrong."}}{{template "alert" "That is wrong, read out."}}{{template "errs" .Errs}}
 {{template "warnings" .Warnings}}{{template "working" .}}{{template "failed" .Failed}}
-{{template "tiles"}}
+<dl class="facts">
 <div><dt>Lamps</dt><dd>{{template "state" "running"}} {{template "state" "stopped"}} {{template "state" "unknown"}}</dd></div>
 <div><dt>More lamps</dt><dd>{{range .Lamps}}{{template "lamp" (lamp . .)}} {{end}}</dd></div>
 <div><dt>Bars</dt><dd>{{template "bar" .Bar}}{{template "bar" .Full}}</dd></div>
 <div><dt>Words</dt><dd>{{template "what" .What}} {{template "tag" "tag"}}</dd></div>
-{{template "tilesEnd"}}
+</dl>
 {{template "sheet" (sheet "one" "A sheet")}}<p>What it is, on the left.</p>{{template "sheetBody"}}
 {{template "empty" (empty "Nothing here." "What to do about it.")}}
 {{template "empty" ((empty "Nothing yet." "first.").Link "#" "Do this")}}
@@ -36,9 +36,10 @@ const sample = `
 {{template "sheetEnd"}}
 {{template "jobs" .}}
 {{template "sheet" ((sheet "" "A dangerous sheet").Danger true)}}{{template "sheetBody"}}
-{{template "confirm" "#"}}
-{{template "after"}}<div><dt>Ends</dt><dd>What ends.</dd></div>{{template "afterEnd"}}
-{{template "confirmEnd" (buttons "Delete" "#")}}
+<form method="post" action="#" class="plate narrow">
+<dl class="after"><div><dt>Ends</dt><dd>What ends.</dd></div></dl>
+{{template "buttons" ((buttons "Delete" "#").Danger)}}
+</form>
 {{template "sheetEnd"}}{{end}}
 {{define "sample-gate"}}{{template "gate" "Parts"}}
 <h1>One thing in the middle</h1>{{end}}`
@@ -99,11 +100,24 @@ func TestUI(t *testing.T) {
 	reach("sample")
 	reach("sample-gate")
 
-	// The pages. What goes around the parts on purpose, once each, is listed here.
-	once := strings.NewReplacer(`<h2 class="state running">`, "", `<p class="warn">`, "", `<p class="error" role="alert">`, "",
-		`<li class="empty">`, "", `<script nonce="`, "")
-	own := regexp.MustCompile(`class="([^"]* )?(state|tag|done|error|warn|working|facts|after|bar|sheet|grave|empty|check|buttons|brand|mark|crumb|title|rail|skip|me)[ "]`)
+	// The pages. What one of them does around the parts on purpose, once, is listed here.
+	once := map[string]string{"overview": `<h2 class="state running">`, "new-person": `<p class="warn">`,
+		"keys": `<p class="error" role="alert">`, "list": `<li class="empty">`, "enter": `<script nonce="`}
+	own := regexp.MustCompile(`class="([^"]* )?(state|tag|done|error|warn|working|bar|sheet|grave|empty|check|buttons|brand|mark|crumb|title|rail|skip|me)[ "]`)
 	parts := template.Must(template.New("").Funcs(partFuncs).Parse(uiParts))
+	// A page file that defines a part again would replace it everywhere.
+	files, _ := filepath.Glob("*.go")
+	for _, file := range files {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`{{-?\s*(?:define|block)\s+"([^"]+)"`).FindAllStringSubmatch(string(src), -1) {
+			if file != "ui.go" && !strings.HasSuffix(file, "_test.go") && parts.Lookup(m[1]) != nil {
+				t.Errorf("%s: %q is a part's name", file, m[1])
+			}
+		}
+	}
 	for _, page := range pages.Templates() {
 		name := page.Name()
 		if parts.Lookup(name) != nil {
@@ -123,7 +137,7 @@ func TestUI(t *testing.T) {
 			}
 		})
 		css(name, b.String())
-		html := once.Replace(b.String())
+		html := strings.Replace(b.String(), once[name], "", 1)
 		for _, bad := range []string{"style=", "<script", "<svg"} {
 			if strings.Contains(html, bad) {
 				t.Errorf("%s: %s belongs in ui.go, if anywhere", name, bad)

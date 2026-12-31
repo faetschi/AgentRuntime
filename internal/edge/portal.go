@@ -19,7 +19,7 @@ var _ = template.Must(pages.Parse(`
 {{define "login"}}{{template "gate" "Log in"}}
 <h1>Log in</h1>
 <p class="lead">Your company's workspaces for people and AI agents.</p>
-{{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
+{{template "alert" .Error}}
 {{if .Company}}<a class="button" href="/oidc/login">Log in with your company account</a>{{end}}
 {{if .Local}}{{if .Company}}<h2>Or with a password</h2>
 <p class="lead">Only for accounts your administrator made here.</p>{{end}}
