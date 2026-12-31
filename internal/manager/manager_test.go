@@ -42,6 +42,51 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestDefaultModel(t *testing.T) {
+	gateway := aikeys.Key{Provider: aikeys.Gateway, Use: []string{"openai", "ollama/llama3:8b"}}
+	for _, tc := range []struct {
+		want     string
+		key      aikeys.Key
+		provider string // "" for Pi Roam's own choice
+	}{
+		{"anthropic/claude-haiku-5-5", aikeys.Key{Provider: aikeys.Anthropic}, "pi.providers.anthropic:anthropic"},
+		{"anthropic/claude-haiku-5-5", aikeys.Key{Provider: aikeys.OpenCode}, ""},
+		{"anthropic/claude-haiku-5-5", aikeys.Key{}, ""},
+		{"anthropic/claude-haiku-5-5", gateway, ""},
+		{"openai/gpt-5", gateway, "pi.providers.openai:openai"},
+		{"ollama/llama3:8b", gateway, "pi.providers.compatible:gw-ollama"},
+		{"ollama/other", gateway, ""},
+		{"gateway/x", gateway, ""},
+	} {
+		got := defaultModel(tc.want, tc.key)
+		ok := strings.Contains(got, `{"thing":"`+tc.provider+`"}`)
+		if tc.provider == "" {
+			ok = strings.Contains(got, `"value":{"model":null}`)
+		}
+		if !ok {
+			t.Errorf("%s with %+v: %s", tc.want, tc.key, got)
+		}
+	}
+	for _, want := range []string{"", "anthropic/claude-haiku-5-5"} {
+		cfg, _ := configFromEnv(env(map[string]string{"AGENTRUNTIME_DEFAULT_MODEL": want}))
+		m := &manager{config: cfg, secret: keys.Secret("0123456789012345678901234567890123")}
+		m.aiKeys.Dir = t.TempDir()
+		files, err := m.files("it")
+		if err != nil {
+			t.Fatal(err)
+		}
+		written := slices.ContainsFunc(files, func(f file) bool { return f.path == "etc/pi/pi.d/default-model.json" })
+		if written != (want != "") {
+			t.Errorf("%q: drop-in written: %v", want, written)
+		}
+	}
+	for _, bad := range []string{"claude-haiku-5-5", "anthropic", "anthropic/", "/x", "Anthropic/x", "anthropic/a b"} {
+		if _, err := configFromEnv(env(map[string]string{"AGENTRUNTIME_DEFAULT_MODEL": bad})); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
 func TestFreeSubnet(t *testing.T) {
 	pool := netip.MustParsePrefix("10.200.0.0/27")
 	p := func(s ...string) (out []netip.Prefix) {
