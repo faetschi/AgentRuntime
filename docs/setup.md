@@ -108,7 +108,7 @@ They then see an **Admin** link after logging in. To everyone else the page does
 
 - **Overview:** what needs your attention (a nearly full disk, a failed backup, instances over their disk limit, a missing AI key, people without an instance), what runs, what happened last, and what the words on these pages mean.
 - **People:** who is in no instance yet comes first. Search, create a local user, change the display name, disable and enable, delete, set a new password, add to or remove from instances.
-- **Instances:** running ones first, then the stopped ones. Create, rename, members and their roles, stop, keep running, back up, delete.
+- **Instances:** running ones first, then the stopped ones. Create, rename, members and their roles, [limited rights for users](#limited-rights-for-users), stop, keep running, back up, delete.
 - **AI keys:** see which instance uses which key, and assign one, `default` or `none`. Create, replace and delete keys. For the first two the page asks for your own password; if you use the company login, you must have logged in during the last 10 minutes. No page shows a key again. Instances whose key you delete get `none`, not the default key, as that could cost money. If creating, replacing or deleting fails halfway, the audit log says that it was tried.
 - **Audit log:** each entry in words and as it was recorded. Filter by person or instance.
 
@@ -340,12 +340,55 @@ Disable or delete the account at the provider, as you would anyway. AgentRuntime
 | Delete a person | `ar user delete bob`. Removes the account and memberships and restarts their instances like `disable`. Instances and files stay. Someone who may still log in at the provider comes back as a new account: disable them instead. |
 | Rename an instance (the ID and address stay) | `ar instance rename it "IT Department"` |
 | Keep an instance running (it also starts again after a stop or crash) | `ar instance keep-running it on` |
+| Keep users from changing shared settings by accident | `ar instance limited-users it on`, see [below](#limited-rights-for-users) |
 | See which instances run | `ar instance list` |
 | Stop an instance | `ar instance stop it` |
 | Delete an instance (its data stays) | `ar instance delete it`, then `ark assign it default`. The admin page does both. |
 | Back up (stops it briefly) | `ar instance backup it` |
 | Show the backup files | `docker run --rm -v agentruntime-backups:/b alpine ls /b` |
 | Restore | `ar instance restore it <file>` |
+
+## Limited rights for users
+
+Normally every User of an instance can change its shared settings, and rename or delete a colleague's chat. With limited rights they can't. It is off until you switch it on for an instance, on its admin page or with:
+
+```bash
+ar instance limited-users it on      # off gives them their rights back
+```
+
+It applies within seconds, also to people who are working. An instance that has been running since before an AgentRuntime update must be stopped once first.
+
+**What changes:** each User gets a project with their own name and lands there after opening the instance. There they can do everything. Outside it they can only read and take part. For an Admin of the instance nothing changes.
+
+| | Admin | User | User with limited rights | …in their own project |
+|---|---|---|---|---|
+| Change session defaults and agent tools | yes | yes | no | yes |
+| Add, change or delete instructions and MCP servers | yes | yes | no | yes |
+| Add an AI provider | yes | yes | no | yes |
+| Start chats, make projects and documents | yes | yes | no | yes |
+| Read and write in a colleague's shared chat | yes | yes | yes | yes |
+| Rename, archive or delete a colleague's chat | yes | yes | no | yes |
+| Give roles, invite | yes | no | no | yes |
+
+What someone changes in their own project counts only for the chats in it.
+
+**It protects from accidents, not from people.** Everyone in an instance still shares one computer account. With the terminal, the files or an agent, a User can still:
+
+- read, change and delete everyone's files, and the data of Pi Roam itself
+- write `~/.config/pi/AGENTS.md`, which every colleague's agent reads
+- give themselves more rights, if they try
+
+The projects are not private either: colleagues see the shared chats in them. So use it for a team that trusts each other. Give people who must not see or change each other's work [instances of their own](#2-add-people-and-instances).
+
+**Good to know:**
+
+- Nobody loses chats, projects or files, neither when you switch it on nor off. People keep full rights on chats, projects and documents they made before. Shared settings they made, such as instructions or an AI provider, stay in use, but then only an Admin can change them. The same happens when an Admin becomes a User. When you switch it off, they get back their rights on these, unless an Admin changed those meanwhile.
+- Only an Admin can archive or delete what a User made outside a project before the switch: chats, documents and old projects.
+- Pi Roam's first page, behind its logo, still leads to an empty start page that says "You can't start a session here". Pick your project there or in the sidebar.
+- The project follows the person's display name, until someone renames it in Pi Roam. If two people have the same name, their user names are added.
+- If an Admin archives someone's project, it comes back when they next open the instance, or earlier, for example when the instance starts. If an Admin deletes it, its chats are gone, and a new, empty project comes in the same way. To get rid of one for good, remove the person from the instance first. The files stay in `~/people`.
+- A removed person's project stays, and is theirs again if they come back. A new account with the same user name gets a project of its own.
+- If a project can't be made, the person gets in with a normal User's rights. `docker logs ar-i-<id>` then says `rights are therefore not limited`.
 
 ## Another look: Maui
 

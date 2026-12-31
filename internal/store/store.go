@@ -84,8 +84,9 @@ type User struct {
 }
 
 type Instance struct {
-	ID, Name    string
-	KeepRunning bool
+	ID, Name     string
+	KeepRunning  bool
+	LimitedUsers bool // users who are not its admins work in a project of their own, see Allowed
 }
 
 type Member struct {
@@ -389,12 +390,12 @@ func (s *Store) CreateInstance(id, name string, reuse bool) error {
 }
 
 func (s *Store) Instances() ([]Instance, error) {
-	return query(s.db, scanInstance, `SELECT id, name, keep_running FROM instances ORDER BY id`)
+	return query(s.db, scanInstance, `SELECT id, name, keep_running, limited_users FROM instances ORDER BY id`)
 }
 
 // InstancesOf lists the instances a user is a member of.
 func (s *Store) InstancesOf(user string) ([]Instance, error) {
-	return query(s.db, scanInstance, `SELECT i.id, i.name, i.keep_running FROM instances i
+	return query(s.db, scanInstance, `SELECT i.id, i.name, i.keep_running, i.limited_users FROM instances i
 		JOIN members m ON m.instance = i.id WHERE m.user = ? ORDER BY i.name`, user)
 }
 
@@ -410,7 +411,9 @@ func (s *Store) InstancesOfUser(name string) ([]Instance, error) {
 	return s.InstancesOf(id)
 }
 
-func scanInstance(r *sql.Rows, i *Instance) error { return r.Scan(&i.ID, &i.Name, &i.KeepRunning) }
+func scanInstance(r *sql.Rows, i *Instance) error {
+	return r.Scan(&i.ID, &i.Name, &i.KeepRunning, &i.LimitedUsers)
+}
 
 // WasDeleted reports whether an instance with this ID was ever deleted.
 func (s *Store) WasDeleted(id string) (bool, error) {
@@ -447,6 +450,14 @@ func (s *Store) DeleteInstance(id string) error {
 func (s *Store) SetKeepRunning(id string, on bool) error {
 	return s.change(fmt.Sprintf("instance keep-running %t", on), id, func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE instances SET keep_running = ? WHERE id = ?`, on, id)
+		return one(res, err, fmt.Sprintf("no instance %q", id))
+	})
+}
+
+// SetLimitedUsers limits the rights of an instance's users, or gives them back. Its admins keep theirs.
+func (s *Store) SetLimitedUsers(id string, on bool) error {
+	return s.change(fmt.Sprintf("instance limited-users %t", on), id, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET limited_users = ? WHERE id = ?`, on, id)
 		return one(res, err, fmt.Sprintf("no instance %q", id))
 	})
 }
@@ -525,9 +536,24 @@ func (s *Store) Members(instance string) ([]Member, error) {
 		JOIN users u ON u.id = m.user WHERE m.instance = ? ORDER BY u.name`, instance)
 }
 
-// Allowed are the user IDs that may use the instance now, sorted, and which of them are its admins.
-func (s *Store) Allowed(instance string) (members, admins []string, err error) {
+// Allowed are the user IDs that may use the instance now, sorted, and which of them are its admins. If the rights of the
+// others are limited, projects names each one's own project by user ID, else it is nil.
+func (s *Store) Allowed(instance string) (members, admins []string, projects map[string]string, err error) {
 	all, err := s.Members(instance)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	limited, err := exists(s.db, `SELECT 1 FROM instances WHERE id = ? AND limited_users != 0`, instance)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	called := map[string]int{}
+	if limited {
+		projects = map[string]string{}
+	}
+	for _, m := range all {
+		called[m.Display]++
+	}
 	for _, m := range all {
 		if m.Disabled {
 			continue
@@ -535,11 +561,15 @@ func (s *Store) Allowed(instance string) (members, admins []string, err error) {
 		members = append(members, m.ID)
 		if m.Admin {
 			admins = append(admins, m.ID)
+		} else if limited && called[m.Display] > 1 {
+			projects[m.ID] = m.Display + " (" + m.Name + ")"
+		} else if limited {
+			projects[m.ID] = m.Display
 		}
 	}
 	slices.Sort(members)
 	slices.Sort(admins)
-	return members, admins, err
+	return members, admins, projects, nil
 }
 
 func hashToken(token string) string {

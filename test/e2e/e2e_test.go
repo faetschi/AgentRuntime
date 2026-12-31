@@ -207,6 +207,7 @@ type person struct {
 	t   *testing.T
 	jar *cookiejar.Jar
 	c   *http.Client
+	at  string // where Pi Roam's page went after the last sign-in, if not to the start page
 }
 
 var tlsConfig = &tls.Config{InsecureSkipVerify: true} // Caddy's own authority
@@ -283,10 +284,11 @@ func (p *person) open(id string) (string, bool) {
 	}
 	raw, _ := json.Marshal(map[string]string{"note": at.Fragment})
 	res, body = p.do("POST", origin(host)+bridge, origin(host), "application/json", string(raw))
-	var answer struct{ Token string }
+	var answer struct{ Token, Open string }
 	if json.Unmarshal([]byte(body), &answer); res.StatusCode != 200 || answer.Token == "" {
 		p.t.Fatalf("bridge: %d %.200s", res.StatusCode, body)
 	}
+	p.at = answer.Open
 	return answer.Token, true
 }
 
@@ -507,6 +509,62 @@ func TestStack(t *testing.T) {
 		if adaToken, ok = ada.open("it"); !ok {
 			t.Fatal("ada cannot open it after a role change")
 		}
+	})
+
+	t.Run("limited rights for users", func(t *testing.T) {
+		table, err := os.ReadFile("../../plugins/bridge/test/rights.mjs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(token, column, place string) {
+			t.Helper()
+			if out, err := docker(string(table), "exec", "-i", "-w", "/opt/pi-roam", "-e", "BOSS="+adaToken, "-e", "PERSON="+token,
+				"-e", "COLUMN="+column, "-e", "PLACE="+place, "ar-i-it", "node", "--input-type=module", "-"); err != nil {
+				t.Errorf("%s: %s", column, out)
+			}
+		}
+		check(adaToken, "admin", "")
+		check(bobToken, "user", "")
+
+		// Bob stays connected, and what he may do changes without a restart.
+		s, closed, hangUp := bob.live("it", bobToken, itOrigin)
+		defer hangUp()
+		admin(t, "", "instance", "limited-users", "it", "on")
+		if bobToken, ok = bob.open("it"); !ok || s != 101 || isClosed(closed) {
+			t.Fatal("bob can't go on", s)
+		}
+		own := regexp.MustCompile(`^/at/w/([^/?]+)\?`).FindStringSubmatch(bob.at)
+		if own == nil {
+			t.Fatalf("signing in does not lead to his project: %q", bob.at)
+		}
+		check(adaToken, "admin", "")
+		check(bobToken, "limited", "")
+		check(bobToken, "own", own[1])
+		script, err := os.ReadFile("agent.mjs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := docker(string(script), "exec", "-i", "-e", "PI_TOKEN="+bobToken, "-e", "WANT=hello-from-it", "-e", "PLACE="+own[1], "ar-i-it", "node", "-"); err != nil {
+			t.Error(out)
+		}
+		if adaToken, ok = ada.open("it"); !ok || ada.at != "" {
+			t.Errorf("ada, an admin, was led to %q", ada.at)
+		}
+
+		// His project is his after a stop too.
+		admin(t, "", "instance", "stop", "it")
+		first := bob.at
+		if bobToken, ok = bob.open("it"); !ok || bob.at != first {
+			t.Errorf("after a restart: %q, was %q", bob.at, first)
+		}
+		admin(t, "", "instance", "limited-users", "it", "off")
+		if bobToken, ok = bob.open("it"); !ok || bob.at != "" {
+			t.Errorf("switched off, he was led to %q", bob.at)
+		}
+		if adaToken, ok = ada.open("it"); !ok {
+			t.Fatal("ada cannot open it")
+		}
+		check(bobToken, "user", "")
 	})
 
 	t.Run("a key per team", func(t *testing.T) {

@@ -4,9 +4,21 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export type Role = "admin" | "member";
 
+/** `project` and `projects` name the own project of people with limited rights. Without them, nobody's are limited. */
 export type Note =
-	| { readonly act: "login"; readonly sub: string; readonly name: string; readonly role: Role }
-	| { readonly act: "sync"; readonly members: readonly string[]; readonly admins: readonly string[] };
+	| {
+			readonly act: "login";
+			readonly sub: string;
+			readonly name: string;
+			readonly role: Role;
+			readonly project?: string;
+	  }
+	| {
+			readonly act: "sync";
+			readonly members: readonly string[];
+			readonly admins: readonly string[];
+			readonly projects?: Readonly<Record<string, string>>;
+	  };
 
 type Claims = Note & { readonly aud: string; readonly exp: number; readonly jti: string };
 

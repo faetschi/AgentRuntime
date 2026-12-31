@@ -130,12 +130,22 @@ Under `/_pi-roam/sign-in/agentruntime/`. Notes come from `internal/note`, live 6
 | Route | Does |
 |---|---|
 | `GET /` | Page that takes a login note from the address fragment, signs in and opens `/` |
-| `POST /` `{"note"}` | Signs the person in as `sub`, with role `admin` (Pi Roam Admin) or `member` (Editor) |
-| `POST /sync` `{"note"}` | Ends sign-ins and access of everyone not in the note's `members`, closing their connections, and sets everyone else's role by its `admins` |
+| `POST /` `{"note"}` | Signs the person in as `sub`, with role `admin` (Pi Roam Admin) or `member` (Editor). `project` in the note: see below. Answers `{"token"?, "open"?}`: `open` is the page to go to instead of `/`. |
+| `POST /sync` `{"note"}` | Ends sign-ins and access of everyone not in the note's `members`, closing their connections, and sets everyone else's role by its `admins` and `projects`. Answers `{"ok", "limited"}`, the number of people whose rights are limited now. |
 
 `sub` is the AgentRuntime user ID, never the user name, so a reused name is a different person.
 
-`edge` calls `sync` after every start before letting anyone in, and whenever the members or their roles changed while running.
+**Limited rights** (`instances.limited_users`, off by default). The sync note then has `projects`, for each member who is no admin the name of their own project, by user ID; the login note has `project`. Without these fields nothing is limited. A bridge from before them ignores them and answers without `limited`: `edge` then logs that the instance must be stopped once. A name is the display name, with the user name in brackets if several members have the same.
+
+- Such a person is Participant at the top of Pi Roam and Admin of a project of their own, right below the top, working in a folder of its own in `~/people`. The bridge makes it at the next sync, or at their first sign-in, and opens it after signing in.
+- Whose project is whose is in the bridge's table `projects` in Pi Roam's store, by user ID, so it goes with the home volume through restarts, updates, backups and restores, also into another instance.
+- Pi Roam makes whoever makes something its Admin. The bridge takes that role from limited people on things at the top, except documents, boards and widgets, as these are settings that reach everyone's chats. It leaves chats and projects, and roles that somebody gave. The table `taken` remembers them: when the person is no longer limited, the bridge gives them back, unless somebody changed the person's role there meanwhile.
+- An archived project is restored, a deleted one replaced. It is renamed with the person only while it has the name the bridge gave it.
+- If the project can't be made or opened, the person is Editor at the top as without limits, and the instance's log says so. The next sync or sign-in tries again.
+- It protects from accidents only: everyone in an instance is the same OS user.
+- Who may do what then is tried in `plugins/bridge/test/rights.mjs`, by the plugin's tests and by `test/e2e`. If it fails after a Pi Roam update, check what is still protected.
+
+`edge` calls `sync` after every start before letting anyone in, and whenever the members, their roles, `limited_users` or, with it, a name changed while running.
 
 ## Company login
 
@@ -237,7 +247,7 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 | `/admin/people?q=`, `/admin/new-person` | `/admin/people` |
 | `/admin/people/{name}`, `…/disable` (confirm) | `…/disable`, `…/enable`, `…/password`, `…/instances`, `…/rename`, `…/delete` (confirm) |
 | `/admin/instances`, `/admin/new-instance` | `/admin/instances` |
-| `/admin/instances/{id}` | `…/rename`, `…/members`, `…/stop`, `…/backup`, `…/keep-running`, `…/key` |
+| `/admin/instances/{id}` | `…/rename`, `…/members`, `…/stop`, `…/backup`, `…/keep-running`, `…/limited-users`, `…/key` |
 | `…/members/{name}/remove`, `…/delete` (confirm) | the same address |
 | `/admin/keys` | `/admin/keys` (assign) |
 | `/admin/new-key`, `/admin/keys/{name}/replace`, `…/delete` (confirm) | the same address |
@@ -289,7 +299,7 @@ Run with `docker exec -it agentruntime-edge agentruntime …`. Passwords are rea
 
 ```text
 user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | rename <name> <display> | delete <name> [--no-restart] | admin <name> on|off | list
-instance create <id> [--name <text>] [--reuse] | rename <id> <name> | list | stop <id> | delete <id> | keep-running <id> on|off
+instance create <id> [--name <text>] [--reuse] | rename <id> <name> | list | stop <id> | delete <id> | keep-running <id> on|off | limited-users <id> on|off
 instance backup <id> | restore <id> <file>
 member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 ```

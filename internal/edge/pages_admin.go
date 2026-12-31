@@ -249,6 +249,8 @@ var _ = template.Must(pages.Parse(`
 </form>{{end}}
 {{template "sheetEnd"}}
 
+{{template "limited-users" .}}
+
 {{template "sheet" (sheet "key" "AI key")}}<p>What pays for the AI in this instance.</p>{{template "sheetBody"}}{{template "err" (index .Err "key")}}
 {{if .KeysDown}}{{template "err" "The AI keys can't be read right now."}}{{else}}
 <p><strong>Uses: {{.I.Key}}</strong></p>

@@ -81,23 +81,28 @@ test("notes made by Go's internal/note are accepted", { skip: !hasGo && "Go is n
 			`package main
 import ("fmt"; "github.com/faetschi/agentruntime/internal/note")
 func main() {
-	fmt.Println(note.Login("${key}", "it", "7", "Zoë <b>", "admin"))
-	fmt.Println(note.Sync("${key}", "it", []string{"7", "8"}, []string{"8"}))
-	fmt.Println(note.Sync("${key}", "it", nil, nil))
+	fmt.Println(note.Login("${key}", "it", "7", "Zoë <b>", "admin", ""))
+	fmt.Println(note.Sync("${key}", "it", []string{"7", "8"}, []string{"8"}, nil))
+	fmt.Println(note.Sync("${key}", "it", nil, nil, nil))
+	fmt.Println(note.Login("${key}", "it", "7", "Zoë", "member", "Zoë (zoe)"))
+	fmt.Println(note.Sync("${key}", "it", []string{"7"}, nil, map[string]string{"7": "Zoë (zoe)"}))
 }
 `,
 		);
-		const [login, sync, none] = execFileSync("go", ["run", `./_notecheck-${process.pid}`], { cwd: repo, encoding: "utf8" })
+		const [login, sync, none, limited, projects] = execFileSync("go", ["run", `./_notecheck-${process.pid}`], { cwd: repo, encoding: "utf8" })
 			.trim()
 			.split("\n");
 		const notes = checker();
 		assert.deepEqual(
-			(({ sub, name, role }) => ({ sub, name, role }))(notes.check(login, "login")!),
-			{ sub: "7", name: "Zoë <b>", role: "admin" },
+			(({ sub, name, role, project }) => ({ sub, name, role, project }))(notes.check(login, "login")!),
+			{ sub: "7", name: "Zoë <b>", role: "admin", project: undefined },
 		);
 		assert.deepEqual(notes.check(sync, "sync")?.members, ["7", "8"]);
 		assert.equal(notes.check(sync, "sync"), undefined);
-		assert.deepEqual(notes.check(none, "sync")?.members, []);
+		const nobody = notes.check(none, "sync");
+		assert.deepEqual([nobody?.members, nobody?.projects], [[], undefined]);
+		assert.equal(notes.check(limited, "login")?.project, "Zoë (zoe)");
+		assert.deepEqual(notes.check(projects, "sync")?.projects, { "7": "Zoë (zoe)" });
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

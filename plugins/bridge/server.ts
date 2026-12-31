@@ -8,11 +8,13 @@ import {
 	PI_WORKSPACE,
 	type PersonId,
 	type PiRoamPrincipal,
-	Workspace,
+	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
+import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
 import type { HttpResponse } from "@earendil-works/pi-roam/v1/server";
 import { SignInFlow, SignInProviders, SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
+import { inPlace, limitedRights } from "./limited.ts";
 import { messages } from "./messages.ts";
 import { NoteChecker } from "./note.ts";
 import { signInPage } from "./page.ts";
@@ -29,6 +31,7 @@ export default defineFacet((host) => {
 	contribute(host, bridgePlugin.id("sign-in"), (self) => {
 		const flow = self.get(SignInFlow, {});
 		const signIns = self.get(SignIns, {});
+		const limited = limitedRights(self);
 
 		// Routes run as whoever asks (no one yet), and roles must be written as the server. The server's context ends with
 		// its call, so one call stays open and takes the role writes in turn.
@@ -42,23 +45,44 @@ export default defineFacet((host) => {
 				else await new Promise<void>((resolve) => (wake = resolve));
 			}
 		});
-		const asServer = (run: (server: Ctx<PiRoamPrincipal>) => Promise<void>) =>
-			new Promise<void>((resolve, reject) => {
+		const asServer = <T>(run: (server: Ctx<PiRoamPrincipal>) => Promise<T>) =>
+			new Promise<T>((resolve, reject) => {
 				jobs.push((server) => run(server).then(resolve, reject));
 				wake();
 			});
 
 		// Never owner: Pi Roam lets only an owner make owners, and plugins come from the device policy.
 		// Refused for someone made owner or removed inside Pi Roam. That must not lock everyone out: edge decides who gets in.
-		const setRole = (person: PersonId, role: "admin" | "editor" | "none") =>
+		// With `project`, the name of their own project, their rights are limited: that project is answered. If they can't have
+		// one they could not start a chat, so they get the rights of a normal user, and the log says so.
+		const setRole = (person: PersonId, role: "admin" | "editor" | "none", subject: string, project?: string) =>
 			asServer(async (server) => {
-				const pi = await server.get(Workspace, { workspace: PI_WORKSPACE });
-				try {
-					await withTicks(pi, "share")!.setRole({ party: { kind: "person", person }, role }, server);
-				} finally {
-					pi.release();
+				let own: WorkspaceId | undefined;
+				if (project !== undefined) {
+					try {
+						own = await limited.projectOf(subject, person, project, server);
+					} catch (error) {
+						console.error(`agentruntime: no project for ${subject}, whose rights are therefore not limited:`, error);
+					}
 				}
-			}).catch((error: unknown) => console.error(`agentruntime: role ${role} not set:`, error));
+				const at = own === undefined ? role : "participant";
+				await inPlace(server, PI_WORKSPACE, (top) =>
+					withTicks(top, "share")!.setRole({ party: { kind: "person", person }, role: at }, server),
+				);
+				if (at === "editor" || at === "admin") {
+					await limited.giveSettings(person, server).catch((error: unknown) =>
+						console.error(`agentruntime: ${subject} did not get back the shared settings they made:`, error),
+					);
+				}
+				return own;
+			}).catch((error: unknown) => {
+				const wanted = project === undefined ? role : "limited";
+				console.error(`agentruntime: role ${wanted} not set for ${subject}, who keeps the one they had:`, error);
+				return undefined;
+			});
+		// Where the page goes after signing in: people with limited rights can't start a chat on the first page.
+		const start = (own: WorkspaceId | undefined): Record<string, string> =>
+			own === undefined ? {} : { open: `/at/w/${own}?app=${CodingApp}` };
 
 		self.contribute(SignInProviders, {
 			name: PROVIDER,
@@ -76,8 +100,8 @@ export default defineFacet((host) => {
 					if (held?.kind === "person") {
 						const who = await flow.personOf({ provider: PROVIDER, subject: note.sub }, ctx);
 						if (held.person === who) {
-							await setRole(who, role);
-							return { kind: "json", value: {} };
+							const own = await setRole(who, role, note.sub, note.project);
+							return { kind: "json", value: start(own) };
 						}
 					}
 					const done = await flow.complete(
@@ -92,12 +116,12 @@ export default defineFacet((host) => {
 						ctx,
 					);
 					if (done.kind !== "signed-in") return REFUSED;
-					await setRole(done.person, role);
+					const own = await setRole(done.person, role, note.sub, note.project);
 					// Someone else's sign-in, about to be overwritten in this browser.
 					if (held?.kind === "person" && held.signIn !== undefined) {
 						await signIns.revoke({ person: held.person, signIn: held.signIn }, ctx);
 					}
-					return { kind: "json", value: { token: done.issued.token } };
+					return { kind: "json", value: { token: done.issued.token, ...start(own) } };
 				},
 				// The people who may still be here, with their roles: everyone else's sign-ins end.
 				"POST /sync": async (request, ctx) => {
@@ -106,6 +130,7 @@ export default defineFacet((host) => {
 					if (note === undefined) return REFUSED;
 					const members = new Set(note.members);
 					const admins = new Set(note.admins);
+					const limitedNow = new Set<PersonId>();
 					let after: string | undefined;
 					do {
 						const page = await flow.identities.ofProvider.page(
@@ -118,11 +143,18 @@ export default defineFacet((host) => {
 						// Every sign-in of theirs, not only this provider's: they may have linked another device.
 						if (gone.length > 0) await signIns.revokeOf({ persons: gone }, ctx);
 						for (const { subject, person } of page.items) {
-							await setRole(person, !members.has(subject) ? "none" : admins.has(subject) ? "admin" : "editor");
+							const role = !members.has(subject) ? "none" : admins.has(subject) ? "admin" : "editor";
+							const own = await setRole(person, role, subject, role === "editor" ? note.projects?.[subject] : undefined);
+							if (own !== undefined) limitedNow.add(person);
 						}
 						after = page.next;
 					} while (after !== undefined);
-					return { kind: "json", value: { ok: true } };
+					if (limitedNow.size > 0) {
+						await asServer((server) => limited.takeSettings(limitedNow, server)).catch((error: unknown) =>
+							console.error("agentruntime: people with limited rights may still change shared settings they made:", error),
+						);
+					}
+					return { kind: "json", value: { ok: true, limited: limitedNow.size } };
 				},
 			},
 		});

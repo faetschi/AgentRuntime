@@ -73,6 +73,11 @@ func TestCommands(t *testing.T) {
 		{"member list nope", "", "", false},
 		{"instance keep-running it on", "", "", true},
 		{"instance keep-running it maybe", "", "", false},
+		{"instance limited-users it on", "", "", true},
+		{"instance limited-users it maybe", "", "", false},
+		{"instance limited-users nope on", "", "", false},
+		{"instance list", "", "true          true", true},
+		{"instance limited-users it off", "", "", true},
 		{"instance list", "", "running", true},
 		{"instance list", "", "cys  cys   stopped", true}, // no container
 		{"instance rename it Renamed", "", "", true},
