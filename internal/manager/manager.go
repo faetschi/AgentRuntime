@@ -15,6 +15,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +56,7 @@ type manager struct {
 	networkMu sync.Mutex
 	limitKind sync.Once  // says once which kind of disk limit this server has
 	boost     sync.Mutex // held while an instance starts with twice its CPUs
+	health    health
 	startMu   sync.Mutex
 	reserved  map[string]bool // containers stopped for a backup that keep their place; guarded by startMu
 }
@@ -143,6 +145,7 @@ func Run(ctx context.Context) error {
 		m.removeMeasures(ctx, measures)
 		m.dropLeftTmp(ctx)
 	}()
+	go m.watchHealth(ctx)
 	go func() {
 		for {
 			m.repair(ctx)
@@ -197,6 +200,9 @@ func (m *manager) handler() http.Handler {
 				if r.Context().Err() != nil { // both were ready
 					return
 				}
+				if r.Method != http.MethodGet {
+					defer m.health.changing(id, strings.HasSuffix(r.Pattern, "/ensure"))()
+				}
 			}
 			out, err := op(ctx, id, r)
 			var refusal *managerapi.Error
@@ -250,6 +256,7 @@ func (m *manager) handler() http.Handler {
 		}
 		reply(w, http.StatusOK, out)
 	})
+	m.serveHealth(api)
 	api.HandleFunc("GET /v1/usage", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if slices.ContainsFunc(q["id"], func(id string) bool { return !keys.ValidInstanceID(id) }) {
