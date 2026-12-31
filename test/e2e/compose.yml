@@ -23,7 +23,27 @@ services:
     image: node:26-bookworm-slim
     command: [node, /proxy.mjs]
     volumes: [../test/e2e/proxy.mjs:/proxy.mjs:ro]
-    networks: [world, outbound, gateway]
+    networks: [world, outbound, gateway, public]
+  # Company login. In a profile, so only its part of the test starts it.
+  keycloak:
+    profiles: [company]
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
+    entrypoint:
+      - bash
+      - -c
+      - >-
+        echo "$$FAKEAI_CERT" | base64 -d >/tmp/cert.pem && echo "$$FAKEAI_KEY" | base64 -d >/tmp/key.pem &&
+        exec /opt/keycloak/bin/kc.sh start-dev --import-realm --https-port=8444
+        --https-certificate-file=/tmp/cert.pem --https-certificate-key-file=/tmp/key.pem
+    volumes: [../test/e2e/keycloak.json:/opt/keycloak/data/import/company.json:ro]
+    environment:
+      FAKEAI_CERT: ${FAKEAI_CERT}
+      FAKEAI_KEY: ${FAKEAI_KEY}
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: e2e-only-keycloak-password
+    mem_limit: 1536m # or Java helps itself to most of the machine
+    ports: ["127.0.0.1:8444:8444"] # the test's browsers use the same address as edge
+    networks: [world]
 networks:
   world:
   outbound:
