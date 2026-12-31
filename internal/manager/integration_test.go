@@ -208,6 +208,42 @@ func TestIntegration(t *testing.T) {
 		t.Errorf("process: %q", got)
 	}
 
+	// health: real numbers, without the page cache, and a killed program while the instance goes on
+	watching, unwatch := context.WithCancel(ctx)
+	defer unwatch()
+	go m.watchHealth(watching)
+	health := func(id string) managerapi.Health {
+		t.Helper()
+		if err := api.Answered(ctx, id, managerapi.Answer{OK: true, MS: 1}); err != nil {
+			t.Fatal(err)
+		}
+		all, err := api.Health(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all[id]
+	}
+	fresh := health(a)
+	sh(an, "head -c 150M /dev/zero > /tmp/cached; cat /tmp/cached /tmp/cached /tmp/cached | wc -c")
+	cached := health(a)
+	sh(an, "rm /tmp/cached")
+	if fresh.Memory < 1<<20 || fresh.MemoryLimit != m.memory || fresh.StartedAt != first.StartedAt || fresh.OutOfMemory != "" || cached.Memory > fresh.Memory+75<<20 {
+		t.Errorf("health: %+v, with a file in the cache %+v", fresh, cached)
+	}
+	sh(an, "head -c 1G /dev/zero | tail -c 1G") // keeps what it reads, until it is killed
+	killed := health(a)
+	for range 120 {
+		if killed.OutOfMemory != "" {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+		killed = health(a)
+	}
+	if killed.OutOfMemory == "" || killed.StartedAt != first.StartedAt {
+		t.Errorf("after a program ran out of memory: %+v", killed)
+	}
+	t.Logf("health: %+v, cached %+v, killed %+v", fresh, cached, killed)
+
 	// files
 	files := "/run/agentruntime /run/agentruntime/bridge-key /run/agentruntime/llm-token /etc/pi /etc/pi/models.json"
 	want := "0 0 755\n0 0 444\n0 0 444\n0 0 755\n0 0 444"

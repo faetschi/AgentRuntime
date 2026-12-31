@@ -136,6 +136,12 @@ type Health struct {
 	OutOfMemory string `json:"outOfMemory,omitempty"` // when memory last ran out and something was killed, if known
 }
 
+// Answer is what edge found when it asked an instance's Pi Roam. The manager is not on the instances' networks.
+type Answer struct {
+	OK bool  `json:"ok"`
+	MS int64 `json:"ms"` // how long the answer took, or the failure
+}
+
 // Error codes.
 const (
 	CodeCapacity = "capacity" // too many running instances
@@ -209,6 +215,13 @@ func (c *Client) UsageStill(ctx context.Context, id string) (Usage, error) {
 // Health returns how the running instances do, by ID, as measured last. It answers at once.
 func (c *Client) Health(ctx context.Context) (map[string]Health, error) {
 	return call[map[string]Health](ctx, c, http.MethodGet, "/v1/health", nil)
+}
+
+// Answered tells the manager how a running instance answered just now, and has its memory measured. It takes no
+// instance's turn.
+func (c *Client) Answered(ctx context.Context, id string, a Answer) error {
+	_, err := call[struct{}](ctx, c, http.MethodPost, "/v1/instances/"+id+"/answer", a)
+	return err
 }
 
 // Remove deletes the instance's container, network and temporary files. Its data stays.
