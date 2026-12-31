@@ -382,11 +382,11 @@ The projects are not private either: colleagues see the shared chats in them. So
 
 **Good to know:**
 
-- Nobody loses chats, projects or files, neither when you switch it on nor off. People keep full rights on chats, projects and documents they made before. Shared settings they made, such as instructions, stay in use, but then only an Admin can change them. The same happens when an Admin becomes a User.
-- Only an Admin can archive or delete a chat that a User made outside a project, before the switch.
+- Nobody loses chats, projects or files, neither when you switch it on nor off. People keep full rights on chats, projects and documents they made before. Shared settings they made, such as instructions or an AI provider, stay in use, but then only an Admin can change them. The same happens when an Admin becomes a User. When you switch it off, they get back their rights on these, unless an Admin changed those meanwhile.
+- Only an Admin can archive or delete what a User made outside a project before the switch: chats, documents and old projects.
 - Pi Roam's first page, behind its logo, still leads to an empty start page that says "You can't start a session here". Pick your project there or in the sidebar.
 - The project follows the person's display name, until someone renames it in Pi Roam. If two people have the same name, their user names are added.
-- If an Admin archives someone's project, it comes back when they next open the instance. If an Admin deletes it, its chats are gone and the person gets a new, empty project. The files stay in `~/people`.
+- If an Admin archives someone's project, it comes back when they next open the instance, or earlier, for example when the instance starts. If an Admin deletes it, its chats are gone, and a new, empty project comes in the same way. To get rid of one for good, remove the person from the instance first. The files stay in `~/people`.
 - A removed person's project stays, and is theirs again if they come back. A new account with the same user name gets a project of its own.
 - If a project can't be made, the person gets in with a normal User's rights. `docker logs ar-i-<id>` then says `rights are therefore not limited`.
 

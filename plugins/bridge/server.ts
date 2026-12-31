@@ -69,6 +69,11 @@ export default defineFacet((host) => {
 				await inPlace(server, PI_WORKSPACE, (top) =>
 					withTicks(top, "share")!.setRole({ party: { kind: "person", person }, role: at }, server),
 				);
+				if (at === "editor" || at === "admin") {
+					await limited.giveSettings(person, server).catch((error: unknown) =>
+						console.error(`agentruntime: ${subject} did not get back the shared settings they made:`, error),
+					);
+				}
 				return own;
 			}).catch((error: unknown) => {
 				const wanted = project === undefined ? role : "limited";

@@ -130,7 +130,7 @@ Under `/_pi-roam/sign-in/agentruntime/`. Notes come from `internal/note`, live 6
 
 - Such a person is Participant at the top of Pi Roam and Admin of a project of their own, right below the top, working in a folder of its own in `~/people`. The bridge makes it at the next sync, or at their first sign-in, and opens it after signing in.
 - Whose project is whose is in the bridge's table `projects` in Pi Roam's store, by user ID, so it goes with the home volume through restarts, updates, backups and restores, also into another instance.
-- Pi Roam makes whoever makes something its Admin. The bridge takes that role from limited people on things at the top, except documents, boards and widgets, as these are settings that reach everyone's chats. It leaves chats and projects, and roles that somebody gave.
+- Pi Roam makes whoever makes something its Admin. The bridge takes that role from limited people on things at the top, except documents, boards and widgets, as these are settings that reach everyone's chats. It leaves chats and projects, and roles that somebody gave. The table `taken` remembers them: when the person is no longer limited, the bridge gives them back, unless somebody changed the person's role there meanwhile.
 - An archived project is restored, a deleted one replaced. It is renamed with the person only while it has the name the bridge gave it.
 - If the project can't be made or opened, the person is Editor at the top as without limits, and the instance's log says so. The next sync or sign-in tries again.
 - It protects from accidents only: everyone in an instance is the same OS user.

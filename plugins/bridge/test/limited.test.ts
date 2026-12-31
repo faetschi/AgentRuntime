@@ -131,6 +131,7 @@ test("limits switched on while people are connected", real, async () => {
 		const c = clients[sub];
 		made[sub] = {
 			rules: await table.make(c, place, RULES, `${sub}'s rules`, { text: "x" }),
+			closed: await table.make(c, place, RULES, `${sub}'s other rules`, { text: "x" }),
 			mcp: await table.make(c, place, MCP, `${sub}'s tools`, { transport: { kind: "stdio", command: "true", args: [] } }),
 			document: await table.make(c, place, DOCUMENT, `${sub}'s note`, {}),
 			chat: await table.make(c, place, CHAT, `${sub}'s chat`, {}),
@@ -221,6 +222,22 @@ test("a removed person's project waits for them, and never becomes that of someo
 
 test("a role change applies at once, and switching off gives everyone their rights back", real, async () => {
 	const all = ["mia", "ben", "eva", "zoe"];
+	const place = await topId();
+	const share = await top(clients.mia);
+	const { person } = await login("ben", "member", "Ben");
+	// Their role on a setting they made: only an Admin of it may share it.
+	const adminOf = async (sub: string, thing: string) => {
+		const list = await clients[sub].get(v1.ShareList, { workspace: place, thing }, v1.BACKGROUND_CONTEXT);
+		const { rows } = await v1.until(list.list, (l: any) => l !== undefined, v1.BACKGROUND_CONTEXT);
+		return rows.find((row: any) => row.party.person === people[sub])?.role === "admin";
+	};
+	people.ben = person;
+	people.eva = (await login("eva", "member", "Eva")).person;
+	// Meanwhile an admin decided on two of them, and another is gone.
+	await share.setRole({ party: { kind: "person", person }, role: "viewer", thing: made.ben!.mcp! }, v1.BACKGROUND_CONTEXT);
+	await share.setRole({ party: { kind: "person", person }, role: "none", thing: made.ben!.closed! }, v1.BACKGROUND_CONTEXT);
+	await share.removeThing({ thing: made.eva!.mcp! }, v1.BACKGROUND_CONTEXT);
+	assert.equal(await adminOf("ben", made.ben!.rules!), false);
 	const eva = (await login("eva", "member", "Eva")).client;
 	assert.equal(await roleAt(eva), "participant");
 	await sync(all, ["mia", "eva"], { ben: "Ben", zoe: "Zoe" });
@@ -230,6 +247,16 @@ test("a role change applies at once, and switching off gives everyone their righ
 	assert.equal(await roleAt(clients.ben), "editor");
 	assert.equal(await roleAt(clients.ben, bens), "admin");
 	assert.equal(await mayChange("ben", made.ben!.rules!), true);
+	assert.equal(await adminOf("ben", made.ben!.rules!), true);
+	assert.equal(await adminOf("eva", made.eva!.rules!), true);
+	assert.equal(await adminOf("ben", made.ben!.mcp!), false);
+	const rows = await table.things(clients.ben, place, RULES);
+	assert.equal(rows.find((row: any) => row.thing === made.ben!.closed).letIn, false);
+	// On and off again: what was given back is taken again.
+	await sync(all, ["mia"], names);
+	assert.equal(await mayChange("ben", made.ben!.rules!), false);
+	await sync(all, ["mia"]);
+	assert.equal(await adminOf("ben", made.ben!.rules!), true);
 	assert.equal((await login("ben")).open, undefined);
 	assert.deepEqual(await table.rights(clients.mia, clients.ben, await topId()), table.column("user"));
 	assert.deepEqual(errors, []);
