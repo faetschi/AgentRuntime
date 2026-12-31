@@ -576,21 +576,87 @@ Put your own network and interface there. The rules are gone after a reboot unle
 
 ### Certificate
 
-One certificate must cover both `ai.company.com` and `*.ai.company.com`. Put the two files in a folder of their own and name it in `.env`:
+This is the certificate browsers see. One certificate must cover both `ai.company.com` and `*.ai.company.com` (with your domain). The `*` stands for one instance's name, so `*.company.com` does not cover `it.ai.company.com`.
+
+#### Files from your IT or a certificate provider
+
+You need two files. Work on the server, in a folder only you can read.
+
+| File | What it is |
+|---|---|
+| `fullchain.pem` | The server's certificate first, then the intermediate certificates that lead to the authority's root. Public: no secret. |
+| `key.pem` | The certificate's private key, without a password. Secret. |
+
+The company's **root** certificate is a different thing. It does not go here: if AgentRuntime itself has to trust it, it goes into `deploy/ca`, see [Company certificate authority](#company-certificate-authority).
+
+**1. Make the two files.** PEM is text that starts with `-----BEGIN`. A `.crt` or `.cer` can be that text or binary: open it and see. Run `umask 077` first, then what fits:
+
+| You have | Run |
+|---|---|
+| A binary certificate (`.cer`, `.crt`, `.der`) | `openssl x509 -inform der -in server.cer -out server.pem` |
+| The chain in several PEM files, or one server `.crt` or `.cer` as text | `openssl crl2pkcs7 -nocrl -certfile server.pem -certfile intermediate.pem \| openssl pkcs7 -print_certs -out fullchain.pem`, with one `-certfile` for each file, the server's first |
+| `.p7b`: certificates only | `openssl pkcs7 -print_certs -in chain.p7b -out fullchain.pem`. If it says `no start line`, add `-inform der`. Check that the server's comes first. |
+| `.pfx` or `.p12`: certificates and key, with a password | For the key: `openssl pkcs12 -in company.pfx -nocerts -nodes -out key.pem` |
+| | For the server's certificate: `openssl pkcs12 -in company.pfx -clcerts -nokeys -out fullchain.pem` |
+| | Then add the rest of the chain: `openssl pkcs12 -in company.pfx -cacerts -nokeys >> fullchain.pem` |
+| A key with a password (`BEGIN ENCRYPTED PRIVATE KEY`) | `openssl pkey -in encrypted.key -out key.pem` |
+
+An old `.pfx` fails with `unsupported ... RC2-40-CBC`: add `-legacy`.
+
+**2. Check them.** The first two lines must print the same value, or the key belongs to another certificate. The third shows the names, which must include both, and when it ends. The last must say `OK`: it checks the chain and that an instance's name is covered.
+
+```bash
+openssl x509 -in fullchain.pem -noout -pubkey | openssl sha256
+openssl pkey -in key.pem -pubout | openssl sha256
+openssl x509 -in fullchain.pem -noout -ext subjectAltName -enddate
+openssl verify -CAfile company-root.pem -untrusted fullchain.pem -verify_hostname test.ai.company.com fullchain.pem
+```
+
+With a certificate from a public authority, leave out `-CAfile company-root.pem`.
+
+**3. Put them in place.** The key must belong to root, or Caddy can't read it. Copy real files, not links: the container can't see where a link such as those in `/etc/letsencrypt/live` points.
+
+```bash
+sudo mkdir -p /etc/ssl/agentruntime
+sudo cp fullchain.pem key.pem /etc/ssl/agentruntime/
+sudo chown root:root /etc/ssl/agentruntime/*.pem
+sudo chmod 644 /etc/ssl/agentruntime/fullchain.pem
+sudo chmod 600 /etc/ssl/agentruntime/key.pem
+```
+
+Then delete your other copies of the key, also the `.pfx`, or store them as carefully as passwords.
+
+**4. Name them in `.env`** and run the [start command](#1-start):
 
 ```bash
 AGENTRUNTIME_CERTS=/etc/ssl/agentruntime
 AGENTRUNTIME_TLS="/certs/fullchain.pem /certs/key.pem"
 ```
 
-Copy the files into that folder, and give the key to root, or Caddy can't read it and the whole site stays down:
+`/certs` is that folder as Caddy sees it: leave it as it is.
+
+**5. After every replacement** of the files, reload Caddy, which does not notice changed files:
 
 ```bash
-sudo chown root:root /etc/ssl/agentruntime/key.pem
-sudo chmod 600 /etc/ssl/agentruntime/key.pem
+docker exec agentruntime-caddy caddy reload --config /etc/caddy/Caddyfile --force
 ```
 
-**Links don't work**, so don't point it at `/etc/letsencrypt/live`: those files are links to a folder the container can't see.
+#### Usual mistakes
+
+If a file can't be loaded, `reload` fails and the old certificate stays in use. At the next start Caddy stops instead, and **the whole site is down**. `docker logs agentruntime-caddy` then shows why.
+
+| Mistake | What you see |
+|---|---|
+| Key of another certificate, or the server's certificate not first | `private key does not match public key` |
+| Key with a password | `encrypted private keys are not supported` |
+| Binary file | `failed to find any PEM data` |
+| Key not root's | `permission denied` |
+| Wrong file name or folder, or a link | `no such file or directory` |
+| Intermediate missing | Caddy runs. Browsers or tools say `unable to get local issuer certificate` or `NET::ERR_CERT_AUTHORITY_INVALID`. |
+| `*.ai.company.com` missing | The portal works, instances show `NET::ERR_CERT_COMMON_NAME_INVALID`. Caddy also tries to get a certificate for them by itself. |
+| Expired | Caddy runs. `NET::ERR_CERT_DATE_INVALID` |
+
+#### Let's Encrypt
 
 A wildcard certificate from Let's Encrypt needs the DNS challenge. Use the certbot plugin of your DNS provider, so it can renew by itself:
 
@@ -611,12 +677,6 @@ docker exec agentruntime-caddy caddy reload --config /etc/caddy/Caddyfile --forc
 ```
 
 Run it once by hand for the first certificate, then start AgentRuntime.
-
-Caddy does not notice changed files. After every replacement, also of a company certificate, reload it:
-
-```bash
-docker exec agentruntime-caddy caddy reload --config /etc/caddy/Caddyfile --force
-```
 
 ### Company network
 
@@ -690,6 +750,8 @@ docker compose -f deploy/docker-compose.yml --env-file .env up -d --no-build --w
 
 Many companies sign internal certificates themselves, or open and re-sign all HTTPS traffic in their firewall. Whatever doesn't know that authority then fails with `certificate signed by unknown authority`. Trusting it on the server is not enough: containers have their own lists.
 
+This is not about the certificate browsers see, which is under [Certificate](#certificate). No key and no server certificate belongs here.
+
 Put the root certificate, and intermediate ones if you have them, into `deploy/ca` in PEM format, then run the start command again:
 
 ```bash
@@ -708,7 +770,7 @@ docker restart agentruntime-gateway      # only if you use the AI gateway
 | Building the images | The npm, Go and GitHub downloads. Debian's own packages come over plain HTTP and are checked by signature. |
 
 - It is added to the public authorities, not instead of them. Git ignores the files in the folder.
-- A Windows export is often not PEM. The build then stops and shows the command to convert it. It also stops if a private key is in the folder.
+- A Windows export is often binary, not PEM. The build then stops with `not a certificate in PEM format` and the command to convert it. It also stops with `holds a private key` if a key is in the folder.
 - To replace or remove one, change the folder and run the same commands.
 - **Two places are outside AgentRuntime.** Docker itself downloads the base images, so if the firewall re-signs that traffic, the server must trust the authority too. On Ubuntu and Debian: copy the file to `/usr/local/share/ca-certificates/` with the ending `.crt`, run `sudo update-ca-certificates`, then `sudo systemctl restart docker`, which stops everyone's instances. And people's browsers must trust the authority of your certificate: see [HTTPS without the browser warning](#https-without-the-browser-warning).
 - Programs with a fixed list of their own, such as Java or a browser inside an instance, need their own setting.
