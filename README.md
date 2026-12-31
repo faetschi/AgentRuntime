@@ -1,6 +1,18 @@
 # AgentRuntime
 
-**AgentRuntime lets a company run Pi Roam for its people and departments on one Linux server.** Pi Roam is a workspace where people and AI agents work together. We leave it unmodified and add company login, a separate container per person or department, and protection for the company's AI keys.
+AgentRuntime runs unmodified [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam), a workspace where people and AI agents work together, for a company on one Linux server. Each person or team gets their own container behind a common login. It is for IT teams that want to offer AI agents without handing out the company's AI key.
+
+## What you can do
+
+- Give each person or team its own workspace.
+- Log people in with company or local accounts.
+- Share an AI key that never enters a container, with budgets per team through an optional gateway.
+- Manage people and instances on an admin page.
+- Back up and restore instances.
+
+## How it works
+
+An **instance** is one Pi Roam container with its own saved files and its own network.
 
 ## What computer do you need?
 
@@ -22,72 +34,113 @@ For 50 people at once, raise `AGENTRUNTIME_MAX_RUNNING` from 20 to 50. If not al
 ## How it works
 
 ```mermaid
-flowchart TB
-    U["People<br/>browser"] --> C["Caddy<br/>HTTPS"]
-    C --> E["edge<br/>login, instance list, routing"]
-    E -->|"start / stop"| M["manager<br/>only part that controls Docker"]
-    E -->|"members only"| A
-    E -->|"members only"| B
-
-    subgraph S["One container per instance"]
-        A["Alice's personal instance<br/>Pi Roam<br/>own saved volume"]
-        B["Shared IT instance, 5 people<br/>Pi Roam<br/>own saved volume"]
-    end
-
-    M -.->|"creates and stops"| S
-    A --> G["egress<br/>only way out, adds the real AI key"]
-    B --> G
-    G --> L["AI models<br/>directly or through the optional gateway"]
-    G --> I["Git and package registries"]
+flowchart LR
+    U["People<br/>browser"] --> C["Caddy<br/>HTTPS"] --> E["edge<br/>login"]
+    E --> A["Alice's instance"]
+    E --> T["IT team's instance"]
 ```
 
-**When Alice opens the IT instance**
-1. She logs in through `edge`, which checks that she is a member and asks `manager` to start the container if it is stopped.
-2. She works in Pi Roam under her own name, together with her colleagues and their agents.
-3. Outbound traffic goes through `egress`. It blocks internal addresses and swaps the instance's placeholder token for the real company key, so the key never enters the container.
-4. After 15 minutes with no open connections and no running work, the container stops to free RAM. Everything stays on its volume.
+`edge` checks on every request that you are a member. The check is outside the container, so nothing inside can let someone else in.
 
-`edge` faces the internet, so it never gets Docker access, which is effectively root on the server. That is why `manager` is separate.
+```mermaid
+flowchart LR
+    U["People<br/>browser"] --> C["Caddy<br/>HTTPS"] --> E["edge<br/>login"]
+    E --> A["Alice's instance"]
+    E --> T["IT team's instance"]
+    E -->|"start, stop"| M["manager<br/>controls Docker"]
+    M -.-> A
+    M -.-> T
+```
 
-**Who can do what**
+Instances start when opened and stop when idle. Control of Docker is as powerful as root, so only `manager` has it, out of reach of the internet.
 
-People in one instance share its files, plugins and agents, so they need to trust each other. Departments never share an instance.
+```mermaid
+flowchart LR
+    U["People<br/>browser"] --> C["Caddy<br/>HTTPS"] --> E["edge<br/>login"]
+    E --> A["Alice's instance"]
+    E --> T["IT team's instance"]
+    E -->|"start, stop"| M["manager<br/>controls Docker"]
+    M -.-> A
+    M -.-> T
+    A --> G["egress<br/>adds the AI key"]
+    T --> G
+    G --> L["AI models"]
+    G --> I["Internet"]
+```
 
-| Profile | For | Shell commands by agents |
-|---|---|---|
-| Trusted | IT | Allowed |
-| Department, protected (later) | Other departments | In a separate container per person |
+`egress` is an instance's only way out. It blocks the server, the company network and cloud metadata addresses, and it puts the real AI key on AI requests.
 
-**Tech stack**
+People in a shared instance share its files, plugins and agents, so they must trust each other.
 
-| Part | Choice |
-|---|---|
-| Workspace and agent | Pi Roam with Pi's own agent |
-| AI models | OpenCode or Anthropic directly, one key per team or shared. Many more through the optional gateway Bifrost, with budgets, costs and a request log |
-| Control plane | One Go program, run as three containers |
-| Pi Roam connection | One small TypeScript plugin |
-| Data | SQLite |
-| HTTPS | Caddy |
-| Isolation | Docker, with optional gVisor and Kata later |
-| Login | Your company's login (Entra ID, Okta, Google, Keycloak) or local accounts |
+## Quick start
 
-**Goals:** install with one `docker compose` command, use little RAM when idle, and stay easy to extend.
+To try it on your own computer you need Git, `openssl`, Docker Engine 28+ with Compose (or Docker Desktop), 5 GB of disk, free ports 80 and 443, and a Linux or macOS shell.
 
-**Where it's at:** the first working version for IT. Company login or local login, personal and shared instances, start on demand, stop when idle, blocked internal networks, protected AI key, backup and restore, and an admin page. Tested on Docker Desktop and a simulated Linux server, with real tasks on an Anthropic model. Not yet tested with a paid OpenCode key.
+```bash
+git clone https://github.com/faetschi/AgentRuntime.git
+cd AgentRuntime
+cp .env.example .env
+chmod 600 .env
+sed -i.bak "s/^AGENTRUNTIME_SECRET=$/AGENTRUNTIME_SECRET=$(openssl rand -hex 32)/" .env && rm .env.bak
+```
 
-**Try it:** [setup guide](docs/setup.md)
+Set `OPENCODE_API_KEY` in `.env` to share one OpenCode key. Without it, each person adds a key in Pi Roam under **Models → Add provider**, stored in their instance. [Other ways to connect the AI](docs/setup.md#3-connect-the-ai).
 
-**What's left**
-- **Prove it in use:** a paid OpenCode key, a real Linux server, and a few IT people doing real work.
-- **Later:** department instances where members are protected from each other.
+```bash
+docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --wait
+```
 
-**More:** [full plan](PLAN.md) · [technical overview](agent-runtime.md) · [architecture](architecture.md) · [diagrams](architecture-diagrams.html) · [M0 checks](docs/m0-verification-spike.md) · [contracts between the parts](docs/contracts.md)
+The first build takes several minutes. Create a user (password: 12 characters or more):
 
-## Philosophy
+```bash
+docker exec -it agentruntime-edge agentruntime user add alice
+```
 
-Don't build another agent harness.
+Create the user's instance:
 
-Build the infrastructure that makes agents usable by entire organizations: reliable, safe and fast.
+```bash
+docker exec agentruntime-edge agentruntime instance create alice
+docker exec agentruntime-edge agentruntime member add alice alice --admin
+```
+
+Open <https://agentruntime.localhost>, log in as `alice` and open the instance. The browser warns that the connection is not private. That is expected: [how to remove the warning](docs/setup.md#https-without-the-browser-warning).
+
+## What computer do you need?
+
+One instance per person, with everyone at work at the same time:
+
+| People | Memory: open, nobody asks anything | Memory: all working | Server we suggest | Disk |
+|---|---|---|---|---|
+| 1 | 2.3 GB | 3 GB | 4 GB | 40 GB |
+| 5 | 3.5 GB | 7 GB | 8 GB | 80 GB |
+| 15 | 6.5 GB | 17 GB | 32 GB | 160 GB |
+| 50 | 17 GB | 52 GB | 64 GB | 320 GB |
+
+Calculated, not measured: 2 GB for the server, 0.3 GB per open or 1 GB per working instance, and 20 GB of disk plus 5 GB per person. Add 0.3 GB for the AI gateway and disk for backups. Big builds need up to 4 GB per instance. CPU is not sized. For 50 at once, set `AGENTRUNTIME_MAX_RUNNING=50`. [What was measured](docs/setup.md#how-big-a-server).
+
+## Where it stands
+
+An early version, tested on Docker Desktop and simulated Linux servers, with real Anthropic tasks.
+
+Not proven yet:
+
+- No real server, no large group of real users (load test: 20 instances, 60 simulated people).
+- Company login is tested with Keycloak only, OpenCode never with a paid key.
+- Pi Roam is very new and calls itself experimental.
+
+Not there yet:
+
+- Walls between people who share an instance.
+- A list of allowed websites: anyone with a shell can send data out.
+- Isolation against hostile users: containers share the server's kernel.
+- More than one server.
+
+## Guides
+
+- [Setup](docs/setup.md): install, real server, company login, backups, troubleshooting
+- [Architecture](architecture.md): the parts and how a task flows
+- [Contracts](docs/contracts.md): settings and APIs, for developers
+- [Plan](PLAN.md): the reasons and what comes next
 
 ## Licence
 
