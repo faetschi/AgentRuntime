@@ -677,6 +677,10 @@ func TestAuditInWords(t *testing.T) {
 			t.Errorf("%s: %v, want %v", action, got, want)
 		}
 	}
+	gone := []store.Entry{{Actor: "edge", Action: "login", ActorGone: true}}
+	if got := tell(gone, nil, nil)[0].Who; got != (piece{Text: "edge"}) {
+		t.Error("a deleted user edge:", got)
+	}
 }
 
 func TestAdminJobs(t *testing.T) {
@@ -841,6 +845,29 @@ func TestAdminRenameAndDeletePerson(t *testing.T) {
 	log := v.view(ann, "/admin/audit?person=bob", 200)
 	if !strings.Contains(log, "deleted the user bob") || !strings.Contains(log, "renamed bob") {
 		t.Fatal(log)
+	}
+	entries, err := v.db.AuditEntries("bob", "", 0, 100)
+	v.must(err)
+	users, err := v.db.Users()
+	v.must(err)
+	entered, roles := false, 0
+	for _, l := range tell(entries, users, nil) {
+		// The new bob has done nothing yet and is in no instance, so all of these are the old one's.
+		if l.Actor == "bob" {
+			entered = true
+			if l.Who != (piece{Text: "bob"}) {
+				t.Error("old actor shown as the new person", l.Who)
+			}
+		}
+		if strings.HasPrefix(l.Action, "member ") {
+			roles++
+			if !slices.Contains(l.What, piece{Text: "bob"}) {
+				t.Error("old member entry shown as the new person", l.What)
+			}
+		}
+	}
+	if !entered || roles == 0 {
+		t.Fatal("nothing checked", entries)
 	}
 
 	// A platform admin is not deleted before the role is taken away.

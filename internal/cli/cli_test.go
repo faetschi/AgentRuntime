@@ -13,8 +13,14 @@ import (
 
 func TestCommands(t *testing.T) {
 	var calls []string
+	var interrupt context.CancelFunc // set: the next stop is interrupted, as by Ctrl-C
 	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
+		if interrupt != nil && strings.HasSuffix(r.URL.Path, "/stop") {
+			interrupt()
+			<-r.Context().Done()
+			return
+		}
 		if r.URL.Path == "/v1/instances" {
 			w.Write([]byte(`{"it":{"state":"running"}}`))
 			return
@@ -138,5 +144,26 @@ func TestCommands(t *testing.T) {
 	defer s.Close()
 	if _, ok, err := s.Login("ann", "another password"); !ok || err != nil {
 		t.Error("password was not changed", err)
+	}
+	if left, err := s.UnfinishedJobs(); err != nil || len(left) != 0 {
+		t.Error("restarts of a finished command are still waiting", left, err)
+	}
+
+	for _, err := range []error{s.AddUser("dee", "", "a long password"), s.CreateInstance("one", "", false),
+		s.CreateInstance("two", "", false), s.AddMember("one", "dee", false), s.AddMember("two", "dee", false)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	interrupt = cancel
+	if err := Run(ctx, []string{"user", "delete", "dee"}); err == nil || !strings.Contains(err.Error(), "one, two") {
+		t.Error("cut off:", err)
+	}
+	for _, id := range []string{"one", "two"} {
+		if jobs, err := s.Jobs(id); err != nil || len(jobs) != 1 || jobs[0].State != store.JobFailed || !strings.HasPrefix(jobs[0].Message, "Cut off.") {
+			t.Error(id, jobs, err)
+		}
 	}
 }

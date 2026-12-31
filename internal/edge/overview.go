@@ -470,6 +470,7 @@ func tell(entries []store.Entry, users []store.User, instances []store.Instance)
 		who := person(e.Actor, e.ActorGone)
 		// A person may have the user name edge. Then it is not always known who it was.
 		_, taken := people["edge"]
+		taken = taken || e.ActorGone // a deleted user edge
 		switch {
 		case e.Actor == "command line":
 			who = piece{Text: "Someone on the server", Tag: "command"}

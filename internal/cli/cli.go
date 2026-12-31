@@ -257,17 +257,23 @@ func managerClient() (*managerapi.Client, error) {
 	}, nil
 }
 
-// deleteUser runs the restarts recorded with the deletion. Cut off before they are done, edge runs them at its next start.
+// deleteUser runs the restarts recorded with the deletion. Interrupted, it marks what is left failed. Killed, the jobs
+// stay waiting and edge runs them at its next start.
 func deleteUser(ctx context.Context, db *store.Store, out io.Writer, name string, restarting bool) error {
 	jobs, err := db.DeleteUser(name, restarting)
 	if err != nil {
 		return err
 	}
 	var failed error
-	for _, j := range jobs {
+	for n, j := range jobs {
 		err := restart(ctx, db, out, []store.Instance{{ID: j.Instance}})
-		if ctx.Err() != nil {
-			return errors.Join(failed, err)
+		if err != nil && ctx.Err() != nil {
+			var left []string
+			for _, j := range jobs[n:] {
+				left = append(left, j.Instance)
+				failed = errors.Join(failed, db.SetJob(j.ID, store.JobFailed, "Cut off. Use Stop to end programs left there."))
+			}
+			return errors.Join(failed, fmt.Errorf("access has ended, but the restarts were cut off, so programs left in %s may still run. Run instance stop <id> for each. Cause: %w", strings.Join(left, ", "), err))
 		}
 		state, message := store.JobDone, ""
 		if err != nil {
