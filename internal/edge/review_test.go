@@ -148,9 +148,9 @@ func TestStartingPage(t *testing.T) {
 // The starting page's reload is answered as soon as the start ends. A click during the start gets the page at once.
 func TestStartingPageReloadWaits(t *testing.T) {
 	v := setup(t)
-	v.e.startWait, v.e.startHold = 10*time.Millisecond, time.Minute
 	ann := v.login("ann")
 	session := v.enter(ann, "it")
+	v.e.startWait, v.e.startHold = 10*time.Millisecond, time.Minute
 	for _, reload := range []func() *http.Response{
 		func() *http.Response { return v.do("GET", host, "/open/it", "", cookie(portalCookie, ann)) },
 		func() *http.Response { return v.get(it, "/", session, navigate) },

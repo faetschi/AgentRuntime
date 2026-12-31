@@ -496,6 +496,13 @@ func TestIntegration(t *testing.T) {
 	if h := inspect(bn).HostConfig; h.NanoCPUs != m.nanoCPUs {
 		t.Errorf("repair left %d CPUs", h.NanoCPUs)
 	}
+	// more CPUs than any server has: Docker refuses the limit, and a running instance goes on
+	cpus, runs := m.nanoCPUs, inspect(bn).State.StartedAt
+	m.nanoCPUs = 1e15
+	if s, err := api.Ensure(ctx, b); err != nil || s.StartedAt != runs {
+		t.Errorf("a refused CPU limit touched a running instance: %+v %v", s, err)
+	}
+	m.nanoCPUs = cpus
 	if restarted := ensure(a); restarted.StartedAt == first.StartedAt || inspect(an).ID != id1 {
 		t.Errorf("restart: %+v", restarted)
 	}

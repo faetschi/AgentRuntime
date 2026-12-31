@@ -322,8 +322,9 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 		"node", "-e", fmt.Sprintf(readyScript, readySeconds, managerapi.InstancePort))
 	if err != nil || code != 0 {
 		err = fmt.Errorf("Pi Roam did not answer (exit %d): %w", code, errors.Join(err, errors.New("not ready")))
-	} else {
-		err = m.limitCPUs(ctx, name, m.nanoCPUs) // before anyone gets in
+	} else if err = m.limitCPUs(ctx, name, m.nanoCPUs); err != nil && isRunning { // before anyone gets in
+		slog.Error("CPU limit of a running instance", "instance", id, "error", err) // people are working in it
+		err = nil
 	}
 	if err != nil {
 		// Stopping frees the slot and lets the next call start afresh.

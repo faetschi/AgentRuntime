@@ -324,7 +324,7 @@ Disable or delete the account at the provider, as you would anyway. AgentRuntime
 
 | To | Run |
 |---|---|
-| Remove someone from an instance, at once | `ar member remove it bob`. The instance restarts, so nothing they left running goes on. The others are back after about 20 seconds, but running agent tasks are interrupted. Add `--no-restart` if someone just changes teams. |
+| Remove someone from an instance, at once | `ar member remove it bob`. The instance restarts, so nothing they left running goes on. The others are back after about 10 seconds, but running agent tasks are interrupted. Add `--no-restart` if someone just changes teams. |
 | Lock someone out everywhere | `ar user disable bob`. Restarts their running instances too, unless you add `--no-restart`. |
 | Set a new password | `ar user passwd bob` |
 | Rename an instance (the ID and address stay) | `ar instance rename it "IT Department"` |
