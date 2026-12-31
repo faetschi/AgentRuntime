@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/faetschi/agentruntime/internal/keys"
@@ -56,6 +57,9 @@ type Key struct {
 }
 
 var validUse = regexp.MustCompile(`^(anthropic|openai|google|[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?/[A-Za-z0-9._:/@+-]{1,100})$`)
+
+// ValidModel says whether s is <provider>/<model>, with the provider as Pi Roam or the gateway names it.
+func ValidModel(s string) bool { return strings.Contains(s, "/") && validUse.MatchString(s) }
 
 type file struct {
 	Keys      map[string]Key    `json:"keys"`

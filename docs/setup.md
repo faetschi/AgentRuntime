@@ -54,11 +54,19 @@ Opening a stopped instance takes 5 to 10 seconds, and longer after an update or 
 
 Each instance uses **one** AI key, for OpenCode or Anthropic. A key can serve one instance or many.
 
+To start new chats with another model than Pi Roam's own choice, set `AGENTRUNTIME_DEFAULT_MODEL` in `.env` to `<provider>/<model>`, for example `anthropic/claude-haiku-5-5` (providers: `opencode`, `opencode-go`, `anthropic`, or what a gateway key names) and run the start command again. Each instance gets it at its next start.
+
+- When you first set it, and whenever the model an instance gets from it changes (a new value, or a key with another provider), it replaces the default people chose, once. Later choices by people stay.
+- Instances without that provider, also those with their own plan, go back to Pi Roam's own choice.
+- If you empty it, the last model stays the default until someone changes it in Pi Roam.
+- Check the model's name: a typo is not noticed, and new chats get no answer until another model is picked.
+- It also sets the thinking level to medium.
+
 | You want | Do this |
 |---|---|
 | One key for everyone | Set `OPENCODE_API_KEY` in `.env` and run the start command again |
 | A key for one team, or shared by some teams | Add a named key and assign it, see below |
-| An instance with its own plan | `ark assign <instance> none`. An instance admin adds the plan in Pi Roam under **Models → Add provider**. |
+| An instance with its own plan | `ark assign <instance> none`. An Admin of the instance adds the plan in Pi Roam under **Models → Add provider**. |
 | OpenAI, Gemini, Azure or your own AI server, budgets and costs per team | Start the AI gateway, see [AI gateway](#ai-gateway-optional) |
 
 ```bash
@@ -99,7 +107,7 @@ They then see an **Admin** link after logging in. To everyone else the page does
 ### What it does
 
 - **Overview:** what needs your attention (a nearly full disk, a failed backup, instances over their disk limit, a missing AI key, people without an instance), what runs, what happened last, and what the words on these pages mean.
-- **People:** who is in no instance yet comes first. Search, create a local user, disable and enable, set a new password, add to or remove from instances.
+- **People:** who is in no instance yet comes first. Search, create a local user, change the display name, disable and enable, delete, set a new password, add to or remove from instances.
 - **Instances:** running ones first, then the stopped ones. Create, rename, members and their roles, stop, keep running, back up, delete.
 - **AI keys:** see which instance uses which key, and assign one, `default` or `none`.
 - **Audit log:** each entry in words and as it was recorded. Filter by person or instance.
@@ -306,7 +314,7 @@ AGENTRUNTIME_OIDC_CLIENT_SECRET=...
 - With `AGENTRUNTIME_PERSONAL_INSTANCES=on`, the first login also creates an instance for this person, with them as its admin, for example `joerg-mueller-k3f9xa`. This happens only at the very first login: not for people who logged in before you turned it on, and not again after you delete it.
 - The display name follows changes at later logins. The user name stays.
 
-`disable` and `member add` work for company users too. They have no password here.
+`disable`, `delete` and `member add` work for company users too. They have no password here.
 
 ### When someone leaves
 
@@ -327,6 +335,8 @@ Disable or delete the account at the provider, as you would anyway. AgentRuntime
 | Remove someone from an instance, at once | `ar member remove it bob`. The instance restarts, so nothing they left running goes on. The others are back after about 10 seconds, but running agent tasks are interrupted. Add `--no-restart` if someone just changes teams. |
 | Lock someone out everywhere | `ar user disable bob`. Restarts their running instances too, unless you add `--no-restart`. |
 | Set a new password | `ar user passwd bob` |
+| Change a display name | `ar user rename bob "Bob B"`. For a company account, the next login replaces it with the provider's name. |
+| Delete a person | `ar user delete bob`. Removes the account and memberships and restarts their instances like `disable`. Instances and files stay. Someone who may still log in at the provider comes back as a new account: disable them instead. |
 | Rename an instance (the ID and address stay) | `ar instance rename it "IT Department"` |
 | Keep an instance running (it also starts again after a stop or crash) | `ar instance keep-running it on` |
 | See which instances run | `ar instance list` |

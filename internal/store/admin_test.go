@@ -106,3 +106,54 @@ func TestUpgradeFromCompanyLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeleteUser(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "db"))
+	cy := login(t, s, "1", false, "cy")
+	must(t, s.CreateInstance("it", "", false))
+	must(t, s.AddMember("it", cy.Name, true))
+	portal, err := s.NewSession(cy.ID)
+	must(t, err)
+	must(t, s.SetRefresh(portal, []byte("sealed")))
+	ticket, err := s.NewTicket(portal, "it")
+	must(t, err)
+	_, _, ok, err := s.Redeem(ticket, "it")
+	must(t, err)
+	if !ok {
+		t.Fatal("not let in")
+	}
+	_, err = s.NewTicket(portal, "it")
+	must(t, err)
+
+	must(t, s.SetPlatformAdmin("cy", true))
+	if _, err := s.DeleteUser("cy", true); err == nil {
+		t.Fatal("deleted a platform admin")
+	}
+	must(t, s.SetPlatformAdmin("cy", false))
+	jobs, err := s.DeleteUser("CY", false)
+	must(t, err)
+	if len(jobs) != 0 {
+		t.Fatal(jobs)
+	}
+	for _, table := range []string{"users", "identities", "sessions", "tickets", "refresh_tokens", "members", "jobs"} {
+		var n int
+		must(t, s.db.QueryRow(`SELECT count(*) FROM `+table).Scan(&n))
+		if n != 0 {
+			t.Error(table, n)
+		}
+	}
+	must(t, s.HasInstance("it"))
+	if _, err := s.DeleteUser("cy", true); err == nil {
+		t.Fatal("no such user")
+	}
+	// The next company login makes a new account with nothing of the old one's.
+	again := login(t, s, "1", false, "cy")
+	if theirs, err := s.InstancesOf(again.ID); err != nil || again.ID == cy.ID || again.Name != "cy" || len(theirs) != 0 {
+		t.Fatal(again, theirs, err)
+	}
+	entries, err := s.AuditEntries("cy", "", 0, 100)
+	must(t, err)
+	if len(entries) < 4 || entries[0].ActorGone || !entries[len(entries)-1].ActorGone {
+		t.Fatal(entries)
+	}
+}

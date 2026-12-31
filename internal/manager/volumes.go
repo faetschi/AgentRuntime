@@ -143,7 +143,9 @@ func (d *discards) write(names []string) error {
 // Each new volume gets a name none had before: Docker puts no limit on a volume with the name of a limited one it had
 // since it started. No instance ID has two dashes in a row, so a home is never named like another instance's.
 // It is random, as two may be made in one tick of the clock. A /tmp has the time in it: the newest one counts.
-func newHome(id string) string { return managerapi.VolumeName(id) + "--" + strings.ToLower(rand.Text()) }
+func newHome(id string) string {
+	return managerapi.VolumeName(id) + "--" + strings.ToLower(rand.Text())
+}
 func newTmp(id string) string {
 	return managerapi.TmpVolumeName(id) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
