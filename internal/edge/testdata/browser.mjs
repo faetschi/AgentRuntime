@@ -211,6 +211,12 @@ try {
 
 	ok("times are local", await js(`(() => { const t = document.querySelector("#jobs time"); return t.title === new Date(t.dateTime).toLocaleString("sv") + " your time"; })()`));
 
+	await open("/admin/people/tom");
+	await fill(search, "leg");
+	await enter();
+	ok("instances are found the same way", await js(`${q(search)}.value === "Legal department" && ${q("input[type=hidden][name=instance]")}.value === "legal"`));
+	await open("/admin/instances/legal");
+
 	// An action that takes a while.
 	await click(".do a[href$=backup]");
 	await until("the question", `!!document.querySelector("dialog[open]")`);
