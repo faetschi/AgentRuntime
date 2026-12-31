@@ -377,12 +377,12 @@ func TestDiskOnAdminPages(t *testing.T) {
 	v.view(ann, "/admin/instances", 200) // starts measuring and does not wait
 	eventually(t, func() bool { return strings.Contains(v.view(ann, "/admin/instances", 200), "3.0 GB") })
 	for _, page := range []string{v.view(ann, "/admin/instances", 200), v.view(ann, "/admin/instances/it", 200)} {
-		for _, want := range []string{"3.0 GB in too many files (limit 2621440)", "20.0 GB", "not enforced", "measured just now"} {
+		for _, want := range []string{"3.0 GB in too many files (limit 2621440)", "of 20 GB", "not enforced", "measured just now"} {
 			if !strings.Contains(page, want) {
 				t.Error("missing", want, page)
 			}
 		}
-		if !regexp.MustCompile(`Temporary files \(/tmp\)</dt><dd>unknown|\+ unknown temporary`).MatchString(page) {
+		if !regexp.MustCompile(`Temporary files</span><span class="num"><strong>unknown|\+ unknown temporary`).MatchString(page) {
 			t.Error("does not say that /tmp is unknown", page)
 		}
 		if strings.Contains(page, "unknown (") {

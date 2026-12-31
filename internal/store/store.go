@@ -162,12 +162,17 @@ func one(res sql.Result, err error, missing string) error {
 	return nil
 }
 
+const (
+	MinPassword = 12 // characters
+	MaxPassword = 72 // bytes, all that bcrypt looks at
+)
+
 func hashPassword(password string) ([]byte, error) {
-	if utf8.RuneCountInString(password) < 12 {
-		return nil, errors.New("the password needs at least 12 characters")
+	if utf8.RuneCountInString(password) < MinPassword {
+		return nil, fmt.Errorf("the password needs at least %d characters", MinPassword)
 	}
-	if len(password) > 72 {
-		return nil, errors.New("the password may have at most 72 bytes")
+	if len(password) > MaxPassword {
+		return nil, fmt.Errorf("the password may have at most %d bytes", MaxPassword)
 	}
 	return bcrypt.GenerateFromPassword([]byte(password), passwordCost)
 }
@@ -180,12 +185,41 @@ func userID(tx *sql.Tx, name string) (id string, err error) {
 	return id, err
 }
 
+// CheckUserName says what is wrong with a user name.
+func CheckUserName(name string) error {
+	name = strings.ToLower(name)
+	switch {
+	case userName.MatchString(name):
+		return nil
+	case name == "":
+		return errors.New("a user name is missing")
+	case strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789._@+-") != "":
+		return errors.New("a user name has only letters without accents, digits and . _ @ + -")
+	case len(name) > 64:
+		return fmt.Errorf("a user name has at most 64 characters, not %d", len(name))
+	}
+	return errors.New("a user name starts with a letter or digit")
+}
+
+// CheckName is the name people see of an instance or a person, tidied, or what is wrong with it. Empty is fine here.
+func CheckName(name string) (string, error) {
+	name = tidy(name)
+	if n := utf8.RuneCountInString(name); n > maxName {
+		return "", fmt.Errorf("a name has at most %d characters, not %d", maxName, n)
+	}
+	return name, nil
+}
+
 func (s *Store) AddUser(name, display, password string) error {
 	name = strings.ToLower(name)
-	if !userName.MatchString(name) {
-		return errors.New("a user name has 1 to 64 of a-z 0-9 . _ @ + - and starts with a letter or digit")
+	if err := CheckUserName(name); err != nil {
+		return err
 	}
-	display = cmp.Or(cleanDisplay(display), name)
+	display, err := CheckName(display)
+	if err != nil {
+		return err
+	}
+	display = cmp.Or(display, name)
 	hash, err := hashPassword(password)
 	if err != nil {
 		return err
@@ -244,7 +278,11 @@ func (s *Store) SetDisabled(name string, disabled bool) error {
 // RenameUser changes the name people see. The user name stays.
 func (s *Store) RenameUser(name, display string) error {
 	name = strings.ToLower(name) // the audit log has names as they are stored
-	if display = cleanDisplay(display); display == "" {
+	display, err := CheckName(display)
+	if err != nil {
+		return err
+	}
+	if display == "" {
 		return errors.New("give the person a display name")
 	}
 	return s.change("user rename", name, func(tx *sql.Tx) error {
@@ -363,7 +401,11 @@ var ErrUsedID = errors.New("its data and backups may still exist and would be op
 
 // RenameInstance changes the name people see. The ID stays.
 func (s *Store) RenameInstance(id, name string) error {
-	if name = cleanDisplay(name); name == "" {
+	name, err := CheckName(name)
+	if err != nil {
+		return err
+	}
+	if name == "" {
 		return errors.New("give the instance a name")
 	}
 	return s.change("instance rename", id, func(tx *sql.Tx) error {
@@ -374,10 +416,14 @@ func (s *Store) RenameInstance(id, name string) error {
 
 // CreateInstance refuses the ID of a deleted instance unless reuse is set, as its volume and backups are still there.
 func (s *Store) CreateInstance(id, name string, reuse bool) error {
-	if !keys.ValidInstanceID(id) {
-		return errors.New("an instance ID has 1 to 30 of a-z 0-9 -, starts with a letter, does not end with - and has no --")
+	if err := keys.CheckInstanceID(id); err != nil {
+		return err
 	}
-	name = cmp.Or(cleanDisplay(name), id)
+	name, err := CheckName(name)
+	if err != nil {
+		return err
+	}
+	name = cmp.Or(name, id)
 	if deleted, err := s.WasDeleted(id); err != nil {
 		return err
 	} else if deleted && !reuse {
@@ -386,6 +432,23 @@ func (s *Store) CreateInstance(id, name string, reuse bool) error {
 	return s.change("instance create", id, func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT OR IGNORE INTO instances (id, name) VALUES (?, ?)`, id, name)
 		return one(res, err, fmt.Sprintf("instance %q already exists", id))
+	})
+}
+
+// FreeInstanceID makes an ID from a name that no instance has or had, or "" if the name has nothing to make it from.
+func (s *Store) FreeInstanceID(name string) (string, error) {
+	name = fold.Replace(strings.ToLower(tidy(name)))
+	if !strings.ContainsAny(name, "abcdefghijklmnopqrstuvwxyz0123456789") {
+		return "", nil
+	}
+	return free(instanceIDFrom(strings.ReplaceAll(name, "@", "-")), 30, func(id string) (bool, error) {
+		var missing NoInstance
+		if err := s.HasInstance(id); err == nil {
+			return true, nil
+		} else if !errors.As(err, &missing) {
+			return false, err
+		}
+		return s.WasDeleted(id)
 	})
 }
 

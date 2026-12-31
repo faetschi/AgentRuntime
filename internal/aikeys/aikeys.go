@@ -159,6 +159,23 @@ func (s Store) of(f file, instance string) (name string, k Key, ok bool) {
 
 var validName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 
+// CheckName says what is wrong with the name of a key.
+func CheckName(name string) error {
+	switch {
+	case name == Default || name == None:
+		return fmt.Errorf("the name %s is taken: it has a meaning of its own", name)
+	case validName.MatchString(name):
+		return nil
+	case name == "":
+		return errors.New("a key needs a name")
+	case strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "":
+		return errors.New("a key name has only a-z, 0-9 and -")
+	case len(name) > 40:
+		return fmt.Errorf("a key name has at most 40 characters, not %d", len(name))
+	}
+	return errors.New("a key name starts and ends with a letter or digit")
+}
+
 // Set adds a key or replaces it for every instance that uses it.
 func (s Store) Set(name string, k Key) error {
 	if err := Valid(name, k); err != nil {
@@ -185,8 +202,8 @@ func (s Store) Save(name string, k Key, replace bool) error {
 
 // Valid checks a new key. Its errors never quote what was given: someone may type a key into the wrong field.
 func Valid(name string, k Key) error {
-	if !validName.MatchString(name) || name == Default || name == None {
-		return errors.New("a key name has 1 to 40 of a-z 0-9 -, starts and ends with a letter or digit, and is not default or none")
+	if err := CheckName(name); err != nil {
+		return err
 	}
 	if !slices.Contains(Providers, k.Provider) {
 		return errors.New("the provider is opencode, opencode-go, anthropic or gateway")

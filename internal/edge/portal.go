@@ -19,7 +19,7 @@ var _ = template.Must(pages.Parse(`
 {{define "login"}}{{template "gate" "Log in"}}
 <h1>Log in</h1>
 <p class="lead">Your company's workspaces for people and AI agents.</p>
-{{template "alert" .Error}}
+{{template "err" .Error}}
 {{if .Company}}<a class="button" href="/oidc/login">Log in with your company account</a>{{end}}
 {{if .Local}}{{if .Company}}<h2>Or with a password</h2>
 <p class="lead">Only for accounts your administrator made here.</p>{{end}}
@@ -76,7 +76,8 @@ func fail(w http.ResponseWriter, err error) {
 func (e *edge) portalHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", e.home)
-	mux.HandleFunc("GET "+stylePath, serveStyle)
+	mux.HandleFunc("GET "+stylePath, serve("text/css", style))
+	mux.HandleFunc("GET "+scriptPath, serve("text/javascript", script))
 	mux.HandleFunc("POST /login", e.login)
 	if e.sso != nil {
 		mux.HandleFunc("GET /oidc/login", e.startCompanyLogin)
@@ -111,9 +112,11 @@ func (e *edge) portalHandler() http.Handler {
 	})
 }
 
-func serveStyle(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	io.WriteString(w, style)
+func serve(kind, text string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", kind+"; charset=utf-8")
+		io.WriteString(w, text)
+	}
 }
 
 // csp is the portal's policy. Opening an instance posts a form to its host, which form-action must allow.

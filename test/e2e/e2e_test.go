@@ -786,14 +786,14 @@ func TestStack(t *testing.T) {
 			t.Fatalf("before being an admin: %d", status)
 		}
 		admin(t, "", "user", "admin", "root", "on")
-		if status, body := page("/admin"); status != 200 || !strings.Contains(body, "at most 20") {
+		if status, body := page("/admin"); status != 200 || !strings.Contains(body, "of 20 places") {
 			t.Fatalf("overview: %d %s", status, body)
 		}
 		post("/admin/people", url.Values{"name": {"dora"}, "password": {pass}, "again": {pass}})
 		post("/admin/instances", url.Values{"id": {"ops"}, "name": {"Operations"}})
 		post("/admin/instances/ops/members", url.Values{"user": {"dora"}, "role": {"member"}})
 		post("/admin/instances/ops/key", url.Values{"key": {"team"}})
-		if _, body := page("/admin/instances/ops"); !strings.Contains(body, "Uses: team") {
+		if _, body := page("/admin/instances/ops"); !strings.Contains(body, `<option value="team" selected`) {
 			t.Error("the key is not shown:", body)
 		}
 		if _, body := page("/admin/keys"); !strings.Contains(body, "team") || strings.Contains(body, "real-team-key") {
