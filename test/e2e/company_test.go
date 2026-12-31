@@ -65,6 +65,19 @@ func (p *person) companyLogin(name string) string {
 	return p.home()
 }
 
+// edgeLog returns a reader of only what edge writes from now on, so an older line can't satisfy a step.
+func edgeLog() func() string {
+	read := func() string {
+		log, _ := docker("", "logs", "agentruntime-edge")
+		return log
+	}
+	before := len(read())
+	return func() string {
+		log := read()
+		return log[min(before, len(log)):]
+	}
+}
+
 // testCompanyLogin gives edge the company login of a real Keycloak, which it reaches through the company proxy and
 // trusts by the authority in deploy/ca. Run last: it ends with password login turned off and Keycloak stopped.
 func testCompanyLogin(t *testing.T, pi func(id, token, want string) (string, error)) {
@@ -101,8 +114,12 @@ func testCompanyLogin(t *testing.T, pi func(id, token, want string) (string, err
 
 	// The local bob has an instance. The company's bob must not get at it.
 	admin(t, "", "member", "add", "it", "bob")
+	// Only now, so a failed image download or a taken port stops this part alone.
+	if out, err := compose("up", "-d", "--wait", "keycloak"); err != nil {
+		t.Fatal(out)
+	}
 	settings("")
-	eventually(t, 2*time.Minute, "Keycloak is up", func() bool {
+	eventually(t, 3*time.Minute, "Keycloak is up", func() bool {
 		res, _ := newPerson(t).do("GET", origin(domain)+"/oidc/login", "", "", "")
 		return res.StatusCode == 303
 	})
@@ -142,12 +159,17 @@ func testCompanyLogin(t *testing.T, pi func(id, token, want string) (string, err
 		if !strings.Contains(answer, "error=access_denied") {
 			t.Error("Keycloak did not cancel")
 		}
+		since := edgeLog()
 		refused("cancelled", quitter, answer)
+		eventually(t, 5*time.Second, "edge saw the cancellation", func() bool { return strings.Contains(since(), "the provider answered access_denied") })
 
 		tess := newPerson(t)
 		answer, _ = tess.atKeycloak(account("tess"))
 		portal, _ := url.Parse(origin(domain) + "/")
 		started := tess.jar.Cookies(portal)
+		if len(started) != 1 || !strings.HasPrefix(started[0].Name, "__Host-agentruntime-login-") {
+			t.Fatal("not one login cookie:", started)
+		}
 		refused("another browser's answer", newPerson(t), answer)
 		wrong, _ := url.Parse(answer)
 		q := wrong.Query()
@@ -160,10 +182,16 @@ func testCompanyLogin(t *testing.T, pi func(id, token, want string) (string, err
 		// With the login's cookie back in place, it is Keycloak that refuses the used code.
 		thief := newPerson(t)
 		thief.jar.SetCookies(portal, started)
+		since = edgeLog()
 		refused("replayed", thief, answer)
+		eventually(t, 5*time.Second, "edge asked Keycloak", func() bool { return strings.Contains(since(), "code exchange: the token endpoint answered") })
 	})
 
 	settings("AGENTRUNTIME_PERSONAL_INSTANCES=on\n")
+	// Only a first login makes an instance, and bob's was before.
+	if page := newPerson(t).companyLogin("bob"); !strings.Contains(page, hello+"Bob Company") || openInstance.MatchString(page) {
+		t.Error("after personal instances were switched on, bob sees:", page)
+	}
 	eve := newPerson(t)
 	var own string
 	for _, browser := range []*person{eve, newPerson(t)} {
@@ -196,8 +224,8 @@ func testCompanyLogin(t *testing.T, pi func(id, token, want string) (string, err
 			t.Fatalf("before the check: %d", s)
 		}
 		checkNow()
-		// Pi Roam itself drops this simple client only after about half a minute.
-		eventually(t, 20*time.Second, "eve is cut off", func() bool { return isClosed(closed) })
+		// edge checks every 15s. Pi Roam itself drops this simple client only after about half a minute.
+		eventually(t, 25*time.Second, "eve is cut off", func() bool { return isClosed(closed) })
 		if s, _, _ := eve.live(own, token, origin(own+"."+domain)); s != 401 {
 			t.Errorf("eve's connection again: %d", s)
 		}
@@ -217,11 +245,9 @@ func testCompanyLogin(t *testing.T, pi func(id, token, want string) (string, err
 		if out, err := compose("stop", "keycloak"); err != nil {
 			t.Fatal(out)
 		}
+		since := edgeLog()
 		checkNow()
-		eventually(t, 30*time.Second, "edge tried to check", func() bool {
-			log, _ := docker("", "logs", "agentruntime-edge")
-			return strings.Contains(log, "can't check a company session")
-		})
+		eventually(t, 30*time.Second, "edge tried to check", func() bool { return strings.Contains(since(), "can't check a company session") })
 		if !strings.Contains(bob.home(), hello) {
 			t.Error("bob was logged out")
 		}

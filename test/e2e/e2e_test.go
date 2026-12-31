@@ -62,7 +62,7 @@ var envFile string
 func cleanup() {
 	os.Remove(caFile)
 	// The services first, or they start a keep-running instance again.
-	compose("down", "-v", "--remove-orphans")
+	compose("--profile", "company", "down", "-v", "--remove-orphans") // without it, down leaves Keycloak
 	for _, id := range instances {
 		docker("", "rm", "-f", "ar-i-"+id)
 	}
@@ -138,6 +138,11 @@ func TestMain(m *testing.M) {
 			fmt.Printf("volume ar-v-%s already exists on this machine; not touching it\n", id)
 			os.Exit(1)
 		}
+	}
+	// eve's personal instance has a random end.
+	if out, _ := docker("", "volume", "ls", "-q", "--filter", "name=ar-v-eve-"); out != "" {
+		fmt.Printf("volume %s already exists on this machine; not touching it\n", out)
+		os.Exit(1)
 	}
 	dir, err := os.MkdirTemp("", "ar-e2e")
 	if err != nil {
