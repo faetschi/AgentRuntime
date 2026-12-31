@@ -42,21 +42,23 @@ type data map[string]any
 
 // What a redirect may say was done. Only these, so a link can't put words on the page.
 var done = map[string]string{
-	"created":  "Created.",
-	"saved":    "Saved.",
-	"added":    "Added.",
-	"removed":  "Removed.",
-	"released": "Key assignment released.",
-	"restarts": "Disabled. Their running instances are restarting, see each instance.",
-	"enabled":  "Enabled.",
-	"disabled": "Disabled.",
-	"password": "New password set. They are logged out.",
-	"started":  "Started. It goes on if you close this page.",
-	"assigned": "Key assigned.",
-	"reopen":   "Key assigned. If the instance is running, stop it and open it again, so it shows the right models.",
+	"created":          "Created.",
+	"saved":            "Saved.",
+	"added":            "Added.",
+	"removed":          "Removed.",
+	"released":         "Key assignment released.",
+	"restarts":         "Disabled. Their running instances are restarting, see each instance.",
+	"enabled":          "Enabled.",
+	"disabled":         "Disabled.",
+	"password":         "New password set. They are logged out.",
+	"deleted":          "Deleted.",
+	"deleted-restarts": "Deleted. Their running instances are restarting, see each instance.",
+	"started":          "Started. It goes on if you close this page.",
+	"assigned":         "Key assigned.",
+	"reopen":           "Key assigned. If the instance is running, stop it and open it again, so it shows the right models.",
 
 	"replaced":   "Key replaced. If you changed the provider or what it may use, stop its running instances and open them again.",
-	"keydeleted": "Key deleted. Instances that used it have no company key now. Assign another one, or let an admin of the instance add a plan in it. Then stop the running ones and open them again.",
+	"keydeleted": "Key deleted. Instances that used it have no company key now. Assign another one, or let an Admin of the instance add a plan in it. Then stop the running ones and open them again.",
 }
 
 // adminHandler serves /admin. Anyone but an enabled platform admin, checked on every request, sees an unknown page.
@@ -77,6 +79,9 @@ func (e *edge) adminHandler() http.Handler {
 	handle("GET /admin/people/{name}/disable", (*admin).confirmDisable)
 	handle("POST /admin/people/{name}/disable", (*admin).disable)
 	handle("POST /admin/people/{name}/enable", (*admin).enable)
+	handle("POST /admin/people/{name}/rename", (*admin).renamePerson)
+	handle("GET /admin/people/{name}/delete", func(a *admin) { a.confirmDeletePerson(http.StatusOK, "") })
+	handle("POST /admin/people/{name}/delete", (*admin).deletePerson)
 	handle("POST /admin/people/{name}/password", (*admin).password)
 	handle("POST /admin/people/{name}/instances", (*admin).join)
 	handle("GET /admin/instances", (*admin).instanceList)
@@ -328,7 +333,7 @@ func lockouts(all []store.Membership, user, instance string) (warnings []string)
 		case members == 0:
 			warnings = append(warnings, "Nobody else can open the instance "+m.Instance+".")
 		case m.Admin && admins == 0:
-			warnings = append(warnings, "The instance "+m.Instance+" will have no instance admin.")
+			warnings = append(warnings, "The instance "+m.Instance+" will have no Admin.")
 		}
 	}
 	return warnings
@@ -671,7 +676,7 @@ func (a *admin) setMember() {
 		!slices.ContainsFunc(all, func(m store.Membership) bool { return m.Instance == id && m.User != user && m.Admin && !m.Disabled })
 	if !makeAdmin && lastAdmin && a.r.PostFormValue("confirm") == "" {
 		a.page(http.StatusOK, "demote", data{"ID": id, "User": user,
-			"Warnings": []string{"The instance " + id + " will have no instance admin."}})
+			"Warnings": []string{"The instance " + id + " will have no Admin."}})
 		return
 	}
 	if err := a.db.AddMember(id, user, makeAdmin); err != nil {

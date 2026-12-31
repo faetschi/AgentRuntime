@@ -44,7 +44,7 @@ var _ = template.Must(pages.Parse(`
 <dl class="after">
 <div><dt>Ends</dt><dd>The key is deleted here. It stays valid at the provider until you revoke it there.</dd></div>
 {{if .Key.Instances}}<div><dt>In use by</dt><dd>{{range .Key.Instances}}<a href="/admin/instances/{{.}}">{{with index $.Known .}}{{.}}{{else}}{{.}} (no such instance){{end}}</a> {{end}}<input type="hidden" name="users" value="{{.Users}}"></dd></div>
-<div><dt>They get</dt><dd>No company key (none). Their AI stops at once, until you assign another key or an admin of the instance adds a plan in it. Then stop the running ones and open them again. They don't get the default key by themselves, as that could cost money.</dd></div>{{end}}
+<div><dt>They get</dt><dd>No company key (none). Their AI stops at once, until you assign another key or an Admin of the instance adds a plan in it. Then stop the running ones and open them again. They don't get the default key by themselves, as that could cost money.</dd></div>{{end}}
 </dl>
 {{template "buttons" ((buttons "Delete key" "/admin/keys").Danger)}}
 </form>{{end}}

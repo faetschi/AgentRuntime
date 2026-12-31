@@ -146,7 +146,7 @@ const uiParts = `
 {{define "empty"}}<p class="empty"><strong>{{.Title}}</strong> {{if .First.Href}}<a href="{{.First.Href}}">{{.First.Text}}</a> {{end}}{{.Text}}</p>{{end}}
 
 {{define "check"}}<label class="check"><input type="checkbox" name="{{.Name}}" value="1"{{if .Checked}} checked{{end}}{{with .Help}} aria-describedby="{{.}}"{{end}}> {{.Text}}</label>{{end}}
-{{define "roles"}}<option value="member">member</option><option value="admin">instance admin</option>{{end}}
+{{define "roles"}}<option value="member">User</option><option value="admin">Admin</option>{{end}}
 {{define "keyoptions"}}<option value="default">default</option><option value="none"{{if eq .Current "none"}} selected{{end}}>none (own plan)</option>
 {{range .Keys}}{{if ne .Name "none"}}<option value="{{.Name}}"{{if eq .Name $.Current}} selected{{end}}>{{.Name}} ({{.Provider}})</option>{{end}}{{end}}{{end}}
 
