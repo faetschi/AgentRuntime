@@ -309,7 +309,9 @@ try {
 			if (e.matches("a, button, summary, input:not([type=hidden]), select, textarea")) {
 				if (!(e.getAttribute("aria-label") || e.textContent.trim() || e.labels?.length)) out.push("no name: " + e.outerHTML.slice(0, 90));
 				const t = (e.closest("label") ?? e).getBoundingClientRect();
-				if (phone && !e.matches(".chip, .skip, p:not(.crumb, .hint, .links, .buttons, .end, .pages) > a, li > span > a, #latest li a, .audit a") && t.height < 43.5) out.push("small " + Math.round(t.width) + "x" + Math.round(t.height) + " " + e.tagName + "." + e.className + " " + e.textContent.trim().slice(0, 30));
+				// Some targets are larger than they look: what is 21 px above and below the middle?
+				const hit = by => { e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.x + Math.min(r.width / 2, 20), r.y + r.height / 2 + by)); };
+				if (phone && !e.matches(".skip, p:not(.crumb, .hint, .links, .buttons, .end, .pages) > a, li > span > a, #latest li a, .audit a") && t.height < 43.5 && !(hit(-21) && hit(21))) out.push("small " + Math.round(t.width) + "x" + Math.round(t.height) + " " + e.tagName + "." + e.className + " " + e.textContent.trim().slice(0, 30));
 			}
 		}
 		return [...new Set(out)];
@@ -371,7 +373,7 @@ try {
 	await fill(".rename textarea", "W".repeat(80));
 	await enter();
 	await until("Saved", `${q(".rename .sign")}.textContent === "Saved"`);
-	for (const width of [390, 1440]) for (const path of ["", "/instances", "/instances/legal", "/instances/legal/stop", "/keys", "/keys/legal-team", "/people", "/people/mia", "/audit"]) {
+	for (const width of [320, 390, 768, 1024, 1440]) for (const path of ["", "/instances", "/instances/legal", "/instances/legal/stop", "/keys", "/keys/legal-team", "/people", "/people/mia", "/audit"]) {
 		await page("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
 		await open("/admin" + path);
 		const wide = (await js(look + "(false)")).filter(w => w.startsWith("scrolls"));

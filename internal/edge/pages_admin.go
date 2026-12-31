@@ -19,7 +19,7 @@ var _ = template.Must(pages.Parse(`
 <li class="{{.Level}}">{{if eq .Level "hint"}}{{icon "user-plus"}}{{else if eq .Level "warn"}}{{icon "triangle-alert"}}{{else}}{{icon "circle-alert"}}{{end}}<div><strong>{{.Title}}</strong>
 {{with .Links}}<p class="links">{{range .}}{{template "piece" .}} {{end}}</p>{{end}}
 {{with .More}}<details class="more"><summary>{{len .}} more</summary><p class="links">{{range .}}{{template "piece" .}} {{end}}</p></details>{{end}}
-<details class="more"><summary>What to do</summary><p>{{.Text}}{{with .Run}} <code>{{.}}</code>{{end}}</p></details></div></li>{{end}}
+<details class="more advice"><summary>What to do</summary><p>{{.Text}}{{with .Run}} <code>{{.}}</code>{{end}}</p></details></div></li>{{end}}
 </ul>{{end}}{{template "panelEnd"}}
 
 {{if or .Instances .Running}}{{template "panel" (panel "health" "Health")}}
@@ -62,7 +62,7 @@ var _ = template.Must(pages.Parse(`
 {{template "heading" ((heading "People").Action "user-plus" "/admin/new-person" "New person")}}
 {{template "done" .Done}}
 <form method="get" action="/admin/people" role="search" class="tools">{{template "finder" ((finder "q" "Search people" "").Is .Q)}}<button class="quiet nojs">Search</button>{{if .Q}} <a href="/admin/people">Show everyone</a>{{end}}</form>
-{{if .Rows}}<div class="plate table"><table>
+{{if .Rows}}<div class="plate table"><table class="people">
 <thead><tr><th scope="col">Name</th><th scope="col">Instances</th><th scope="col">Login</th><th scope="col">Access</th><th scope="col"><span class="hidden">More</span></th></tr></thead>
 <tbody>{{range .Rows}}<tr>
 <td data-label="Name" class="name"><a href="/admin/people/{{.Name}}">{{.Display}}</a>{{if .Admin}} <span class="tag">{{icon "shield"}}Platform admin</span>{{end}}<small>{{.Name}}</small></td>
