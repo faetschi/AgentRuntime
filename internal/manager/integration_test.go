@@ -86,33 +86,40 @@ func TestIntegration(t *testing.T) {
 			pool: netip.MustParsePrefix("10.231.77.0/24"),
 		},
 	}
+	m.discards.path = filepath.Join(t.TempDir(), "discards.json")
 	ids := []string{run + "-a", run + "-b", run + "-c"}
 	a, b, c := ids[0], ids[1], ids[2]
-	// goes waits until a volume of temporary files is removed, which nothing else waits for.
+	// goes waits until a volume is removed, which nothing else waits for.
 	goes := func(name string) {
 		t.Helper()
-		for range 60 {
+		for range 120 {
 			if _, err := docker.VolumeInspect(ctx, name, client.VolumeInspectOptions{}); err != nil {
 				return
 			}
 			time.Sleep(500 * time.Millisecond)
 		}
-		t.Error("the old /tmp volume is left: ", name)
+		t.Error("an old volume is left: ", name)
+	}
+	homeOf := func(id string) string {
+		t.Helper()
+		home, err := m.home(ctx, id)
+		if err != nil || home == "" {
+			t.Fatalf("home of %s: %q %v", id, home, err)
+		}
+		return home
 	}
 	t.Cleanup(func() {
 		for _, id := range ids {
 			if err := m.remove(ctx, id); err != nil {
 				t.Errorf("cleanup %s: %v", id, err)
 			}
-			tmp, _ := m.tmpVolumes(ctx, id)
-			for _, v := range tmp {
+			volumes, _ := m.instanceVolumes(ctx, id)
+			for _, v := range volumes {
+				if !m.discards.has(v.Name) && !isTmp(id, v) {
+					docker.VolumeRemove(ctx, v.Name, client.VolumeRemoveOptions{})
+				}
 				goes(v.Name)
 			}
-			left, _ := m.helpers(ctx, labelInstance+"="+id)
-			for _, h := range left {
-				docker.ContainerRemove(ctx, h.ID, client.ContainerRemoveOptions{Force: true})
-			}
-			docker.VolumeRemove(ctx, managerapi.VolumeName(id), client.VolumeRemoveOptions{})
 		}
 		for _, name := range []string{m.edge, m.egress} {
 			docker.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true})
@@ -254,7 +261,7 @@ func TestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	sh(an, "mkdir hidden && head -c 5000000 /dev/urandom > hidden/f && ln hidden/f hidden/g && chmod 000 hidden; head -c 3000000 /dev/urandom > /tmp/big")
-	home, err := docker.VolumeInspect(ctx, managerapi.VolumeName(a), client.VolumeInspectOptions{})
+	home, err := docker.VolumeInspect(ctx, homeOf(a), client.VolumeInspectOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +504,7 @@ func TestIntegration(t *testing.T) {
 	// backup and restore
 	owners := `find . -mindepth 1 \( -path ./d -o -path './d/*' -o -name link -o -name workers -o -name rootfile \) -exec stat -c '%n %u %g %a' {} + | sort`
 	// a file of another owner, to prove owners survive
-	if err := m.helper(ctx, a, restoring, `echo r > /data/rootfile && chown 0:5 /data/rootfile && chmod 640 /data/rootfile`, "x"); err != nil {
+	if _, err := m.helper(ctx, homeOf(a), false, `echo r > /data/rootfile && chown 0:5 /data/rootfile && chmod 640 /data/rootfile`); err != nil {
 		t.Fatal(err)
 	}
 	before := sh(an, owners)
@@ -543,95 +550,29 @@ func TestIntegration(t *testing.T) {
 	if s, _ := api.Status(ctx, a); s.State != managerapi.Running {
 		t.Errorf("not running again after a failed backup: %+v", s)
 	}
+	// what tar would save but could not unpack is refused, not saved
+	deep := func(folders int) error {
+		sh(an, fmt.Sprintf(`node -e 'process.chdir("/home/pi"); const n = "n".repeat(200); for (let i = 0; i < %d; i++) { fs.mkdirSync(n); process.chdir(n) } fs.writeFileSync("f", "")'`, folders))
+		defer sh(an, "rm -rf nnn*")
+		_, err := api.Backup(ctx, a)
+		return err
+	}
+	if err := deep(20); err != nil { // 4021 bytes
+		t.Error("backup of long paths:", err)
+	}
+	if err := deep(21); !errors.As(err, &refused) || !strings.Contains(refused.Message, "4,093") || !strings.Contains(refused.Message, "nnn") {
+		t.Error("backup of paths too long for tar:", err)
+	}
+
 	sh(an, "rm -rf big d link workers rootfile; echo new > added")
+	old := homeOf(a)
 	if err := api.Restore(ctx, a, saved.File); err != nil {
 		t.Fatal(err)
-	}
-	// also on a filesystem that can't reserve space
-	if err := m.helper(ctx, a, restoring, "fallocate() { return 1; }\n"+restoreScript, saved.File); err != nil {
-		t.Error("restore without fallocate:", err)
 	}
 	if s, _ := api.Status(ctx, a); s.State != managerapi.Stopped {
 		t.Errorf("running after restore: %+v", s)
 	}
-	// A restore cut off at any point of the swap is finished by the next manager; cut off before, the data stays.
-	listing := func() string {
-		t.Helper()
-		var out exitError
-		if err := m.helper(ctx, a, saving, `cd /data && find . ! -name stale | sort | tr '\n' ' '; exit 7`, "x"); !errors.As(err, &out) || out.code != 7 {
-			t.Fatal(err)
-		}
-		return out.output
-	}
-	leftOver := func(n int) []container.Summary {
-		t.Helper()
-		left, err := m.helpers(ctx, labelInstance+"="+a)
-		if err != nil || len(left) != n {
-			t.Fatalf("helpers left: %d, want %d; %v", len(left), n, err)
-		}
-		return left
-	}
-	complete := listing()
-	unpack, swap, _ := strings.Cut(restoreScript, "echo clearing")
-	lines := strings.SplitAfter("echo clearing"+swap, "\n")
-	for cut := range len(lines) + 1 {
-		script := unpack + "touch stale\n" + strings.Join(lines[:cut], "")
-		if strings.Count(script, "then\n") > strings.Count(script, "fi\n") {
-			script += ":\nfi\n"
-		}
-		if err := m.helper(ctx, a, restoring, script+"exit 9", saved.File); err == nil {
-			t.Fatal("the cut script succeeded")
-		}
-		m.finishAll(ctx, leftOver(1))
-		leftOver(0)
-		if got := listing(); got != complete {
-			t.Errorf("cut after line %d of the swap: %s\nwant %s", cut, got, complete)
-		}
-	}
-
-	// One that can't be finished keeps its own instance closed, also for the next manager, and no other.
-	if err := m.helper(ctx, a, restoring, unpack+lines[0]+`mkdir "$state.tmp"; exit 9`, saved.File); err == nil {
-		t.Fatal("the cut script succeeded")
-	}
-	halfway := func(why string, err error) {
-		t.Helper()
-		var no *managerapi.Error
-		if !errors.As(err, &no) || no.Code != managerapi.CodeRestore || no.Status != 503 {
-			t.Errorf("%s with a half restored instance: %v", why, err)
-		}
-		leftOver(1)
-	}
-	if use, err := api.Usage(ctx, a); err != nil || !use[a].Busy {
-		t.Errorf("a half restored instance is not busy: %+v %v", use, err)
-	}
-	for range 2 {
-		m.finishAll(ctx, leftOver(1))
-		_, err = api.Ensure(ctx, a)
-		halfway("start", err)
-		_, err = api.Backup(ctx, a)
-		halfway("backup", err)
-	}
-	m.image = "zt-no-such-image" // the helper can't even be made
-	_, err = api.Ensure(ctx, a)
-	halfway("start without the image", err)
-	m.image = image
-	if s, _ := api.Status(ctx, a); s.State != managerapi.Stopped {
-		t.Errorf("half restored and running: %+v", s)
-	}
-	ensure(b)
-	// what was in the way is gone
-	if err := m.helper(ctx, b, saving, `rmdir "/backup/.restore-$1.tmp"`, a); err != nil {
-		t.Fatal(err)
-	}
-	ensure(a)
-	leftOver(0)
-	if _, err := api.Stop(ctx, a); err != nil {
-		t.Fatal(err)
-	}
-	if got := listing(); got != complete {
-		t.Errorf("finished at the next start: %s\nwant %s", got, complete)
-	}
-
+	goes(old)
 	ensure(a)
 	if after := sh(an, owners); after != before || !strings.Contains(after, "./rootfile 0 5 640") {
 		t.Errorf("owners:\nbefore:\n%s\nafter:\n%s", before, after)
@@ -640,11 +581,11 @@ func TestIntegration(t *testing.T) {
 		t.Errorf("restored content: %q", got)
 	}
 
-	hostile(t, ctx, m, api, a, sh, ensure, listing)
+	hostile(t, ctx, m, api, a, sh, ensure, homeOf)
 
 	// a damaged or foreign backup changes nothing
 	broken := a + "-20200101T000000.000Z.tar.gz"
-	if err := m.helper(ctx, a, saving, `head -c 100 "/backup/`+saved.File+`" > "/backup/$1"`, broken); err != nil {
+	if _, err := m.helper(ctx, "", false, `head -c 100 "/backup/`+saved.File+`" > "/backup/$1"`, broken); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []string{broken, a + "-20200101T000001.000Z.tar.gz", b + "-20200101T000000.000Z.tar.gz", "../x"} {
@@ -731,250 +672,145 @@ func TestIntegration(t *testing.T) {
 		t.Errorf("second delete: %v", err)
 	}
 	goes(tmpC)
-	if _, err := docker.VolumeInspect(ctx, managerapi.VolumeName(c), client.VolumeInspectOptions{}); err != nil {
+	if _, err := docker.VolumeInspect(ctx, homeOf(c), client.VolumeInspectOptions{}); err != nil {
 		t.Errorf("volume gone: %v", err)
 	}
 	if _, err := docker.NetworkInspect(ctx, managerapi.NetworkName(c), client.NetworkInspectOptions{}); err == nil {
 		t.Error("network left behind")
 	}
 
-	// the guide's way out of a restore that can't be finished: delete the helper, the container and the data volume,
-	// which leaves the /tmp volume behind, and restore
+	// removing a volume by command: not one that is used, nor one that is not the instance's
 	ensure(b)
-	tmpB := tmpOf(bn)
 	kept, err := api.Backup(ctx, b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.helper(ctx, b, restoring, unpack+lines[0]+"exit 9", kept.File); err == nil {
-		t.Fatal("the cut script succeeded")
-	}
-	stuck, err := m.helpers(ctx, labelInstance+"="+b)
-	if err != nil || len(stuck) != 1 {
-		t.Fatal("no half restore:", len(stuck), err)
-	}
-	for _, name := range []string{bn, stuck[0].ID} {
-		if err := m.removeVolume(ctx, managerapi.VolumeName(b)); err == nil {
-			t.Fatal("removed a home that is used")
-		}
-		if _, err := docker.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true}); err != nil {
-			t.Fatal(err)
-		}
-		if c, err := m.inspect(ctx, bn); c != nil || err != nil {
-			t.Fatal("a refused removal keeps the instance closed:", err)
+	homeB, tmpB := homeOf(b), tmpOf(bn)
+	for _, name := range []string{homeB, homeOf(a), m.backupVolume} {
+		if err := api.RemoveVolume(ctx, b, name); err == nil {
+			t.Error("removed", name)
 		}
 	}
-	if err := m.removeVolume(ctx, managerapi.VolumeName(b)); err != nil {
+	// nobody waits for a home full of files, and the instance is usable at once: empty, or restored
+	sh(bn, "mkdir many && cd many && seq 200000 | xargs touch")
+	if err := api.Remove(ctx, b); err != nil {
 		t.Fatal(err)
+	}
+	if err := api.RemoveVolume(ctx, b, homeB); err != nil {
+		t.Fatal(err)
+	}
+	ensure(b)
+	if got := sh(bn, "ls -d many 2>/dev/null; true"); got != "" || homeOf(b) == homeB || tmpOf(bn) == tmpB {
+		t.Errorf("after the removal: %q", got)
 	}
 	if err := api.Restore(ctx, b, kept.File); err != nil {
 		t.Fatal(err)
 	}
 	ensure(b)
-	if tmpOf(bn) == tmpB {
-		t.Error("the new container has the old /tmp")
-	}
+	goes(homeB)
 	goes(tmpB)
 
-	// removing a volume by command: not one that is used, nor one that is no instance's
-	for _, name := range []string{managerapi.VolumeName(b), m.backupVolume} {
-		if err := m.removeVolume(ctx, name); err == nil {
-			t.Error("removed", name)
-		}
-	}
 	// what an earlier manager did not get to, and not the one in use
 	left := managerapi.TmpVolumeName(b) + "-0"
 	if err := m.createVolume(ctx, b, left); err != nil {
 		t.Fatal(err)
 	}
 	sh(bn, "touch /tmp/x")
-	for _, id := range []string{a, b} { // not dropLeftTmp: that would see to every instance on this Docker
-		old, err := m.leftTmp(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m.dropTmp(ctx, old)
-	}
-	if _, err := docker.VolumeInspect(ctx, left, client.VolumeInspectOptions{}); err == nil {
-		t.Error("the volume of an earlier manager is left")
-	}
+	m.tidy(ctx, b) // not takeOver: that would see to every instance on this Docker
+	goes(left)
 	if got := sh(bn, "ls /tmp"); !strings.Contains(got, "x") {
 		t.Errorf("the /tmp in use was emptied: %q", got)
 	}
 
-	// while a home is being removed nothing else gets at it, also when the command is cut off, until it is all gone
-	homeB := managerapi.VolumeName(b)
-	removing := func() (cutOff context.CancelFunc, result chan error) {
-		t.Helper()
-		sh(bn, "mkdir many && cd many && seq 200000 | xargs touch")
-		if _, err := api.Stop(ctx, b); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := docker.ContainerRemove(ctx, bn, client.ContainerRemoveOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		command, cutOff := context.WithCancel(ctx)
-		result = make(chan error, 1)
-		go func() { result <- m.removeVolume(command, homeB) }()
-		for range 600 {
-			if _, err := docker.ContainerPause(ctx, bn, client.ContainerPauseOptions{}); err == nil {
-				return cutOff, result // held halfway
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		t.Fatal("the emptying did not start")
-		return
-	}
-	closed := func() {
-		t.Helper()
-		_, ensureErr := api.Ensure(ctx, b)
-		_, backupErr := api.Backup(ctx, b)
-		for what, err := range map[string]error{
-			"start": ensureErr, "backup": backupErr, "restore": api.Restore(ctx, b, kept.File), "delete": api.Remove(ctx, b),
-			// as if it had looked for the container just before that was made
-			"helper": m.helper(ctx, b, restoring, "echo lost > /data/x", kept.File),
-		} {
-			var no *managerapi.Error
-			if !errors.As(err, &no) || no.Code != managerapi.CodeRemoval || no.Status != 503 {
-				t.Errorf("%s while the home is removed: %v", what, err)
-			}
-		}
-		if left, err := m.helpers(ctx, labelInstance+"="+b); err != nil || len(left) != 0 {
-			t.Error("a refused helper is left:", err)
-		}
-		if s, err := api.Status(ctx, b); err != nil || s.State != managerapi.Stopped {
-			t.Errorf("state while the home is removed: %+v %v", s, err)
-		}
-		if all, err := api.List(ctx); err != nil || all[b].State == managerapi.Running {
-			t.Errorf("listed while the home is removed: %+v %v", all[b], err)
-		}
-	}
-	reopened := func() {
-		t.Helper()
-		if c, err := m.inspect(ctx, bn); c != nil || err != nil {
-			t.Fatal("still closed:", err)
-		}
-		if err := api.Restore(ctx, b, kept.File); err != nil {
-			t.Fatal(err)
-		}
-		ensure(b)
-		if got := sh(bn, "ls -d many 2>/dev/null; echo new > new; sleep 2; cat new"); got != "new" {
-			t.Errorf("after the removal: %q", got)
-		}
-	}
-
-	cutOff, result := removing()
-	closed()
-	if err := m.removeVolume(ctx, homeB); err == nil {
-		t.Error("two removals at once")
-	}
-	m.repair(ctx)
-	if inspect(bn).Config.Labels[labelMeasure] != "" {
-		t.Error("the next manager would remove the container")
-	}
-	cutOff() // the manager is restarted, and the command with it
-	if err := <-result; err == nil {
-		t.Error("the command was cut off without an error")
-	}
-	closed()
-	if _, err := docker.ContainerUnpause(ctx, bn, client.ContainerUnpauseOptions{}); err != nil {
+	// what is left of backups that were cut off goes when a manager starts, and not what began since
+	now := time.Now().UTC()
+	unfinished := func(at time.Time) string { return b + "-" + at.Format(backupTime) + ".tar.gz.tmp" }
+	if _, err := m.helper(ctx, "", false, `cd /backup && touch "$1" "$2" .restore-x`, unfinished(now.Add(-time.Second)), unfinished(now.Add(time.Second))); err != nil {
 		t.Fatal(err)
 	}
-	cut, err := m.labelled(ctx, labelRemove)
-	if err != nil || len(cut) != 1 { // others' would be seen to as well
-		t.Fatal("removals:", len(cut), err)
-	}
-	m.finishRemovals(ctx, cut)
-	reopened()
-
-	// the container itself ends halfway, as when the server restarts
-	_, result = removing()
-	if _, err := docker.ContainerKill(ctx, bn, client.ContainerKillOptions{Signal: "KILL"}); err != nil {
+	if _, err := m.helper(ctx, "", false, unfinishedScript, now.Format(backupTime)); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-result; err == nil {
-		t.Error("half a removal without an error")
+	out, err := m.helper(ctx, "", false, `cd /backup && ls -A | grep -e tmp -e restore; ls | grep -c 'gz$'`)
+	if want := unfinished(now.Add(time.Second)) + "\n"; err != nil || !strings.HasPrefix(out, want) || strings.HasSuffix(out, "\n0\n") {
+		t.Errorf("left in the backup volume: %q %v", out, err)
 	}
-	closed()
-	if err := m.removeVolume(ctx, homeB); err != nil {
-		t.Fatal(err)
-	}
-	reopened()
 }
 
-// hostile is a home folder made to trap the root helpers: our own names as a FIFO, a link and a folder, planted state,
-// a huge sparse file and more files than one command line holds.
+// hostile is a home folder made to trap the root helpers: links into the backups, names that versions until 2026-12 used
+// there, a huge sparse file and more files than one command line holds.
 func hostile(t *testing.T, ctx context.Context, m *manager, api *managerapi.Client, a string,
-	sh func(string, string) string, ensure func(string) managerapi.Status, listing func() string) {
+	sh func(string, string) string, ensure func(string) managerapi.Status, homeOf func(string) string) {
 	an := managerapi.ContainerName(a)
-	const names = ".agentruntime-new .agentruntime-old .agentruntime-state .agentruntime-tmp"
+	ensure(a)
 	sh(an, `truncate -s 1T sparse && mkdir many && cd many && seq 3000 | sed "s/^/$(printf 'n%.0s' $(seq 200))/" | xargs touch`)
 	sh(an, `node -e "require('net').createServer().listen('socket',()=>process.exit(0))"; echo safe > victim; mkfifo fifo`)
-	// Links into the helper's view of the backups: following one would damage them.
-	if err := m.helper(ctx, a, restoring, `echo safe > /backup/victim`, "x"); err != nil {
+	sh(an, `ln -s /backup/victim .agentruntime-new; ln -s /backup .agentruntime-old; mkdir -p x/y && ln -s /backup/victim x/link && chmod 000 x`)
+	// Following a link would damage the backups.
+	if _, err := m.helper(ctx, "", false, `echo safe > /backup/victim`); err != nil {
 		t.Fatal(err)
 	}
-	for kind, plant := range map[string]string{
-		"fifo":   `mkfifo $n`,
-		"link":   `ln -s /backup/victim $n`,
-		"folder": `mkdir -p $n/x && mkfifo $n/fifo && ln -s /backup/victim $n/link && ln -s /backup $n/all && chmod 000 $n/x`,
-		"state":  `echo clearing > $n`,
-	} {
-		ensure(a)
-		sh(an, "for n in "+names+"; do rm -rf $n 2>/dev/null; "+plant+" || exit 1; done")
-		began := time.Now()
-		saved, err := api.Backup(ctx, a)
-		if err != nil {
-			t.Fatal(kind, err)
-		}
-		if err := api.Restore(ctx, a, saved.File); err != nil {
-			t.Fatal(kind, err)
-		}
-		t.Logf("%s: backup and restore took %s", kind, time.Since(began))
-		// planted again, as if it appeared before a restore or a manager start
-		ensure(a)
-		sh(an, "for n in "+names+"; do rm -rf $n 2>/dev/null; "+plant+" || exit 1; done")
-		if err := api.Restore(ctx, a, saved.File); err != nil {
-			t.Fatal(kind, "over planted names:", err)
-		}
-		before := listing()
-		if err := m.helper(ctx, a, restoring, resumeScript, saved.File); err != nil {
-			t.Fatal(kind, "resume:", err)
-		}
-		if after := listing(); after != before {
-			t.Errorf("%s: resume changed the data", kind)
-		}
-		ensure(a)
-		got := sh(an, `ls -d .agentruntime-new .agentruntime-old 2>/dev/null; cat victim; ls many | wc -l; stat -c '%s %F' sparse fifo; [ $(stat -c %b sparse) -lt 1000 ] || echo dense`)
-		if want := "safe\n3000\n1099511627776 regular file\n0 fifo"; got != want {
-			t.Errorf("%s:\n%s", kind, got)
-		}
-		if err := m.helper(ctx, a, saving, `cat /backup/victim; ls /backup | grep -c restore; exit 7`, "x"); err == nil || !strings.Contains(err.Error(), "safe\n0\n") {
-			t.Errorf("%s: the backup volume: %v", kind, err)
-		}
-		sh(an, "rm -rf "+names+" 2>/dev/null; true")
+	began := time.Now()
+	saved, err := api.Backup(ctx, a)
+	if err != nil {
+		t.Fatal(err)
 	}
+	for range 2 {
+		if err := api.Restore(ctx, a, saved.File); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("backup and two restores took %s", time.Since(began))
 	ensure(a)
-	sh(an, "rm -rf sparse many socket victim fifo")
+	got := sh(an, `cat victim; ls many | wc -l; stat -c '%s %F' sparse fifo; stat -c %a x; readlink .agentruntime-new; [ $(stat -c %b sparse) -lt 1000 ] || echo dense`)
+	if want := "safe\n3000\n1099511627776 regular file\n0 fifo\n0\n/backup/victim"; got != want {
+		t.Errorf("restored:\n%s", got)
+	}
+	if out, err := m.helper(ctx, "", false, `cat /backup/victim; rm /backup/victim`); err != nil || out != "safe\n" {
+		t.Errorf("the backup volume: %q %v", out, err)
+	}
+	sh(an, "chmod 700 x; rm -rf sparse many socket victim fifo x .agentruntime-*")
 
-	// a helper that hangs is ended
+	// a backup that hangs is ended, with what it had written
 	m.helperTime = 3 * time.Second
 	defer func() { m.helperTime = 0 }()
-	began := time.Now()
-	if err := m.helper(ctx, a, saving, "sleep 600", "x"); err == nil || time.Since(began) > time.Minute {
-		t.Errorf("stuck helper: %v after %s", err, time.Since(began))
-	}
-	if left, err := m.helpers(ctx, labelInstance+"="+a); err != nil || len(left) != 0 {
-		t.Error("the stuck helper is still there", err)
-	}
-	// so is a backup, with what it had written
 	sh(an, "head -c 600000000 /dev/urandom > big")
-	if _, err := api.Backup(ctx, a); err == nil {
-		t.Error("the backup did not take long enough to be cut off")
+	began = time.Now()
+	if _, err := api.Backup(ctx, a); err == nil || time.Since(began) > time.Minute {
+		t.Errorf("the backup was not cut off: %v after %s", err, time.Since(began))
 	}
 	m.helperTime = 0
-	if err := m.helper(ctx, a, saving, `ls /backup | grep tmp; exit 7`, "x"); err == nil || strings.Contains(err.Error(), "tmp") {
-		t.Errorf("left by a backup that was cut off: %v", err)
+	if out, err := m.helper(ctx, "", false, `ls /backup | grep tmp; true`); err != nil || out != "" {
+		t.Errorf("left by a backup that was cut off: %q %v", out, err)
 	}
+	if left, err := m.labelled(ctx, labelMeasure); err != nil || len(left) != 0 {
+		t.Error("its container is still there", err)
+	}
+
+	// so is a restore, and the data stays; also when the disk gets nearly full meanwhile
+	saved, err = api.Backup(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := homeOf(a)
+	m.helperTime = 2 * time.Second
+	if err := api.Restore(ctx, a, saved.File); err == nil {
+		t.Error("the restore was not cut off")
+	}
+	m.helperTime = 0
+	looks := 0
+	m.disk = func() (managerapi.Limits, error) {
+		looks++
+		return managerapi.Limits{DiskFree: int64(4-looks) << 38, DiskTotal: 1 << 40}, nil
+	}
+	var full *managerapi.Error
+	if err := api.Restore(ctx, a, saved.File); !errors.As(err, &full) || full.Code != managerapi.CodeDisk {
+		t.Error("restore while the disk fills:", err)
+	}
+	m.disk = nil
+	if homeOf(a) != home {
+		t.Error("a restore that was cut off changed the home")
+	}
+	ensure(a)
 	sh(an, "rm big")
 }

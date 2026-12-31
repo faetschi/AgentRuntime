@@ -26,7 +26,8 @@ const (
 // ContainerName is the instance's container, and its host name for edge and egress.
 func ContainerName(id string) string { return "ar-i-" + id }
 
-// VolumeName is the instance's data.
+// VolumeName begins the name of the volume with the instance's data. Each restore makes a new one, and docs/contracts.md
+// says which one it is. Until 2026-12 this was the whole name.
 func VolumeName(id string) string { return "ar-v-" + id }
 
 // TmpVolumeName begins the name of the instance's temporary files (/tmp). Each new container gets a volume of its own:
@@ -132,8 +133,7 @@ const (
 	CodeInternal = "internal"
 	CodeDisk     = "disk"    // too little free disk space to start or back up
 	CodeNetwork  = "network" // no free network in the pool; stopping instances frees none
-	CodeRestore  = "restore" // a restore was cut off and can't be finished, so the data is not whole
-	CodeRemoval  = "removal" // the data is being deleted by command
+	CodeRestore  = "restore" // a restore or removal was cut off, and it is not known where the data is whole
 )
 
 // Error is a refusal from the manager.
@@ -198,6 +198,12 @@ func (c *Client) UsageStill(ctx context.Context, id string) (Usage, error) {
 // Remove deletes the instance's container, network and temporary files. Its data stays.
 func (c *Client) Remove(ctx context.Context, id string) error {
 	_, err := call[struct{}](ctx, c, http.MethodDelete, "/v1/instances/"+id, nil)
+	return err
+}
+
+// RemoveVolume removes one of the instance's volumes for good, in the background, unless a container uses it.
+func (c *Client) RemoveVolume(ctx context.Context, id, name string) error {
+	_, err := call[struct{}](ctx, c, http.MethodDelete, "/v1/instances/"+id+"/volumes/"+url.PathEscape(name), nil)
 	return err
 }
 

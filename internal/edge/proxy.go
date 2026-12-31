@@ -165,8 +165,6 @@ func unavailableMessage(err error) string {
 			return "The server has no free network for this instance. Tell your administrator."
 		case managerapi.CodeRestore:
 			return "This instance was being restored from a backup, and that could not be finished. Tell your administrator."
-		case managerapi.CodeRemoval:
-			return "The data of this instance is being deleted by an administrator, so it can't be opened right now. Ask your administrator when you can use it again."
 		}
 	}
 	return "The instance is not available right now. Try again in a moment."

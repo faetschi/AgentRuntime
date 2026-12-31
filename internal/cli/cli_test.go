@@ -94,7 +94,7 @@ func TestCommands(t *testing.T) {
 		{"key assign it none", "", "", true},
 		{"key remove team", "", "", true},
 		{"member remove it ann", "", "", false},
-		{"instance delete it", "", "docker exec agentruntime-manager agentruntime volume rm ar-v-it", true},
+		{"instance delete it", "", "-f name=ar-v-it\nDelete it for good with: docker exec agentruntime-manager agentruntime volume rm", true},
 		{"instance delete it", "", "key assign it default", true},
 		{"instance delete it", "", "Deleted", true}, // finishes an interrupted one
 		{"instance delete typo", "", "", false},

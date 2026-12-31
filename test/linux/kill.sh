@@ -1,6 +1,5 @@
 # kill -9 of the manager in the middle of a backup, a restore and a start. (edge: test/load, scenario K.)
 . /src/test/linux/lib.sh
-data=$(docker volume inspect -f '{{.Mountpoint}}' ar-v-it)
 backups=$(docker volume inspect -f '{{.Mountpoint}}' agentruntime-backups)
 manager_pid() { docker inspect -f '{{.State.Pid}}' agentruntime-manager; }
 kill_manager() {
@@ -18,10 +17,13 @@ spin() {
 		sleep 0.02
 	done
 }
-sum() { (cd "$data" && find . -type f ! -path './.agentruntime-*' -path './kill/*' -exec sha256sum {} + | sort -k2 | sha256sum); }
+sum() { (cd "$(files_of it)" && find kill -type f -exec sha256sum {} + | sort -k2 | sha256sum); }
+one_home() { [ "$(volumes_of it | wc -l)" = 1 ]; }
 recovered() {
 	check "the manager comes back healthy" wait_until 90 healthy
-	check "no helper container is left" wait_until 60 sh -c '! docker ps -a --format "{{.Names}}" | grep -q ar-h-'
+	check "no helper container is left" wait_until 60 sh -c '! docker ps -a --format "{{.Names}}" | grep -q -e ar-h- -e ar-rm-'
+	check "one volume with the data is left" wait_until 60 one_home
+	check "nothing of an unfinished backup is left" wait_until 60 sh -c "! ls '$backups' | grep -q tmp"
 }
 
 ar instance keep-running it off >/dev/null
@@ -32,48 +34,69 @@ before=$(sum)
 
 echo "--- during a backup"
 ar instance backup it >/root/cmd.log 2>&1 &
-check "backup is running" spin "docker ps --format '{{.Names}}' | grep -q ar-h-it"
+check "backup is running" spin "docker ps --format '{{.Names}}' | grep -q ar-h-"
 sleep 2
 kill_manager
 wait
 echo "      the command said: $(tail -1 /root/cmd.log)"
 recovered
-echo "      instance afterwards: $(docker inspect -f '{{.State.Status}}' ar-i-it); left in the backup volume: $(ls -l "$backups" | grep '\.tmp' | awk '{print $5, $NF}')"
+echo "      instance afterwards: $(docker inspect -f '{{.State.Status}}' ar-i-it)"
 [ "$(sum)" = "$before" ] && echo "PASS  data unchanged" || { echo "FAIL  data changed"; FAILED=1; }
 check "the next backup works" ar instance backup it
 good=$(ls "$backups" | grep 'tar.gz$' | tail -1)
 
 echo "--- during a restore, while unpacking"
+inst it 'echo changed > ~/kill/f1; sync'
+changed=$(sum)
+old=$(volumes_of it)
+new_home() { docker volume inspect -f '{{.Mountpoint}}' "$(volumes_of it | grep -v "^$old\$")"; }
 ar instance restore it "$good" >/root/cmd.log 2>&1 &
-check "unpacking" spin "[ -s '$data/.agentruntime-new/kill/big' ]"
+check "unpacking" spin '[ -s "$(new_home)/kill/big" ]'
+kill_manager
+check "the containers can be pruned" docker container prune -f
+wait
+recovered
+[ "$(volumes_of it)" = "$old" ] && [ "$(sum)" = "$changed" ] && echo "PASS  data unchanged" || { echo "FAIL  data changed"; FAILED=1; }
+
+echo "--- during a restore, while the old data is removed"
+(cd "$(files_of it)" && mkdir many && seq 1 300000 | sed 's/^/many\/f/' | xargs touch) # so that it takes a while
+ar instance restore it "$good" >/root/cmd.log 2>&1 &
+check "removing" spin "docker ps --format '{{.Names}}' | grep -q ar-rm-" 20000
 kill_manager
 wait
 recovered
-[ "$(sum)" = "$before" ] && echo "PASS  data unchanged" || { echo "FAIL  data changed"; FAILED=1; }
-echo "      left in the instance's home: $(ls -A "$data" | grep agentruntime | tr '\n' ' ') $(du -shx "$data"/.agentruntime-new 2>/dev/null | cut -f1)"
-check "restore again" ar instance restore it "$good"
+[ "$(volumes_of it)" != "$old" ] && [ "$(sum)" = "$before" ] && echo "PASS  restored data is complete" || { echo "FAIL  restored data differs"; FAILED=1; }
+check "the instance opens" open_instance it /root/alice.jar
+
+echo "--- a removal of the data"
+ar instance restore it "$good" >/dev/null
+wait_until 60 one_home
+gone=$(volumes_of it)
+check "volume rm" docker exec agentruntime-manager agentruntime volume rm "$gone"
+kill_manager
+wait_until 90 healthy
+check "it is removed" wait_until 60 sh -c "! docker volume inspect '$gone'"
+check "the instance opens, empty" open_instance it /root/alice.jar
+check "without the old data" inst it '[ ! -e ~/kill ]'
+check "restore" ar instance restore it "$good"
+check "one volume with the data is left" wait_until 60 one_home
 [ "$(sum)" = "$before" ] && echo "PASS  restored data is complete" || { echo "FAIL  restored data differs"; FAILED=1; }
 
-# Many top-level files make the swap last long enough to stop the helper in the middle of it (docker pause),
-# which is where a crash or a power cut would leave it.
-echo "--- during a restore, while the new data is moved into place"
-(cd "$data" && seq 1 60000 | sed 's/^/top/' | xargs touch && chown 1000:1000 top*)
-check "backup with many files" ar instance backup it
-wide=$(ls "$backups" | grep 'tar.gz$' | tail -1)
-count=$(ls -A "$data" | wc -l)
-ar instance restore it "$wide" >/root/cmd.log 2>&1 &
-check "stopped in the swap" spin "[ -n \"\$(ls -A '$data/.agentruntime-old' | head -1)\" ] && docker pause ar-h-it" 20000
-kill_manager
-wait
-recovered
-echo "      top-level entries: $count before, $(ls -A "$data" | wc -l) now; hidden away: $(ls -A "$data/.agentruntime-old" 2>/dev/null | wc -l) old, $(ls -A "$data/.agentruntime-new" 2>/dev/null | wc -l) new"
-check "the instance still opens" open_instance it /root/alice.jar
-check "the data is complete (else: an interrupted restore is not finished or undone)" sh -c "[ -f '$data/kill/big' ] && [ -f '$data/top1' ] && [ -f '$data/top60000' ]"
-# repair, so that the rest of the run has a whole instance again
-check "restore again repairs it" ar instance restore it "$wide"
-[ "$(sum)" = "$before" ] && echo "PASS  restored data is complete" || { echo "FAIL  restored data differs"; FAILED=1; }
 ar instance stop it >/dev/null
-(cd "$data" && rm -rf kill && find . -maxdepth 1 -name 'top*' -delete)
+rm -rf "$(files_of it)/kill"
+rm -f "$backups"/*
+
+echo "--- half a restore that a version until 2026-12 left when it was updated"
+# It restored inside the home: here in the middle of moving the old data away and the new in.
+home=$(volumes_of it)
+echo new >"$(files_of it)/f" && chown 1000:1000 "$(files_of it)/f"
+file=$(ar instance backup it | grep -o 'it-[^ ]*gz')
+mkdir "$(files_of it)/.agentruntime-old" && mv "$(files_of it)/f" "$(files_of it)/.agentruntime-old/" && echo a mix >"$(files_of it)/mix"
+docker create --name ar-h-it --label agentruntime.instance=it --label agentruntime.helper=restore --label "agentruntime.file=$file" \
+	-v "$home:/data" agentruntime-instance:dev true >/dev/null
+kill_manager
+recovered
+check "it is restored again, whole" sh -c "[ '$home' != \"$(volumes_of it)\" ] && [ \"\$(cat '$(files_of it)/f')\" = new ] && [ ! -e '$(files_of it)/mix' ]"
 rm -f "$backups"/*
 
 echo "--- during an instance start"
