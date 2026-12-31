@@ -194,7 +194,7 @@ Departments can freely customise workspaces, documents, instructions, skills and
 
 ### RAM
 
-Measured on 2026-12-29 on Docker Desktop: 20 running instances with 60 people used 5 GB when quiet and 9 GB with light test tasks. [The setup guide](docs/setup.md#how-big-a-server) plans 1 GB per running instance. Not yet measured on a real Linux server or with real work.
+[The setup guide](docs/setup.md#how-big-a-server) has the measurements and plans 1 GB per running instance. Not yet measured on a real Linux server or with real work.
 
 ---
 
