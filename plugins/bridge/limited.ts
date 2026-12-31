@@ -56,7 +56,7 @@ export async function inPlace<T>(
 }
 
 /** A new folder for a person's project. Two of the same name, or a person and an earlier one, never share one. */
-export function newFolder(home: string, name: string): FolderPath {
+function newFolder(home: string, name: string): FolderPath {
 	const people = join(home, "people");
 	mkdirSync(people, { recursive: true });
 	const base = name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 60) || "user";

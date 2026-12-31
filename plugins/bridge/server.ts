@@ -71,7 +71,8 @@ export default defineFacet((host) => {
 				);
 				return own;
 			}).catch((error: unknown) => {
-				console.error(`agentruntime: role ${role} not set for ${subject}:`, error);
+				const wanted = project === undefined ? role : "limited";
+				console.error(`agentruntime: role ${wanted} not set for ${subject}, who keeps the one they had:`, error);
 				return undefined;
 			});
 		// Where the page goes after signing in: people with limited rights can't start a chat on the first page.
