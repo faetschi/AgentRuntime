@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/faetschi/agentruntime/internal/managerapi"
@@ -47,9 +48,10 @@ func TestMarkedUntilAnswered(t *testing.T) {
 				must(t, db.AddMember("it", "ann", false))
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
+				var answers atomic.Bool // set for the next change; a handler of the first may still be running
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					io.Copy(io.Discard, r.Body) // or the server does not notice that the caller has gone
-					if strings.HasSuffix(r.URL.Path, a.call) {
+					if strings.HasSuffix(r.URL.Path, a.call) && !answers.Load() {
 						switch end {
 						case "failed":
 							w.WriteHeader(http.StatusServiceUnavailable)
@@ -78,7 +80,7 @@ func TestMarkedUntilAnswered(t *testing.T) {
 					return
 				}
 				// The next change that is answered ends it.
-				end = "finished"
+				answers.Store(true)
 				must(t, Stop(t.Context(), db, &managerapi.Client{BaseURL: server.URL}, "it"))
 				if run, err = db.Run("it"); err != nil || run%2 != 0 {
 					t.Fatal("stays marked:", run, err)
