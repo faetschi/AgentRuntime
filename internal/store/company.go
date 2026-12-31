@@ -193,16 +193,24 @@ func instanceIDFrom(name string) string {
 	return strings.TrimRight(id[:min(len(id), 23)], "-")
 }
 
-// cleanDisplay keeps a name from the provider printable and short.
-func cleanDisplay(s string) string {
-	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+// maxName is how many characters a name people see may have.
+const maxName = 80
+
+// tidy keeps a name printable and on one line.
+func tidy(s string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return ' '
 		}
 		return r
 	}, s)), " ")
-	if r := []rune(s); len(r) > 80 {
-		s = strings.TrimSpace(string(r[:80]))
+}
+
+// cleanDisplay also cuts a name from the provider, whom nobody can ask for a shorter one.
+func cleanDisplay(s string) string {
+	s = tidy(s)
+	if r := []rune(s); len(r) > maxName {
+		s = strings.TrimSpace(string(r[:maxName]))
 	}
 	return s
 }
