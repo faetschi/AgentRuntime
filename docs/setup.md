@@ -495,6 +495,16 @@ Before updating from an older version, make sure no restore is running. One that
 
 Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code (`git checkout <the version you noted>`, then the start command), restore the database and keys, and restore the instance backups.
 
+Versions until 2026-12 keep an instance's data in a volume named exactly `ar-v-<id>` and don't know the ones with `--` in the name. If you go back to one of them, also do this, or the next update finds two volumes and keeps the instance closed:
+
+1. Right after the start command: `docker volume rm agentruntime_manager`. It holds the newer version's list of volumes to delete, which must not be used again later.
+2. For each instance, after you restored its backup, opened it and checked its data, remove the volume of the newer version. The first command shows its name:
+
+```bash
+docker volume ls -q -f label=agentruntime.instance=<id> -f name=ar-v- | grep -e --
+docker exec agentruntime-manager agentruntime volume rm <name>
+```
+
 ## How big a server?
 
 The [README](../README.md#what-computer-do-you-need) has a table by number of people. Only running instances use memory, and they stop when idle. So count the people who work **at the same time**, not all employees.
@@ -925,7 +935,7 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 | "Too many instances are running" | Raise `AGENTRUNTIME_MAX_RUNNING` or stop one |
 | "The server's disk is almost full" | See [Disk](#disk) |
 | "The server has no free network" | Every instance, also a stopped one, keeps a network from `AGENTRUNTIME_SUBNET_POOL`. Delete instances nobody needs, or set a larger pool. |
-| "This instance was being restored from a backup" | A restore or a removal was interrupted, and AgentRuntime can't tell which volume has the whole data. Either the list of volumes to remove was lost with the volume `agentruntime_manager`, or an update cut off a restore and it could not be done again. Nothing was deleted. The manager's log names the volumes and says why. The safe way is `ar instance restore <id> <file>`, which replaces them all. If you have no good backup, look into each volume (`docker run --rm -it -v <volume>:/data:ro alpine sh`) and copy what you need. Only when you are sure which one is whole, remove the other ([how](#disk)): what you remove is gone for good. |
+| "This instance was being restored from a backup" | A restore or a removal was interrupted, and AgentRuntime can't tell which volume has the whole data. Either someone went back to an older version and then updated again ([Update](#update)): the volume `ar-v-<id>` has the work done in the older version, the one with `--` in its name the work from before. Or the list of volumes to remove was lost with the volume `agentruntime_manager`, or an update cut off a restore and it could not be done again. Nothing was deleted. The manager's log names the volumes. **Look into each one first:** `docker run --rm -it -v <volume>:/data:ro alpine sh`. If you are sure which one is whole, remove the other ([how](#disk)); what you remove is gone for good. If none is, copy what you need and run `ar instance restore <id> <file>`. It replaces them all, and everything since that backup is lost. |
 | "Too many logins from your network" | Many logins at once from one address. Where Caddy sees one address for everyone (Docker Desktop), this counts all of them. |
 | A tool inside can't reach the internet | It ignores the proxy settings, or isn't using port 80 or 443. Git works over HTTPS, not SSH. |
 | Models are listed but answers fail | The OpenCode key is wrong, out of credit, or was changed to another provider: see the egress log |

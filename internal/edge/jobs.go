@@ -118,7 +118,8 @@ func (e *edge) runJob(ctx context.Context, job store.Job) {
 		file, err = actions.Backup(ctx, db, e.manager, job.Instance)
 		message = "Saved as " + file
 	case "delete":
-		message = "Deleted. Its data is still in a Docker volume whose name begins with " + managerapi.VolumeName(job.Instance) + "."
+		message = "Deleted. On the server, docker volume ls -q -f label=agentruntime.instance=" + job.Instance +
+			" -f name=" + managerapi.VolumeName(job.Instance) + " shows the volume that still has its data."
 		err = e.manager.Remove(ctx, job.Instance)
 		failed = "Its container is still there. Delete it again to finish. "
 		if err == nil {

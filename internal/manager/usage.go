@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -226,6 +227,7 @@ type runOptions struct {
 	name           string // of the container, as it begins
 	cmd, env, caps []string
 	mounts         []mount.Mount
+	memory         int64 // 0 means 1 GB
 }
 
 var errRunTime = errors.New("it took too long")
@@ -234,7 +236,7 @@ var errRunTime = errors.New("it took too long")
 // remember: so with a limit on memory, and on time by ctx. It returns what the program printed, also with an exitError
 // and with errRunTime.
 func (m *manager) run(ctx context.Context, o runOptions) (string, error) {
-	name, pids := o.name+rand.Text(), int64(64)
+	name, pids, memory := o.name+rand.Text(), int64(64), cmp.Or(o.memory, 1<<30)
 	if _, err := m.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name,
 		Config: &container.Config{
@@ -245,7 +247,7 @@ func (m *manager) run(ctx context.Context, o runOptions) (string, error) {
 			NetworkMode: "none", ReadonlyRootfs: true, CapDrop: []string{"ALL"}, CapAdd: o.caps,
 			SecurityOpt: []string{"no-new-privileges"},
 			Mounts:      o.mounts,
-			Resources:   container.Resources{Memory: 1 << 30, MemorySwap: 1 << 30, PidsLimit: &pids},
+			Resources:   container.Resources{Memory: memory, MemorySwap: memory, PidsLimit: &pids},
 		},
 	}); err != nil {
 		return "", err

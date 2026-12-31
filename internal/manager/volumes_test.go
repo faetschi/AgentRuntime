@@ -47,7 +47,7 @@ type server struct {
 func newServer(t *testing.T) *server {
 	s := &server{t: t, file: filepath.Join(t.TempDir(), "discards.json"), volumes: map[string]string{}, containers: map[string]*container.InspectResponse{}}
 	s.volumes["ar-v-it"], s.volumes["ar-t-it-1"] = "old", "tmp"
-	s.add("ar-i-it", map[string]string{labelInstance: "it"}, container.StateExited, "ar-v-it", "ar-t-it-1")
+	s.add("ar-i-it", map[string]string{labelInstance: "it", labelConfig: "x"}, container.StateExited, "ar-v-it", "ar-t-it-1")
 	return s
 }
 
@@ -101,7 +101,9 @@ func (s *server) handler() http.Handler {
 			}
 			if dies {
 				var err error
-				if s.kept, err = os.ReadFile(s.file); err != nil {
+				if s.kept, err = os.ReadFile(s.file); os.IsNotExist(err) {
+					s.kept = []byte{} // nothing was listed yet
+				} else if err != nil {
 					s.t.Error(err)
 				}
 				if !s.after {
@@ -168,7 +170,7 @@ func (s *server) handler() http.Handler {
 				uses = uses || slices.Contains(users(name), c.Name)
 			}
 			if uses && labelled(r, c.Config.Labels) {
-				list = append(list, container.Summary{ID: c.ID, Names: []string{c.Name}, Labels: c.Config.Labels, State: c.State.Status})
+				list = append(list, container.Summary{ID: c.ID, Names: []string{c.Name}, Labels: c.Config.Labels, State: c.State.Status, Mounts: c.Mounts})
 			}
 		}
 		answer(w, http.StatusOK, list)
@@ -184,7 +186,7 @@ func (s *server) handler() http.Handler {
 		s.containers[name].Config.Cmd = in.Cmd
 		for _, m := range in.HostConfig.Mounts {
 			if m.Target == "/data" {
-				s.containers[name].Mounts = append(s.containers[name].Mounts, container.MountPoint{Name: m.Source})
+				s.containers[name].Mounts = append(s.containers[name].Mounts, container.MountPoint{Name: m.Source, Destination: m.Target, RW: !m.ReadOnly})
 			}
 		}
 		answer(w, http.StatusCreated, container.CreateResponse{ID: name})
@@ -445,11 +447,59 @@ func TestLostFile(t *testing.T) {
 		}
 		s.settled(what, "ar-v-it--")
 	}
+	// lost during a first restore, or a removal, there is only the one volume: what was at work on it tells
+	for what, rw := range map[string]bool{"half": true, "old": false} { // a backup only reads
+		s := newServer(t)
+		s.volumes["ar-v-it"] = what
+		s.add("ar-h-X", map[string]string{labelMeasure: "1"}, container.StateExited)
+		s.containers["ar-h-X"].Mounts = []container.MountPoint{{Name: "ar-v-it", Destination: "/data", RW: rw}}
+		for range 2 { // also for the manager after that, without the container
+			m := s.manager()
+			must(t, m.takeOver(t.Context()))
+			if got := s.data(m); got != map[bool]string{true: "closed", false: "old"}[rw] {
+				t.Errorf("%s: %q", what, got)
+			}
+			s.settled(what, map[bool][]string{true: {"ar-t-it-1", "ar-v-it", "ar-v-it--"}, false: {"ar-t-it-1", "ar-v-it"}}[rw]...)
+		}
+	}
+
 	s := newServer(t)
 	m := s.manager()
 	must(t, os.Mkdir(s.file, 0o700)) // there, but it can't be read
 	if err := m.takeOver(t.Context()); err == nil {
 		t.Error("began without its list")
+	}
+}
+
+// The manager starts also where it can't write its list, as on a full disk.
+func TestStartWithoutWriting(t *testing.T) {
+	s := newServer(t)
+	must(t, os.WriteFile(s.file, []byte(`["ar-v-it--gone"]`), 0o600))
+	m := s.manager()
+	must(t, os.Mkdir(s.file+".tmp", 0o700)) // in the way of the new file
+	must(t, m.takeOver(t.Context()))
+	if got := s.data(m); got != "old" {
+		t.Error(got)
+	}
+	s.settled("start", "ar-t-it-1", "ar-v-it")
+}
+
+// After a restore someone went back to a version until 2026-12, which knows no list and only the volume ar-v-it, and
+// people worked in that. Nothing of it is deleted at the next update.
+func TestOlderVersionUsedDiscardedVolume(t *testing.T) {
+	s := newServer(t) // its container uses ar-v-it
+	s.volumes["ar-v-it"], s.volumes["ar-v-it--new"] = "work since", "all of "+backupA
+	must(t, os.WriteFile(s.file, []byte(`["ar-v-it"]`), 0o600))
+	for range 2 {
+		m := s.manager()
+		must(t, m.takeOver(t.Context()))
+		if got := s.data(m); got != "closed" {
+			t.Errorf("%q", got)
+		}
+		s.settled("back and forward", "ar-t-it-1", "ar-v-it", "ar-v-it--new")
+	}
+	if s.volumes["ar-v-it"] != "work since" {
+		t.Error("the work since is gone")
 	}
 }
 

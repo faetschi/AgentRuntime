@@ -295,7 +295,7 @@ var _ = template.Must(pages.Parse(`
 {{template "alert" .Error}}
 <dl class="after">
 <div><dt>Ends</dt><dd>The instance, its list of members, its AI key assignment and its container are removed. Whatever runs in it stops.</dd></div>
-<div><dt>Stays</dt><dd>Its data, in a Docker volume whose name begins with <code>ar-v-{{.ID}}</code>, and its backups. To get at them again, create an instance with the same ID.</dd></div>
+<div><dt>Stays</dt><dd>Its data, in a Docker volume, and its backups. This shows the volume's name: <code>docker volume ls -q -f label=agentruntime.instance={{.ID}} -f name=ar-v-{{.ID}}</code>. To get at them again, create an instance with the same ID.</dd></div>
 </dl>
 <label>Type “{{.ID}}” to confirm <input name="confirm" required autocapitalize="none" autocomplete="off"></label>
 {{template "buttons" ((buttons "Delete" (printf "/admin/instances/%s" .ID)).Danger)}}

@@ -401,11 +401,20 @@ func TestUsageStillLetsGo(t *testing.T) {
 }
 
 // Docker makes everyone wait while it removes a volume with many nested folders, so it only gets empty ones.
+// One that a container uses is not even emptied.
 func TestDropVolume(t *testing.T) {
-	for code, removes := range map[int]int{0: 1, 1: 0} {
+	for code, removes := range map[int]int{0: 1, 1: 0, -1: 0} {
 		removed := 0
+		used := []container.Summary{}
+		if code < 0 {
+			used = append(used, container.Summary{Names: []string{"/ar-i-it"}})
+		}
 		m := &manager{config: config{image: "i"}, docker: fakeDocker(t, map[string]http.HandlerFunc{
+			"GET /containers/json": func(w http.ResponseWriter, _ *http.Request) { answer(w, http.StatusOK, used) },
 			"POST /containers/create": func(w http.ResponseWriter, _ *http.Request) {
+				if code < 0 {
+					t.Error("emptied while it is used")
+				}
 				answer(w, http.StatusCreated, map[string]string{"Id": "c"})
 			},
 			"POST /containers/{id}/start": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },

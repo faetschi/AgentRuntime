@@ -29,6 +29,7 @@ find /data -printf '%P\0' | tr '\n\0' '?\n' | awk 'length > 4093 { print substr(
 umask 077
 trap 'rm -f "/backup/$1.tmp"' EXIT
 tar -C /data --sparse --anchored --exclude=./.agentruntime-spare -czf "/backup/$1.tmp" .
+sync "/backup/$1.tmp"
 mv "/backup/$1.tmp" "/backup/$1"
 sync`
 
@@ -177,6 +178,7 @@ func (m *manager) helper(ctx context.Context, home string, readOnly bool, script
 	}
 	o := runOptions{
 		name: "ar-h-", cmd: append([]string{"sh", "-c", script, "sh"}, args...),
+		memory: 4 << 30, // tar remembers every file with a second name, and every folder
 		// what root needs to read, replace and give back other users' files
 		caps:   []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"},
 		mounts: []mount.Mount{{Type: mount.TypeVolume, Source: m.backupVolume, Target: "/backup"}},

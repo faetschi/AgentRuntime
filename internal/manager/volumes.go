@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,22 +64,34 @@ type discards struct {
 	names []string
 }
 
-// load reads the file and forgets volumes that are gone. Without a file, or with a damaged one, the list is empty: that
-// matters only for what was going on when it was lost, and see home for that.
-func (d *discards) load(volumes []volume.Volume) error {
+// load reads the file and forgets volumes that are gone, and those an instance's container uses: only an older version
+// makes one for a volume on the list, so people may have worked in it since. Without a file, or with a damaged one, the
+// list is empty and lost. That matters only for what was going on then, see takeOver and home.
+func (d *discards) load(volumes []volume.Volume, instances []container.Summary) (lost bool, err error) {
 	raw, err := os.ReadFile(d.path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
 	}
-	if err == nil {
-		if err := json.Unmarshal(raw, &d.names); err != nil {
-			slog.Error("the list of volumes to remove is damaged; starting a new one", "file", d.path, "error", err)
+	if err != nil {
+		return true, err
+	}
+	var names []string
+	if err := json.Unmarshal(raw, &names); err != nil {
+		slog.Error("the list of volumes to remove is damaged; starting a new one", "file", d.path, "error", err)
+		return true, nil
+	}
+	d.names = slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		return !slices.ContainsFunc(volumes, func(v volume.Volume) bool { return v.Name == name }) ||
+			slices.ContainsFunc(instances, func(c container.Summary) bool {
+				return slices.ContainsFunc(c.Mounts, func(p container.MountPoint) bool { return p.Name == name })
+			})
+	})
+	if len(d.names) < len(names) {
+		if err := d.write(d.names); err != nil { // on a full disk; the next change writes it
+			slog.Error("writing the list of volumes to remove", "error", err)
 		}
 	}
-	d.names = slices.DeleteFunc(d.names, func(name string) bool {
-		return !slices.ContainsFunc(volumes, func(v volume.Volume) bool { return v.Name == name })
-	})
-	return d.write(d.names)
+	return false, nil
 }
 
 func (d *discards) has(name string) bool {
@@ -129,9 +142,11 @@ func (d *discards) write(names []string) error {
 
 // Each new volume gets a name none had before: Docker puts no limit on a volume with the name of a limited one it had
 // since it started. No instance ID has two dashes in a row, so a home is never named like another instance's.
-func newHome(id string) string { return managerapi.VolumeName(id) + "--" + stamp() }
-func newTmp(id string) string  { return managerapi.TmpVolumeName(id) + "-" + stamp() }
-func stamp() string            { return strconv.FormatInt(time.Now().UnixNano(), 36) }
+// It is random, as two may be made in one tick of the clock. A /tmp has the time in it: the newest one counts.
+func newHome(id string) string { return managerapi.VolumeName(id) + "--" + strings.ToLower(rand.Text()) }
+func newTmp(id string) string {
+	return managerapi.TmpVolumeName(id) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
 
 func isTmp(id string, v volume.Volume) bool {
 	return strings.HasPrefix(v.Name, managerapi.TmpVolumeName(id))
@@ -201,6 +216,9 @@ func (m *manager) dropVolume(ctx context.Context, v volume.Volume) error {
 		return nil
 	}
 	defer m.dropping.Delete(v.Name)
+	if err := m.unused(ctx, v.Name); err != nil {
+		return err
+	}
 	if _, err := m.run(ctx, runOptions{
 		name: "ar-rm-", cmd: []string{"node", "-e", emptyProgram},
 		caps: []string{"DAC_OVERRIDE", "FOWNER"}, // the files are other users', and folders may be closed
@@ -251,6 +269,18 @@ func (m *manager) removeVolume(ctx context.Context, id, name string) error {
 	if !slices.ContainsFunc(volumes, func(v volume.Volume) bool { return v.Name == name }) {
 		return invalid("not a volume of this instance")
 	}
+	if err := m.unused(ctx, name); err != nil {
+		return err
+	}
+	if err := m.discards.change("", name); err != nil {
+		return err
+	}
+	m.tidy(ctx, id)
+	return nil
+}
+
+// unused is an error if a container uses the volume.
+func (m *manager) unused(ctx context.Context, name string) error {
 	used, err := m.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("volume", name)})
 	if err != nil {
 		return err
@@ -258,10 +288,6 @@ func (m *manager) removeVolume(ctx context.Context, id, name string) error {
 	if len(used.Items) > 0 {
 		return invalid(fmt.Sprintf("container %s uses it", strings.Join(used.Items[0].Names, " ")))
 	}
-	if err := m.discards.change("", name); err != nil {
-		return err
-	}
-	m.tidy(ctx, id)
 	return nil
 }
 
@@ -279,12 +305,29 @@ func (m *manager) takeOver(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("docker: %w", err)
 	}
+	instances, err := m.labelled(ctx, labelConfig)
+	if err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
 	list, err := m.docker.VolumeList(ctx, client.VolumeListOptions{Filters: make(client.Filters).Add("label", labelInstance)})
 	if err != nil {
 		return fmt.Errorf("docker: %w", err)
 	}
-	if err := m.discards.load(list.Items); err != nil {
+	lost, err := m.discards.load(list.Items, instances)
+	if err != nil {
 		return fmt.Errorf("list of volumes to remove: %w", err)
+	}
+	for _, v := range list.Items {
+		id := v.Labels[labelInstance]
+		if lost && !isTmp(id, v) && slices.ContainsFunc(left, func(c container.Summary) bool {
+			return slices.ContainsFunc(c.Mounts, func(p container.MountPoint) bool {
+				return p.Destination == "/data" && p.RW && (p.Name == v.Name || p.Source == v.Mountpoint)
+			})
+		}) { // it was being filled or emptied, so the instance must stay closed: see takeOverOld
+			if err := m.createVolume(ctx, id, newHome(id)); err != nil {
+				return err
+			}
+		}
 	}
 	old, restores, err := m.takeOverOld(ctx)
 	if err != nil {

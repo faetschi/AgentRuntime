@@ -75,7 +75,7 @@ wait_until 60 one_home
 gone=$(volumes_of it)
 check "volume rm" docker exec agentruntime-manager agentruntime volume rm "$gone"
 kill_manager
-wait_until 90 healthy
+check "the manager comes back healthy" wait_until 90 healthy
 check "it is removed" wait_until 60 sh -c "! docker volume inspect '$gone'"
 check "the instance opens, empty" open_instance it /root/alice.jar
 check "without the old data" inst it '[ ! -e ~/kill ]'
