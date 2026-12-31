@@ -3,6 +3,8 @@ services:
   egress:
     environment:
       AGENTRUNTIME_OPENCODE_URL: http://fakeai:8000
+    # Only Docker Desktop knows this name by itself; isolation.sh asks egress for it.
+    extra_hosts: ["host.docker.internal:host-gateway"]
   fakeai:
     image: node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
     restart: unless-stopped

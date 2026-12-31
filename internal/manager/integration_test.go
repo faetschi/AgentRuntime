@@ -125,7 +125,9 @@ func TestIntegration(t *testing.T) {
 	peer := func(name string) {
 		t.Helper()
 		docker.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true})
-		if _, err := docker.ContainerCreate(ctx, client.ContainerCreateOptions{Name: name, Config: &container.Config{Image: image}}); err != nil {
+		// only Docker Desktop knows host.docker.internal by itself; the host targets below need it
+		host := &container.HostConfig{ExtraHosts: []string{"host.docker.internal:host-gateway"}}
+		if _, err := docker.ContainerCreate(ctx, client.ContainerCreateOptions{Name: name, Config: &container.Config{Image: image}, HostConfig: host}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {

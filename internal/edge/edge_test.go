@@ -657,9 +657,15 @@ func TestSync(t *testing.T) {
 
 func TestOnlyPageVisitsWake(t *testing.T) {
 	v := setup(t)
+	// A start slower than this answers 200 with the starting page, and the next visit would join it.
+	v.e.startWait = time.Minute
 	session := v.enter(v.login("ann"), "it")
 	v.manager.set(func() { delete(v.manager.running, "it") })
-	v.e.forget("it")
+	// Not forget: that does nothing while the watcher holds the lock.
+	i := v.e.instance("it")
+	i.mu.Lock()
+	i.started = ""
+	i.mu.Unlock()
 	ensures := v.manager.count(&v.manager.ensures)
 	v.want(v.get(it, "/api", session), 503)
 	v.want(v.get(it, "/", session, header("Sec-Fetch-Mode", "cors"), header("Accept", "text/html")), 503)
@@ -676,6 +682,9 @@ func TestOnlyPageVisitsWake(t *testing.T) {
 	v.want(v.get(it, "/", session, navigate), 503)
 }
 
+// idle is set before the watcher runs, which reads it.
+func idle(d time.Duration) func(*config) { return func(c *config) { c.idle = d } }
+
 func eventually(t *testing.T, ok func() bool) {
 	t.Helper()
 	for range 100 {
@@ -688,8 +697,7 @@ func eventually(t *testing.T, ok func() bool) {
 }
 
 func TestIdleStop(t *testing.T) {
-	v := setup(t)
-	v.e.idle = 200 * time.Millisecond
+	v := setup(t, idle(200*time.Millisecond))
 	stops := func() int { return v.manager.count(&v.manager.stops) }
 	stays := func(why string) {
 		t.Helper()
