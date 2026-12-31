@@ -213,7 +213,7 @@ func (a *admin) overview() {
 		notices[len(notices)-1].Run = "df -h"
 	}
 	if limits.DiskTotal > 0 {
-		disk = data{"Free": limits.DiskFree >> 30, "Total": limits.DiskTotal >> 30,
+		disk = data{"Free": room(limits.DiskFree), "Total": room(limits.DiskTotal),
 			"Bar": size{Percent: int(100 - limits.DiskFree*100/limits.DiskTotal), Over: diskLow(limits)}}
 	}
 	// Before the manager refuses starts, at half of this.

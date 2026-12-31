@@ -122,6 +122,9 @@ func (b budget) Word() string {
 }
 
 func usd(amount float64) string {
+	if amount > 0 && amount < 0.005 {
+		return "less than $0.01"
+	}
 	return "$" + strings.TrimSuffix(strconv.FormatFloat(amount, 'f', 2, 64), ".00")
 }
 
