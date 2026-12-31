@@ -48,7 +48,7 @@ ar member add alice alice --admin
 
 Then open <https://agentruntime.localhost>. The browser says the connection is not private. That's expected at first: [HTTPS without the browser warning](#https-without-the-browser-warning) gets rid of it.
 
-Opening a stopped instance takes 15 to 20 seconds, and longer after an update. A page says that it is starting and goes on by itself.
+Opening a stopped instance takes 5 to 10 seconds, and longer after an update or when several start at once. A page says that it is starting and goes on by itself.
 
 ## 3. Connect the AI
 

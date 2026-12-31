@@ -95,11 +95,13 @@ Written into the container before it starts, owned by root, readable by all, not
 
 Environment: `AGENTRUNTIME_INSTANCE=<id>`, `HTTP_PROXY` and `HTTPS_PROXY` (and lower case) `=http://egress:3128`, `NO_PROXY=localhost,127.0.0.1,egress`, `NODE_USE_ENV_PROXY=1`.
 
-Hardening: non-root user, all capabilities dropped, `no-new-privileges`, init process, memory limit with no extra swap, CPU and process limits. The seccomp profile is Docker's default (from `github.com/moby/profiles/seccomp`, so the version is AgentRuntime's and not the server's) without the `ioctl` commands `FS_IOC_FSSETXATTR`, `FS_IOC_SETFLAGS` and `FS_IOC32_SETFLAGS`. They fail with `EPERM`, so `chattr` does not work in an instance. The newer `file_setattr` is not in the default profile either.
+Hardening: non-root user, all capabilities dropped, `no-new-privileges`, init process, memory limit with no extra swap, CPU and process limits. While an instance starts, it may use twice its CPU limit, if the server has so many CPUs; `ensure` takes that back before it answers, so before anyone gets in. After a manager that was cut off meanwhile, its repair loop does. The seccomp profile is Docker's default (from `github.com/moby/profiles/seccomp`, so the version is AgentRuntime's and not the server's) without the `ioctl` commands `FS_IOC_FSSETXATTR`, `FS_IOC_SETFLAGS` and `FS_IOC32_SETFLAGS`. They fail with `EPERM`, so `chattr` does not work in an instance. The newer `file_setattr` is not in the default profile either.
 
 The image brings `/etc/pi/pi.json` and the bridge plugin in `/opt/agentruntime/plugins/bridge`, both owned by root, and starts:
 
 `/usr/local/bin/agentruntime-start`, which runs `pi-roam server --host 0.0.0.0 --port 8799 --public-host pi.agentruntime.internal`. Pi Roam can't start on a full disk, so the script first empties a nearly full `/tmp` and, where the home is limited, removes `~/.agentruntime-spare`; once Pi Roam answers, it takes up to 64 MB of the home for that file again.
+
+Pi Roam builds its page with esbuild at every start, which is most of the time a start takes and can't be done beforehand. The image sets `GODEBUG=containermaxprocs=1`, so that esbuild, a Go program, starts as many threads as the instance has CPUs and not as many as the server has.
 
 The policy's `allowSources` names one folder, `/opt/agentruntime/optional/maui`: a plugin that is off until someone in the instance installs it. Every other source is refused. That is no wall against a member with a shell: Pi Roam keeps a link to an installed folder in the home, and code the link is pointed at runs in Pi Roam's server until its next start. Such a member could already run code there with Node's debugger, as the server has the same OS user.
 
@@ -147,7 +149,7 @@ OpenID Connect authorization code flow with PKCE, on the portal host only. `edge
 
 ### Opening an instance
 
-1. `POST https://<domain>/open/<id>` with a portal session: membership check, then in the background `ensure` and `sync` if needed, one attempt per instance at a time. If that takes more than a second, the answer is a "Starting" page that reloads `GET /open/<id>` every 2 seconds, without scripts. A `GET` never starts anything; without a start from the last minute it goes to the portal. A failure (full, disk, other) is shown, and the reloading stops.
+1. `POST https://<domain>/open/<id>` with a portal session: membership check, then in the background `ensure` and `sync` if needed, one attempt per instance at a time. If that takes more than a second, the answer is a "Starting" page that reloads `GET /open/<id>` after 2 seconds, without scripts. That request waits for the end of the start, 30 seconds at most, before it answers with the same page. A `GET` never starts anything; without a start from the last minute it goes to the portal. A failure (full, disk, other) is shown, and the reloading stops.
 2. When ready, a small page posts a form with the ticket to `https://<id>.<domain>/_agentruntime/enter`, which only accepts a POST whose `Origin` is the portal. A ticket sent to someone else is therefore useless. A redirect would not do: Chrome then sends `Origin: null`. The ticket is random, stored hashed, works once, within 60 seconds.
 3. That sets the instance cookie (host only, `Secure`, `HttpOnly`, `SameSite=Lax`) and redirects to the bridge page with a login note in the fragment.
 4. Every later request needs that cookie, an enabled user and a current membership. Open connections are checked again at least once a second.

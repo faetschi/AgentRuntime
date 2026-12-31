@@ -246,7 +246,7 @@ func newEdge(c config) *edge {
 		instances: map[string]*instance{},
 		starts:    map[string]*start{},
 		startWait: time.Second,
-		startHold: 10 * time.Second,
+		startHold: 30 * time.Second,
 		retry:     2 * time.Second,
 		hashing:   make(chan struct{}, 4),
 		// Never following redirects.
