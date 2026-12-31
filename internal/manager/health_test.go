@@ -168,6 +168,40 @@ func TestHealth(t *testing.T) {
 		t.Errorf("after it was deleted and made again: %+v", h)
 	}
 
+	// Stopped because memory ran out: Docker may tell of the end first.
+	oom := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+	died := func(code string, at time.Time) {
+		m.health.event(events.Message{Action: events.ActionDie, TimeNano: at.UnixNano(), Actor: events.Actor{Attributes: map[string]string{labelInstance: "it", "exitCode": code}}})
+	}
+	for _, c := range []struct {
+		name  string
+		tell  func()
+		ended bool
+	}{
+		{"killed", func() { event(events.ActionOOM, oom); died("137", oom.Add(10*time.Millisecond)) }, true},
+		{"told the other way round", func() { died("137", oom.Add(time.Hour)); event(events.ActionOOM, oom.Add(time.Hour)) }, true},
+		{"ended by itself", func() { event(events.ActionOOM, oom); died("0", oom) }, false},
+		{"killed much later", func() { event(events.ActionOOM, oom); died("137", oom.Add(time.Hour)) }, false},
+		{"stopped by a call", func() {
+			done := m.health.changing("it", false)
+			event(events.ActionOOM, oom)
+			died("137", oom)
+			done()
+		}, false},
+	} {
+		c.tell()
+		if h, _ := health(); h.Ended != c.ended || h.Ended && h.OutOfMemory == "" {
+			t.Errorf("%s: %+v", c.name, h)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	died("137", oom)
+	state.StartedAt = "2026-01-04T00:00:00Z"
+	tell(true, 0)
+	if h, _ := health(); h.Ended || h.OutOfMemory == "" {
+		t.Errorf("it runs again: %+v", h)
+	}
+
 	if err := api.Answered(t.Context(), "it", managerapi.Answer{MS: -1}); err == nil {
 		t.Error("a negative time was accepted")
 	}

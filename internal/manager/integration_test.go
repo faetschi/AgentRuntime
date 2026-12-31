@@ -43,6 +43,7 @@ CMD ["node", "/opt/server.js"]
   s.statusCode = q.headers.host === 'pi.agentruntime.internal' ? 200 : 403; s.end('ok')
 }).listen(8799, '0.0.0.0')
 process.on('SIGTERM', () => process.exit(0))
+if (process.env.AGENTRUNTIME_INSTANCE.endsWith('hungry')) setInterval(() => { global.x = Buffer.alloc(1 << 20, 1) }, 2)
 `,
 	"pi-roam": "#!/bin/sh\nprintf 'running\\n  pid             1\\n  workers         %s\\n' \"$(cat /home/pi/workers 2>/dev/null || echo none)\"\n",
 	"find":    "#!/bin/sh\nprintf \"$FOUND\"\nexit $EXIT\n",
@@ -241,22 +242,47 @@ func TestIntegration(t *testing.T) {
 	}
 	t.Logf("health: %+v, with a file in the cache %+v", fresh, cached)
 
-	// A program runs out of memory. In an instance of its own: Linux 7.0 often kills the main process too.
+	// Programs run out of memory, and the instance goes on. Linux 7.0 kills a second one if someone asks for memory just
+	// then, as the server here does all the time; that ended the instance in one of a few tries.
 	ensure(hungry)
-	m.exec(ctx, managerapi.ContainerName(hungry), time.Minute, "sh", "-c",
-		`echo 1000 > /proc/self/oom_score_adj; exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'`)
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
-		m.health.mu.Lock()
-		at := m.health.oom[hungry]
-		m.health.mu.Unlock()
-		if at != "" {
-			t.Logf("out of memory %s, then %+v", at, inspect(managerapi.ContainerName(hungry)).State)
-			break
+	hn := managerapi.ContainerName(hungry)
+	until := func(what string, ok func(managerapi.Health) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+			all, err := api.Health(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok(all[hungry]) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %+v, %+v", what, all[hungry], inspect(hn).State)
+			}
 		}
-		if time.Now().After(deadline) {
-			t.Error("nobody noticed that memory ran out")
-			break
+	}
+	since := inspect(hn).State.StartedAt
+	for try := range 20 {
+		health(hungry)
+		before := time.Now()
+		_, code, err := m.exec(ctx, hn, time.Minute, "sh", "-c",
+			`echo 500 > /proc/self/oom_score_adj; exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'`)
+		if s := inspect(hn).State; !s.Running || s.StartedAt != since {
+			t.Fatalf("try %d ended the instance: %+v", try, s)
 		}
+		if code != 137 {
+			t.Errorf("try %d: the program ended with %d, %v after %v", try, code, err, time.Since(before))
+		}
+	}
+	until("nobody noticed that memory ran out", func(h managerapi.Health) bool { return h.OutOfMemory != "" && !h.Ended })
+
+	// If it ends all the same, that is known until it runs again.
+	m.exec(ctx, hn, time.Minute, "sh", "-c",
+		`(echo 500 > /proc/self/oom_score_adj; exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'); kill -9 -1`)
+	until("nobody knows why it ended", func(h managerapi.Health) bool { return h.Ended && h.OutOfMemory != "" })
+	ensure(hungry)
+	if h := health(hungry); h.Ended || h.OutOfMemory == "" {
+		t.Errorf("after a new start: %+v", h)
 	}
 	if err := api.Remove(ctx, hungry); err != nil {
 		t.Error(err)

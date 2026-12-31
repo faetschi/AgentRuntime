@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -30,7 +31,8 @@ type change struct {
 type health struct {
 	mu      sync.Mutex
 	now     map[string]managerapi.Health // running instances
-	oom     map[string]string            // when memory last ran out, also in an earlier run
+	oom     map[string]time.Time         // when memory last ran out, also in an earlier run
+	killed  map[string]time.Time         // when the last run ended, if it was killed and no call did that
 	changes map[change]time.Time         // when the last one ended, or a time to come while it goes on
 }
 
@@ -57,15 +59,25 @@ func (h *health) forget(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.oom, id)
+	delete(h.killed, id)
 }
 
 func (h *health) all() map[string]managerapi.Health {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make(map[string]managerapi.Health, len(h.now))
-	for id, one := range h.now {
-		one.OutOfMemory = h.oom[id]
-		out[id] = one
+	for id, at := range h.killed {
+		// Docker tells of both separately, in any order. Linux kills the main process at once or milliseconds later.
+		if oom, ok := h.oom[id]; ok && at.Sub(oom).Abs() < 10*time.Second {
+			out[id] = managerapi.Health{Ended: true}
+		}
+	}
+	maps.Copy(out, h.now)
+	for id, one := range out {
+		if at, ok := h.oom[id]; ok {
+			one.OutOfMemory = at.UTC().Format(time.RFC3339Nano)
+			out[id] = one
+		}
 	}
 	return out
 }
@@ -173,8 +185,15 @@ func (h *health) event(e events.Message) {
 	defer h.mu.Unlock()
 	if e.Action == events.ActionDie {
 		delete(h.now, id)
+		delete(h.killed, id)
 		// An answer from before that may still be on its way in. A call that goes on stays noted.
 		if c, now := (change{id, false}), time.Now(); now.After(h.changes[c]) {
+			if e.Actor.Attributes["exitCode"] == "137" { // SIGKILL
+				if h.killed == nil {
+					h.killed = map[string]time.Time{}
+				}
+				h.killed[id] = at
+			}
 			if h.changes == nil {
 				h.changes = map[change]time.Time{}
 			}
@@ -183,9 +202,9 @@ func (h *health) event(e events.Message) {
 		return
 	}
 	if h.oom == nil {
-		h.oom = map[string]string{}
+		h.oom = map[string]time.Time{}
 	}
-	h.oom[id] = at.UTC().Format(time.RFC3339Nano)
+	h.oom[id] = at
 }
 
 func (m *manager) serveHealth(api *http.ServeMux) {

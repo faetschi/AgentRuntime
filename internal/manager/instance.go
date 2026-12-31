@@ -187,7 +187,10 @@ func (m *manager) spec(id, home, imageID, networkID string) client.ContainerCrea
 				// The source is completed when the container is made: the hash of the settings must not change with it.
 				{Type: mount.TypeVolume, Source: managerapi.TmpVolumeName(id), Target: "/tmp"},
 			},
-			LogConfig: container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
+			// Linux never kills these for memory: init and Pi Roam's server. What people and agents start raises its own
+			// (deploy/instance/Dockerfile and the bridge plugin), so one program doesn't end the instance for all.
+			OomScoreAdj: -1000,
+			LogConfig:   container.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
 			Resources: container.Resources{
 				Memory: m.memory, MemorySwap: m.memory, NanoCPUs: m.nanoCPUs, PidsLimit: &pids,
 			},

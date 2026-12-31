@@ -66,6 +66,8 @@ func healthOf(state, job string, m managerapi.Health, disk diskRow) (h health) {
 	switch {
 	case job != "":
 		h.Kind, h.Word = "busy", job
+	case state == managerapi.Stopped && m.Ended:
+		h.Kind, h.Word, h.RanOut = "stopped", "Stopped: memory ran out", m.OutOfMemory
 	case state == managerapi.Stopped:
 		h.Kind, h.Word = "stopped", "Stopped"
 	case !h.Running:

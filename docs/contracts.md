@@ -102,7 +102,7 @@ The manager is not on the instances' networks, so `edge` asks: `GET /` on port 8
 - An instance does not answer if `checkedAt` is later than `answeredAt`, both of this run. Empty `checkedAt`: not known yet, up to 30 seconds after a start, and longer while it can't be asked. If `checkedAt` is more than about a minute old, nobody could ask: `edge` or its way to the instance is the trouble.
 - A stop, backup, restore, delete, removal of a volume or measurement with the programs held (`docker pause`) takes the instance out of the answer until it is asked again. During an `ensure` a missing answer counts only if this run has answered before.
 - `memory` is what the kernel counts for the container without its file cache (`inactive_file` and `active_file`; `docker stats` leaves out only the first). The kernel's own memory for files stays in. `memoryLimit` 0: not measured.
-- `outOfMemory` comes from Docker's `oom` events, so also when only a program in the instance was killed, not which one. Linux 7.0 often kills Pi Roam as well a few milliseconds later, and then the instance stops. It stays after a restart; compare it with `startedAt`. A manager that starts sees only what is left of Docker's last 256 events of any kind, so it may not know of an earlier one.
+- `outOfMemory` comes from Docker's `oom` events, so also when only a program in the instance was killed, not which one. It stays after a restart; compare it with `startedAt`. If the instance itself was killed within 10 seconds of that, and by no call, the list also has it while it is stopped, with `ended`. A manager that starts sees only what is left of Docker's last 256 events of any kind, so it may not know of an earlier one.
 
 ## What the manager puts into an instance
 
@@ -117,7 +117,11 @@ Written into the container before it starts, owned by root, readable by all, not
 
 Environment: `AGENTRUNTIME_INSTANCE=<id>`, `HTTP_PROXY` and `HTTPS_PROXY` (and lower case) `=http://egress:3128`, `NO_PROXY=localhost,127.0.0.1,egress`, `NODE_USE_ENV_PROXY=1`.
 
-Hardening: non-root user, all capabilities dropped, `no-new-privileges`, init process, memory limit with no extra swap, CPU and process limits. While an instance starts, it may use twice its CPU limit, one instance at a time and if the server has so many CPUs; `ensure` takes that back before it answers, so before anyone gets in. After a manager that was cut off meanwhile, its repair loop does. The seccomp profile is Docker's default (from `github.com/moby/profiles/seccomp`, so the version is AgentRuntime's and not the server's) without the `ioctl` commands `FS_IOC_FSSETXATTR`, `FS_IOC_SETFLAGS` and `FS_IOC32_SETFLAGS`. They fail with `EPERM`, so `chattr` does not work in an instance. The newer `file_setattr` is not in the default profile either.
+Hardening: non-root user, all capabilities dropped, `no-new-privileges`, init process, memory limit with no extra swap, CPU and process limits. While an instance starts, it may use twice its CPU limit, one instance at a time and if the server has so many CPUs; `ensure` takes that back before it answers, so before anyone gets in. After a manager that was cut off meanwhile, its repair loop does.
+
+When memory runs out, Linux kills a program by its `oom_score_adj`. Init and Pi Roam's server have -1000, so never them: Linux 7.0 otherwise often kills the server a few milliseconds after the program that was too big. A session's process sets itself to 0 (bridge plugin), and each `bash`, so what agents and terminals run, to 500 (`BASH_ENV` and `/etc/bash.bashrc` in the image). This is against accidents: a program may set itself back to -1000. If such programs fill the memory, the instance hangs until someone stops it, and if the whole server runs out, Linux kills others first.
+
+The seccomp profile is Docker's default (from `github.com/moby/profiles/seccomp`, so the version is AgentRuntime's and not the server's) without the `ioctl` commands `FS_IOC_FSSETXATTR`, `FS_IOC_SETFLAGS` and `FS_IOC32_SETFLAGS`. They fail with `EPERM`, so `chattr` does not work in an instance. The newer `file_setattr` is not in the default profile either.
 
 The image brings `/etc/pi/pi.json` and the bridge plugin in `/opt/agentruntime/plugins/bridge`, both owned by root, and starts:
 

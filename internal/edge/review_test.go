@@ -160,10 +160,17 @@ func TestStartingPageReloadWaits(t *testing.T) {
 		v.e.forget("it")
 		for range 2 {
 			page := text(v.want(v.do("POST", host, "/open/it", "", portalOrigin, cookie(portalCookie, ann)), 200))
-			if !strings.Contains(page, "refresh") {
+			if !strings.Contains(page, "refresh") || strings.Contains(page, "memory ran out") {
 				t.Fatal(page)
 			}
 		}
+		v.manager.set(func() {
+			v.manager.health = map[string]managerapi.Health{"it": {Ended: true, OutOfMemory: time.Now().UTC().Format(time.RFC3339)}}
+		})
+		if page := text(v.do("POST", host, "/open/it", "", portalOrigin, cookie(portalCookie, ann))); !strings.Contains(page, "because its memory ran out") {
+			t.Fatal(page)
+		}
+		v.manager.set(func() { v.manager.health = nil })
 		answer := make(chan string)
 		go func() { answer <- text(reload()) }()
 		select {

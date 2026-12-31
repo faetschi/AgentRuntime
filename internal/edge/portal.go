@@ -44,11 +44,12 @@ var _ = template.Must(pages.Parse(`
 </ul>{{end}}
 
 {{define "starting"}}{{template "head" "Starting"}}
-{{if .}}<meta http-equiv="refresh" content="2;url={{.}}">{{else}}<meta http-equiv="refresh" content="2">{{end}}
+{{with .Next}}<meta http-equiv="refresh" content="2;url={{.}}">{{else}}<meta http-equiv="refresh" content="2">{{end}}
 {{template "gatebody"}}
 <h1>Starting the instance…</h1>
 <p role="status">{{template "lamp" (lamp "busy" "Starting")}}</p>
-<p>This usually takes a moment, and longer after an update. This page goes on by itself.</p>{{end}}
+<p>This usually takes a moment, and longer after an update. This page goes on by itself.</p>
+{{with .RanOut}}<p>It stopped {{template "time" (ago .)}} because its memory ran out. Programs in it ended. Files and chats are still there.</p>{{end}}{{end}}
 
 {{define "enter"}}{{template "gate" "Opening"}}
 <h1>Opening the instance…</h1>
@@ -296,7 +297,7 @@ func (e *edge) openInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !e.await(r.Context(), r, s) {
-		render(w, http.StatusOK, "starting", "/open/"+id)
+		e.starting(w, r, id, "/open/"+id)
 		return
 	}
 	if s.err != nil {

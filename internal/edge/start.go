@@ -71,3 +71,13 @@ func (e *edge) await(ctx context.Context, r *http.Request, s *start) bool {
 	}
 	return false
 }
+
+// starting shows the starting page, which goes on to next, or loads itself again if that is "". It says why the instance
+// stopped if memory was the reason: whoever was in it did not see that.
+func (e *edge) starting(w http.ResponseWriter, r *http.Request, id, next string) {
+	page := struct{ Next, RanOut string }{Next: next}
+	if all, err := e.healths(r.Context()); err == nil && all[id].Ended {
+		page.RanOut = all[id].OutOfMemory
+	}
+	render(w, http.StatusOK, "starting", page)
+}

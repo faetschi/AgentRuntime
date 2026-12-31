@@ -172,7 +172,7 @@ func TestSpecAndFiles(t *testing.T) {
 	s := m.spec("it", "ar-v-it", "sha256:a", "n1")
 	h := s.HostConfig
 	if s.Name != "ar-i-it" || s.Config.User != "1000:1000" || h.CapDrop[0] != "ALL" || !slices.Contains(h.SecurityOpt, "no-new-privileges") ||
-		!*h.Init || h.Memory != h.MemorySwap || *h.PidsLimit != 1024 || h.Privileged || h.PortBindings != nil {
+		!*h.Init || h.OomScoreAdj != -1000 || h.Memory != h.MemorySwap || *h.PidsLimit != 1024 || h.Privileged || h.PortBindings != nil {
 		t.Errorf("hardening: %+v %+v", s.Config, h)
 	}
 	before := configHash(s, files("it"))
