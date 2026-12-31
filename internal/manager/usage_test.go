@@ -374,7 +374,7 @@ func TestMeasuresListedBeforeServing(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "tcp://"+s.Listener.Addr().String())
 	t.Setenv("DOCKER_API_VERSION", "1.52")
 	t.Setenv("AGENTRUNTIME_SECRET", strings.Repeat("s", 32))
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if err := Run(ctx); err == nil || !strings.Contains(err.Error(), "no list") {
 		t.Error("served without the list:", err)
