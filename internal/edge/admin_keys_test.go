@@ -115,7 +115,7 @@ func TestAdminKeys(t *testing.T) {
 	}
 
 	// Deleting one in use names who uses it and takes only that as confirmed.
-	if page := v.view(ann, "/admin/keys/team/delete", 200); !strings.Contains(page, `name="users" value="`+fingerprint([]string{"it"})+`"`) || !strings.Contains(page, "No company key") {
+	if page := v.view(ann, "/admin/keys/team/delete", 200); !strings.Contains(page, `name="users" value="`+fingerprint([]string{"it"})+`"`) || !strings.Contains(page, "no company key") {
 		t.Fatal(page)
 	}
 	try(409, "/admin/keys/team/delete")
@@ -273,7 +273,7 @@ func TestAdminKeysNoAnswer(t *testing.T) {
 	v.e.keyStore = hookedKeys{realKeys: k, save: func(context.Context) error { return aikeys.ErrNoAnswer }}
 	for _, path := range []string{"/admin/new-key", "/admin/keys/team/replace"} {
 		status, out := v.post(ann, path, "name", "team", "provider", aikeys.OpenCode, "secret", "s", "password", password)
-		if status != 503 || !strings.Contains(out, "This may have been done, check the list.") || !strings.Contains(out, "<td data-label=\"Key\" class=\"name\"><div>team") {
+		if status != 503 || !strings.Contains(out, "This may have been done, check the list.") || !strings.Contains(out, `<a href="/admin/keys/team">team</a>`) {
 			t.Fatal(path, status, out)
 		}
 	}

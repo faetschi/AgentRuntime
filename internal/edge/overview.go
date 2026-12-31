@@ -83,6 +83,7 @@ func personHref(name string) string { return "/admin/people/" + url.PathEscape(n
 type place struct {
 	store.Instance
 	Job  string // what is being done with it
+	Lamp lamp
 	Href string // "" for one without a page
 	Gone bool   // not in the database, though its container runs
 }
@@ -91,7 +92,7 @@ func (a *admin) overview() {
 	users, err1 := a.store.Users()
 	instances, err2 := a.store.Instances()
 	memberships, err3 := a.store.Memberships()
-	latest, err4 := a.store.AuditEntries("", "", 0, 12)
+	latest, err4 := a.store.AuditEntries("", "", 0, 8)
 	unfinished, err5 := a.store.UnfinishedJobs()
 	names := instanceNames(instances)
 	failures, reused, err6 := a.failedJobs(names)
@@ -103,10 +104,12 @@ func (a *admin) overview() {
 	var states map[string]managerapi.Status
 	var limits managerapi.Limits
 	var listing aikeys.Listing
-	var stateErr, limitErr, keyErr error
+	var healths map[string]managerapi.Health
+	var stateErr, limitErr, keyErr, healthErr error
 	var wg sync.WaitGroup
 	wg.Go(func() { states, stateErr = a.listStates(a.r.Context()) })
 	wg.Go(func() { listing, keyErr = a.listKeys() })
+	wg.Go(func() { healths, healthErr = a.healths(a.r.Context()) })
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(a.r.Context(), 5*time.Second)
 		defer cancel()
@@ -118,10 +121,28 @@ func (a *admin) overview() {
 
 	link := func(id string) piece { return piece{Text: cmp.Or(names[id], id), Href: instanceHref(id)} }
 	doing := jobTexts(unfinished)
+	sizes, at := a.sizes(nil) // what there is: looking at this page measures nothing
 	var running, busy []place
-	var down []piece // though they should run
+	var down []piece                         // though they should run
+	var silent, fullMemory, fullDisk []piece // the last two only nearly
 	for _, i := range byName(instances) {
-		switch p := (place{Instance: i, Job: doing[i.ID], Href: instanceHref(i.ID)}); {
+		disk := diskText(sizes, at, i.ID)
+		h := healthOf(cmp.Or(states[i.ID].State, managerapi.Stopped), doing[i.ID], healths[i.ID], disk)
+		p := link(i.ID)
+		if h.Silent {
+			silent = append(silent, p)
+		}
+		if h.Memory != nil && h.Memory.Near() {
+			fullMemory = append(fullMemory, piece{Text: p.Text + ": " + h.Memory.Text + " of " + h.Limit, Href: p.Href})
+		}
+		if !disk.Home.Over && !disk.Tmp.Over && (disk.Home.Near() || disk.Tmp.Near()) {
+			most := disk.Home
+			if disk.Tmp.Percent > most.Percent {
+				most = disk.Tmp
+			}
+			fullDisk = append(fullDisk, piece{Text: p.Text + ": " + most.Text + " of " + disk.Limit, Href: p.Href})
+		}
+		switch p := (place{Instance: i, Job: doing[i.ID], Lamp: lamp{h.Kind, h.Word}, Href: instanceHref(i.ID)}); {
 		case states[i.ID].State == managerapi.Running:
 			running = append(running, p)
 		case p.Job != "":
@@ -136,7 +157,7 @@ func (a *admin) overview() {
 		if names[id] != "" || states[id].State != managerapi.Running {
 			continue
 		}
-		p := place{Instance: store.Instance{ID: id, Name: id}, Job: doing[id]}
+		p := place{Instance: store.Instance{ID: id, Name: id}, Job: doing[id], Lamp: lamp{"running", "Running"}}
 		// The instances were read before the manager was asked: one created in between is no leftover.
 		var missing store.NoInstance
 		if err := a.store.HasInstance(id); err == nil {
@@ -147,14 +168,17 @@ func (a *admin) overview() {
 			fail(a.w, err)
 			return
 		}
-		p.Gone = true
+		p.Gone, p.Lamp = true, lamp{"failed", "Unknown, but running"}
 		deleted, err := a.store.WasDeleted(id)
 		if err != nil {
 			fail(a.w, err)
 			return
 		}
 		if deleted {
-			p.Href = instanceHref(id)
+			p.Href, p.Lamp.Word = instanceHref(id), "Deleted, still running"
+		}
+		if p.Job != "" {
+			p.Lamp = lamp{"busy", p.Job}
 		}
 		running = append(running, p)
 		if p.Job == "" {
@@ -165,6 +189,10 @@ func (a *admin) overview() {
 			gone = append(gone, piece{Text: name, Href: p.Href})
 		}
 	}
+
+	slices.SortStableFunc(running, func(a, b place) int {
+		return slices.Index(lampOrder, a.Lamp.Kind) - slices.Index(lampOrder, b.Lamp.Kind)
+	})
 
 	var notices []notice
 	add := func(level, title, text string, links ...piece) {
@@ -234,7 +262,35 @@ func (a *admin) overview() {
 		add("warn", "No default AI key is set, and "+count(withDefault, "instance uses it", "instances use it"),
 			"There is no AI in them until you give them another key, or set a default one on the server.", piece{Text: "AI keys", Href: "/admin/keys"})
 	}
-	sizes, at := a.sizes(nil) // what there is: looking at this page measures nothing
+	if len(silent) > 0 {
+		add("bad", count(len(silent), "instance does", "instances do")+" not answer", "It runs, but nobody can use it. Stop it, then open it again. That ends what runs in it; files and chats stay.", silent...)
+	}
+	if len(fullMemory) > 0 {
+		add("warn", "Memory nearly full in "+count(len(fullMemory), "instance", "instances"), "When it runs out, programs in the instance are ended. Its members can end programs they don't need, or you stop the instance.", fullMemory...)
+	}
+	if len(fullDisk) > 0 {
+		add("warn", "Disk nearly full in "+count(len(fullDisk), "instance", "instances"), "Its members can delete files they don't need.", fullDisk...)
+	}
+	var spent, nearlySpent []piece
+	for _, k := range listing.Keys {
+		b := budgetOf(k)
+		if b == nil || b.Word() == "" {
+			continue
+		}
+		p := piece{Text: k.Name + ": " + b.Spent + " of " + b.Limit, Href: "/admin/keys/" + url.PathEscape(k.Name)}
+		if b.Share.Over {
+			spent = append(spent, p)
+		} else {
+			nearlySpent = append(nearlySpent, p)
+		}
+	}
+	const change = "Give its instances another key, or change the budget on the AI gateway's own page. The setup guide says how, under AI gateway."
+	if len(spent) > 0 {
+		add("bad", count(len(spent), "AI key has", "AI keys have")+" used up the budget", "The AI gateway refuses requests until the budget starts again. "+change, spent...)
+	}
+	if len(nearlySpent) > 0 {
+		add("warn", count(len(nearlySpent), "AI key has", "AI keys have")+" nearly used up the budget", "Once it is used up, the AI gateway refuses requests until the budget starts again. "+change, nearlySpent...)
+	}
 	var over []piece
 	for _, i := range instances {
 		if v, is := sizes[i.ID].Over(); is {
@@ -274,17 +330,28 @@ func (a *admin) overview() {
 			disabled++
 		}
 	}
-	limit := "unknown"
-	if limitErr == nil {
-		limit = strconv.Itoa(limits.MaxRunning)
+	stopped := 0
+	for _, i := range instances {
+		if states[i.ID].State != managerapi.Running {
+			stopped++
+		}
+	}
+	named := 0
+	for _, k := range listing.Keys {
+		if k.Name != aikeys.None {
+			named++
+		}
+	}
+	if listing.DefaultProvider != "" {
+		named++
 	}
 	places := 0 // as many as there are, when it is known how many are taken
 	if limitErr == nil && stateErr == nil {
 		places = limits.MaxRunning
 	}
 	a.page(http.StatusOK, "overview", data{"Places": places, "People": len(users), "Disabled": disabled, "Instances": len(instances), "Unknown": stateErr != nil,
-		"Running": running, "Free": max(limits.MaxRunning-len(running), 0), "Limit": limit, "Busy": busy,
-		"Notices": notices, "Problems": problems, "Disk": disk, "Log": tell(latest, users, instances), "Idle": a.idleText()})
+		"Running": running, "Free": max(limits.MaxRunning-len(running), 0), "Busy": busy, "Stopped": stopped, "NoHealth": healthErr != nil && len(running) > 0, "KeyCount": named, "KeysDown": keyErr != nil,
+		"Notices": notices, "Problems": problems, "Disk": disk, "Log": tell(latest, users, instances)})
 }
 
 func links(ids []string, link func(string) piece) (all []piece) {
@@ -334,7 +401,7 @@ func jobTexts(unfinished []store.Job) map[string]string {
 	texts := map[string]string{}
 	for _, j := range unfinished {
 		if texts[j.Instance] == "" { // the oldest runs, the others wait
-			texts[j.Instance] = cmp.Or(map[string]string{"backup": "Backing up", "stop": "Stopping", "restart": "Restarting", "delete": "Deleting"}[j.Action], j.Action) + " now"
+			texts[j.Instance] = cmp.Or(map[string]string{"backup": "Backing up", "stop": "Stopping", "restart": "Restarting", "delete": "Deleting"}[j.Action], j.Action)
 		}
 	}
 	return texts

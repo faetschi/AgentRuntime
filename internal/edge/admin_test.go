@@ -129,7 +129,7 @@ func (v *env) job(id string) store.Job {
 var adminPages = []string{
 	"/admin", "/admin/people", "/admin/people?q=a", "/admin/new-person", "/admin/people/bob", "/admin/people/bob/disable", "/admin/people/bob/delete",
 	"/admin/instances", "/admin/new-instance", "/admin/instances/it", "/admin/instances/it/members/ann/remove",
-	"/admin/instances/it/delete", "/admin/keys", "/admin/new-key", "/admin/keys/team/replace", "/admin/keys/team/delete", "/admin/audit", "/admin/audit?person=ann&instance=it&page=2",
+	"/admin/instances/it/delete", "/admin/instances/it/stop", "/admin/instances/it/backup", "/admin/help", "/admin/keys", "/admin/keys/team", "/admin/new-key", "/admin/keys/team/replace", "/admin/keys/team/delete", "/admin/audit", "/admin/audit?person=ann&instance=it&page=2",
 }
 
 var adminPosts = []string{
@@ -137,7 +137,7 @@ var adminPosts = []string{
 	"/admin/people/bob/instances", "/admin/people/bob/rename", "/admin/people/bob/delete", "/admin/instances", "/admin/instances/it/rename", "/admin/instances/it/members",
 	"/admin/instances/it/members/ann/remove", "/admin/instances/it/stop", "/admin/instances/it/backup",
 	"/admin/instances/it/keep-running", "/admin/instances/it/delete", "/admin/instances/it/key", "/admin/keys",
-	"/admin/new-key", "/admin/keys/team/replace", "/admin/keys/team/delete",
+	"/admin/new-key", "/admin/keys/team/replace", "/admin/keys/team/delete", "/admin/keys/team/instances", "/admin/check",
 }
 
 // A form that would do something at every one of the addresses above.
@@ -290,7 +290,7 @@ func TestAdminActions(t *testing.T) {
 		t.Fatal(j)
 	}
 	v.done(ann, "/admin/instances/ops/key", "key", "team")
-	if !strings.Contains(v.view(ann, "/admin/instances/ops", 200), "Uses: team") {
+	if !strings.Contains(v.view(ann, "/admin/instances/ops", 200), `value="team" selected`) {
 		t.Fatal("key")
 	}
 	v.done(ann, "/admin/keys", "instance", "it", "key", "none")
@@ -306,7 +306,7 @@ func TestAdminActions(t *testing.T) {
 	if !strings.Contains(v.view(ann, "/admin/instances/ops", 200), "ar-v-ops") {
 		t.Fatal("does not say the data stays")
 	}
-	if status, out := v.post(ann, "/admin/instances", "id", "ops", "name", "Again"); status != 400 || !strings.Contains(out, "Use an old ID again") || !strings.Contains(out, `value="Again"`) {
+	if status, out := v.post(ann, "/admin/instances", "id", "ops", "name", "Again"); status != 400 || !strings.Contains(out, "A deleted instance had the ID") || !strings.Contains(out, "Use the old data") || !strings.Contains(out, `value="Again"`) {
 		t.Fatal(status, out)
 	}
 	v.done(ann, "/admin/instances", "id", "ops", "reuse", "1")
@@ -335,7 +335,7 @@ func TestAdminActions(t *testing.T) {
 		{"/admin/keys", "instance", "nope", "key", "team"},
 		{"/admin/instances/it/keep-running", "on", "maybe"},
 	} {
-		if status, out := v.post(ann, c[0], c[1:]...); status != 400 || !strings.Contains(out, `class="error"`) {
+		if status, out := v.post(ann, c[0], c[1:]...); status != 400 || !strings.Contains(out, `class="error"`) && !strings.Contains(out, `aria-invalid="true"`) {
 			t.Errorf("%v: %d %s", c, status, out)
 		}
 	}
@@ -394,6 +394,7 @@ func TestAdminEscaping(t *testing.T) {
 	_, refused := v.post(ann, "/admin/people", "name", evil, "display", evil, "password", password, "again", password)
 	_, unknown := v.post(ann, "/admin/instances/it/key", "key", evil)
 	for _, out := range append(pages, refused, unknown) {
+		out = strings.Replace(out, `<script src="/_agentruntime/admin.js"></script>`, "", 1)
 		if strings.Contains(out, "<script") || strings.Contains(out, `"><`+"script") {
 			t.Fatal("not escaped:", out)
 		}
@@ -403,8 +404,16 @@ func TestAdminEscaping(t *testing.T) {
 		t.Fatal("done")
 	}
 	res := v.want(v.do("GET", host, "/admin", "", cookie(portalCookie, ann)), 200)
-	if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'none'") || res.Header.Get("Cache-Control") != "no-store" {
+	if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'; connect-src 'self'; form-action") || res.Header.Get("Cache-Control") != "no-store" {
 		t.Fatal(csp)
+	}
+	// Only there.
+	for _, p := range []string{"/", "/admin/nothing", "/admin/people/nobody"} {
+		res := v.do("GET", host, p, "", cookie(portalCookie, ann))
+		b, _ := io.ReadAll(res.Body)
+		if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'none'") || strings.Contains(csp, "connect-src") || strings.Contains(string(b), "<script") {
+			t.Fatal(p, csp)
+		}
 	}
 }
 
@@ -442,7 +451,7 @@ func TestOverviewNotices(t *testing.T) {
 	v.done(ann, "/admin/instances/it/stop")
 	v.settled()
 	shows(false, "IT: backup, 1 h ago")
-	if page := v.view(ann, "/admin/instances/it", 200); !strings.Contains(page, "The last backup started here failed, 1 h ago") {
+	if page := v.view(ann, "/admin/instances/it", 200); !strings.Contains(page, "The last backup failed, 1 h ago") {
 		t.Error("the instance's page does not say what failed", page)
 	}
 	v.done(ann, "/admin/instances/it/backup")
@@ -455,7 +464,7 @@ func TestOverviewNotices(t *testing.T) {
 	v.settled()
 	v.manager.set(func() { v.manager.err = nil })
 	shows(false, `<a href="/admin/instances/legal">legal: delete, just now</a>`)
-	if page := v.view(ann, "/admin/instances/legal", 200); !strings.Contains(page, "The last delete started here failed") {
+	if page := v.view(ann, "/admin/instances/legal", 200); !strings.Contains(page, "The last delete failed") {
 		t.Error("the deleted instance's page does not say what failed", page)
 	}
 	v.done(ann, "/admin/instances/legal/delete", "confirm", "legal")
@@ -471,7 +480,7 @@ func TestOverviewNotices(t *testing.T) {
 	shows(false, "1 instance is stopped, but set to keep running")
 	v.must(v.db.SetKeepRunning("it", false))
 	v.manager.set(func() { clear(v.manager.running); v.manager.max = 0 })
-	shows(true, "0 of 7 places taken")
+	shows(true, "<strong>0 <small>of 7 places")
 
 	v.manager.set(func() {
 		for n := range 7 { // as many as may run
@@ -483,7 +492,7 @@ func TestOverviewNotices(t *testing.T) {
 	shows(false, "All 7 places")
 	v.manager.set(func() { v.manager.err = errors.New("no answer") })
 	shows(false, "does not answer", "docker logs agentruntime-manager")
-	if strings.Contains(v.view(ann, "/admin", 200), "places taken") {
+	if strings.Contains(v.view(ann, "/admin", 200), " places</small>") {
 		t.Error("says how many places are taken, which nobody knows")
 	}
 	v.manager.set(func() { v.manager.err = nil; clear(v.manager.running) })
@@ -506,10 +515,10 @@ func TestLoginTurnedOff(t *testing.T) {
 	}{{false, "bob"}, {true, "bob"}, {true, carl.Name}} { // there is no company login here
 		v.e.localOff = c.off
 		off := c.off || c.name != "bob"
-		if page := v.view(ann, "/admin/people/"+c.name, 200); strings.Contains(page, "<small>can log in") == off || strings.Contains(page, "login is turned off") != off {
+		if page := v.view(ann, "/admin/people/"+c.name, 200); strings.Contains(page, `<span class="state enabled">`) == off || strings.Contains(page, "login is turned off") != off {
 			t.Error(c, page)
 		}
-		if page := v.view(ann, "/admin/people?q="+c.name, 200); strings.Contains(page, "They can log in") == off || strings.Contains(page, "No way to log in") != off {
+		if page := v.view(ann, "/admin/people?q="+c.name, 200); strings.Contains(page, `<td data-label="Access"><span class="state enabled">`) == off || strings.Contains(page, "Can&#39;t log in") != off {
 			t.Error(c, page)
 		}
 		_, notice, _ := strings.Cut(v.view(ann, "/admin", 200), "in no instance yet")
@@ -528,10 +537,10 @@ func TestLoginOfEarlierProvider(t *testing.T) {
 		_, _, err := v.db.CompanyLogin(store.Identity{Issuer: issuer, Subject: name, Names: []string{name}}, false)
 		v.must(err)
 		off := name == "carl"
-		if page := v.view(ann, "/admin/people/"+name, 200); strings.Contains(page, "<small>can log in") == off || strings.Contains(page, "from another provider") != off {
+		if page := v.view(ann, "/admin/people/"+name, 200); strings.Contains(page, `<span class="state enabled">`) == off || strings.Contains(page, "from another provider") != off {
 			t.Error(name, page)
 		}
-		if page := v.view(ann, "/admin/people?q="+name, 200); strings.Contains(page, "They can log in") == off || strings.Contains(page, "No way to log in") != off {
+		if page := v.view(ann, "/admin/people?q="+name, 200); strings.Contains(page, `<span class="state enabled">`) == off || strings.Contains(page, "Can&#39;t log in") != off {
 			t.Error(name, page)
 		}
 		_, notice, _ := strings.Cut(v.view(ann, "/admin", 200), "in no instance yet")
@@ -559,7 +568,7 @@ func TestDeletedStillRuns(t *testing.T) {
 		v.manager.running["legal"], v.manager.running["it"], v.manager.running["never-known"] = "x", "x", "x"
 	})
 	page, allRight := v.overview(ann)
-	for _, want := range []string{"3 of 7 places taken", "2 containers run without an instance", "ar-i-never-known", `<a href="/admin/instances/legal">legal</a><small><span class="state failed">deleted, still running`} {
+	for _, want := range []string{"<strong>3 <small>of 7 places", "2 containers run without an instance", "ar-i-never-known", "Deleted, still running"} {
 		if !strings.Contains(page, want) {
 			t.Error("missing", want)
 		}
@@ -589,7 +598,7 @@ func TestCreatedWhileLooking(t *testing.T) {
 			v.must(v.db.CreateInstance("new", "New", false))
 		}
 	})
-	if page, allRight := v.overview(ann); !allRight || strings.Contains(page, "unknown, but running") || !strings.Contains(page, `<a href="/admin/instances/new">new</a>`) {
+	if page, allRight := v.overview(ann); !allRight || strings.Contains(page, "Unknown, but running") || !strings.Contains(page, `<a href="/admin/instances/new">new</a>`) {
 		t.Error(page)
 	}
 }
@@ -634,7 +643,7 @@ func TestLongListNamesAll(t *testing.T) {
 		v.must(v.db.AddUser("p"+strconv.Itoa(n), "", password))
 	}
 	page, _ := v.overview(ann)
-	shown, more, folded := strings.Cut(page, "<details><summary>2 more</summary>")
+	shown, more, folded := strings.Cut(page, `<details class="more"><summary>2 more</summary>`)
 	more, _, _ = strings.Cut(more, "</details>")
 	if !folded || strings.Count(more, "/admin/people/") != 2 {
 		t.Fatal(page)
@@ -698,7 +707,7 @@ func TestAdminJobs(t *testing.T) {
 
 	v.done(ann, "/admin/instances/it/backup")
 	eventually(t, func() bool { return v.job("it").State == store.JobRunning })
-	if page := v.view(ann, "/admin/instances/it", 200); !strings.Contains(page, "Still working") {
+	if page := v.view(ann, "/admin/instances/it", 200); !strings.Contains(page, "Backing up</span>") {
 		t.Fatal(page)
 	}
 	// One at a time: another action is refused.
@@ -792,7 +801,7 @@ func TestAdminRenameAndDeletePerson(t *testing.T) {
 	v.must(v.db.AddMember("legal", "bob", true))
 
 	v.done(ann, "/admin/people/bob/rename", "display", " Bob B ")
-	if out := v.view(ann, "/admin/people/bob", 200); !strings.Contains(out, "Bob B") || !strings.Contains(out, ">User</td>") || !strings.Contains(out, ">Admin</td>") {
+	if out := v.view(ann, "/admin/people/bob", 200); !strings.Contains(out, "Bob B") || !strings.Contains(out, `aria-label="Role in Legal"><option value="member">User</option><option value="admin" selected>Admin`) {
 		t.Fatal(out)
 	}
 	if status, _ := v.post(ann, "/admin/people/bob/rename", "display", " "); status != 400 {

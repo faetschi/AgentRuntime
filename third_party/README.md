@@ -22,6 +22,10 @@ Commit Mono, in Maui's `fonts.ts`, is under `OFL.txt` with these copyright lines
 
 "Caddy" is a registered trademark of Stack Holdings GmbH. The licences above give no right to use a project's name or logo for your own product.
 
+## Icons
+
+[Lucide](https://github.com/lucide-icons/lucide) 0.468.0, under [ISC](lucide/LICENSE), partly from Feather (MIT). The shapes of the icons the admin pages use are copied, unchanged, into [`internal/edge/icons.go`](../internal/edge/icons.go).
+
 ## Data
 
 | File | From | Licence | What we changed |

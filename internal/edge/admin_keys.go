@@ -21,32 +21,48 @@ import (
 const companyProof = 10 * time.Minute
 
 var _ = template.Must(pages.Parse(`
-{{define "key"}}{{template "head" .Title}}{{template "admin" .}}
-{{template "heading" ((heading .Title "The key is stored on the server and never shown again, to nobody.").Under "/admin/keys" "AI keys")}}
-<form method="post" action="{{.Action}}" class="narrow" autocomplete="off">
-{{template "alert" .Error}}
-{{if .Key}}<p>The new key replaces the old one at once in every instance that uses {{.Key}}. If you change the provider or what it may use, stop the running ones and open them again: until then their AI may be refused.</p>{{else}}
-<label>Name <input name="name" value="{{.F.Get "name"}}" required maxlength="40" autocapitalize="none" autocomplete="off" aria-describedby="name-help"></label>
-<p class="hint" id="name-help">Up to 40 of a-z, 0-9 and -. Name it after the team or person, never after the key itself.</p>{{end}}
-<label>Provider <select name="provider">{{range .Providers}}<option{{if eq . $.Provider}} selected{{end}}>{{.}}</option>{{end}}</select></label>
-<label>Only for gateway: what it may use <input name="use" value="{{.Use}}" autocapitalize="none" autocomplete="off" aria-describedby="use-help"></label>
-<p class="hint" id="use-help">anthropic, openai, google or &lt;gateway provider&gt;/&lt;model&gt;, with spaces between them.</p>
-<label>API key, or the gateway's virtual key <input type="password" name="secret" required autocomplete="off"></label>
-{{if .Me.Company}}<p>This works for 10 minutes after you logged in. Later, log out and in again first.</p>{{else}}
-<label>Your own password <input type="password" name="password" required autocomplete="current-password"></label>{{end}}
-{{template "buttons" (buttons "Save key" "/admin/keys")}}
+{{define "key-form"}}{{template "head" .Title}}{{template "admin" .}}
+{{template "heading" ((heading .Title).Under .Back "AI keys")}}
+{{template "err" .Error}}
+<form method="post" action="{{.Action}}" class="plate form" autocomplete="off" data-checked>
+{{if not .Key}}{{template "field" ((((field "name" "Name" "a-z, 0-9 and -. After the team or person, never the key itself").Is (.F.Get "name")).Wrong (index .Wrong "key").Message).Checked "key")}}{{end}}
+<div class="field"><label for="f-provider">Provider</label><span class="pick">{{icon "activity"}}<select id="f-provider" name="provider">{{range .Providers}}<option{{if eq . $.Provider}} selected{{end}}>{{.}}</option>{{end}}</select>{{icon "chevron-down"}}</span></div>
+{{template "field" (((field "use" "Gateway: what it may use" "anthropic, openai, google or <gateway provider>/<model>, with spaces between").Is .Use).NotNeeded)}}
+{{template "field" ((field "secret" (or (and .Key "New key") "Key") "Never shown again. For the gateway, its virtual key").Secret "off")}}
+{{if .Me.Company}}<p class="hint">This works for 10 minutes after you logged in. Later, log out and in again first.</p>{{else}}
+{{template "field" ((field "password" "Your own password" "To make sure it is you").Secret "current-password")}}{{end}}
+{{if .Key}}<p class="hint">It replaces the old key at once in every instance that uses {{.Key}}. If you change the provider or what it may use, stop the running ones and open them again: until then their AI may be refused.</p>{{end}}
+{{if .Key}}{{template "buttons" (buttons "refresh-cw" "Replace key" .Back)}}{{else}}{{template "buttons" (buttons "plus" "Create key" .Back)}}{{end}}
 </form>{{end}}
 
+{{define "key-page"}}{{template "head" .Key.Name}}{{template "admin" .}}
+<div class="head"><div>{{template "back" (to "/admin/keys" "AI keys")}}<h1>{{.Key.Name}}</h1><p class="sub">{{.Key.Provider}}{{range .Key.Use}} <span class="tag">{{.}}</span>{{end}}</p></div>
+<div class="do"><a class="button quiet" href="/admin/keys/{{.Key.Name}}/replace">{{icon "refresh-cw"}}Replace key</a></div></div>
+{{template "done" .Done}}{{template "err" .Error}}
+<div class="cols"><div class="stack">
+{{template "panel" (((panel "used" "Used by").Of (len .Key.Instances)).Help "teams and people" "A person's key is the key of their own instance, where nobody else is a member. In a team's instance the team's key pays, whoever uses it.")}}
+{{if .Key.Instances}}<table><thead><tr><th scope="col">Name</th><th scope="col">AI key</th></tr></thead><tbody>{{range .Key.Instances}}<tr>
+<td class="name" data-label="Name">{{if index $.Known .}}<a href="/admin/instances/{{.}}">{{index $.Known .}}</a>{{else}}{{.}} (no such instance){{end}}<small>{{if index $.Owners .}}Person{{else}}Team{{end}}</small></td>
+<td data-label="AI key"><form method="post" action="/admin/instances/{{.}}/key" class="auto" autocomplete="off" data-auto="reload">{{template "key" (keyChoice $.Keys $.Key.Name)}}<button class="quiet nojs">Save</button>{{template "sign"}}</form></td></tr>{{end}}</tbody></table>
+{{else}}{{template "empty" (empty "box" "Nobody uses it yet" "")}}{{end}}
+<form method="post" action="/admin/keys/{{.Key.Name}}/instances" class="add" autocomplete="off">{{template "finder" ((finder "instance" "Add a team or person" "places").Needed)}}<button>{{icon "plus"}}Add</button></form>
+{{template "panelEnd"}}</div>
+<div class="stack">{{template "panel" ((panel "budget" "Budget").Help "budgets" "Only the AI gateway counts what a key spends, and its numbers are estimates: the provider's bill counts. Budgets are changed on the gateway's own page, which is reachable on the server only. The setup guide says how, under AI gateway.")}}
+{{with budget .Key}}{{template "budget" .}}{{else}}<p class="hint">Not known: this key goes to {{.Key.Provider}} directly, not through the AI gateway.</p>{{end}}{{template "panelEnd"}}</div></div>
+<p class="end"><a class="button grave" href="/admin/keys/{{.Key.Name}}/delete" data-ask>{{icon "trash-2"}}Delete key</a></p>
+{{template "places" .}}{{end}}
+
 {{define "delete-key"}}{{template "head" "Delete a key"}}{{template "admin" .}}
-{{template "heading" ((heading (printf "Delete the key “%s”?" .Key.Name) "").Under "/admin/keys" "AI keys")}}
-<form method="post" action="/admin/keys/{{.Key.Name}}/delete" class="plate narrow">
-{{template "alert" .Error}}
-<dl class="after">
-<div><dt>Ends</dt><dd>The key is deleted here. It stays valid at the provider until you revoke it there.</dd></div>
-{{if .Key.Instances}}<div><dt>In use by</dt><dd>{{range .Key.Instances}}<a href="/admin/instances/{{.}}">{{with index $.Known .}}{{.}}{{else}}{{.}} (no such instance){{end}}</a> {{end}}<input type="hidden" name="users" value="{{.Users}}"></dd></div>
-<div><dt>They get</dt><dd>No company key (none). Their AI stops at once, until you assign another key or an Admin of the instance adds a plan in it. Then stop the running ones and open them again. They don't get the default key by themselves, as that could cost money.</dd></div>{{end}}
-</dl>
-{{template "buttons" ((buttons "Delete key" "/admin/keys").Danger)}}
+{{template "back" (to (printf "/admin/keys/%s" .Key.Name) .Key.Name)}}
+{{template "err" .Error}}
+{{template "ask" (ask (printf "/admin/keys/%s/delete" .Key.Name) (printf "Delete the key %s?" .Key.Name))}}
+<ul>
+{{template "ends" "It is gone here, but valid at the provider until you revoke it there"}}
+{{if .Key.Instances}}<li class="ends">{{icon "x"}}<span>The AI stops in {{range $n, $id := .Key.Instances}}{{if $n}}, {{end}}<a href="/admin/instances/{{.}}">{{with index $.Known .}}{{.}}{{else}}{{.}} (no such instance){{end}}</a>{{end}}</span></li>
+{{template "again" "They get no company key (none), as the default one could cost money. Give them another one or let an Admin add a plan, then stop the running ones and open them again"}}{{end}}
+</ul>
+<input type="hidden" name="users" value="{{.Users}}">
+{{template "buttons" ((buttons "trash-2" "Delete key" (printf "/admin/keys/%s" .Key.Name)).Danger)}}
 </form>{{end}}
 `))
 
@@ -66,12 +82,12 @@ func (a *admin) namedKey() (k aikeys.Entry, ok bool) {
 }
 
 func (a *admin) newKey(status int, message string) {
-	a.keyForm(status, message, aikeys.Entry{}, data{"Title": "Create an AI key", "Action": "/admin/new-key"})
+	a.keyForm(status, message, aikeys.Entry{}, data{"Title": "New key", "Action": "/admin/new-key", "Back": "/admin/keys"})
 }
 
 func (a *admin) replaceKey(status int, message string) {
 	if k, ok := a.namedKey(); ok {
-		a.keyForm(status, message, k, data{"Title": "Replace the key " + k.Name, "Action": "/admin/keys/" + k.Name + "/replace"})
+		a.keyForm(status, message, k, data{"Title": "Replace " + k.Name, "Action": "/admin/keys/" + k.Name + "/replace", "Back": "/admin/keys/" + k.Name})
 	}
 }
 
@@ -81,7 +97,15 @@ func (a *admin) keyForm(status int, message string, k aikeys.Entry, d data) {
 		d["Provider"], d["Use"] = a.r.PostForm.Get("provider"), a.r.PostForm.Get("use")
 	}
 	d["Providers"] = aikeys.Providers
-	a.page(status, "key", d)
+	// Only once something was sent: a new form has no mistakes yet. The name is checked as at typing.
+	wrong := map[string]fieldCheck{}
+	if k.Name == "" && a.r.PostForm.Has("name") {
+		if c, err := a.check("key", a.r.PostForm.Get("name")); err == nil {
+			wrong["key"] = c
+		}
+	}
+	d["Wrong"] = wrong
+	a.page(status, "key-form", d)
 }
 
 // setKey creates the key of the form, or replaces the key of the address. refuse shows the form again.
@@ -177,6 +201,24 @@ func fingerprint(instances []string) string {
 		return ""
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(instances, " "))))
+}
+
+// keyPage is one key: who uses it and what it has spent.
+func (a *admin) keyPage(status int, message string) {
+	k, ok := a.namedKey()
+	if !ok {
+		return
+	}
+	listing, _ := a.listKeys() // the key was just in it
+	instances, err1 := a.store.Instances()
+	memberships, err2 := a.store.Memberships()
+	users, err3 := a.store.Users()
+	if err := errors.Join(err1, err2, err3); err != nil {
+		fail(a.w, err)
+		return
+	}
+	a.page(status, "key-page", data{"Key": k, "Keys": listing.Keys, "Known": instanceNames(instances), "Owners": owners(memberships),
+		"Instances": instances, "Users": users, "Error": message})
 }
 
 func (a *admin) confirmDeleteKey(status int, message string) {

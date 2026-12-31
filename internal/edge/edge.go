@@ -36,6 +36,7 @@ type manager interface {
 	Usage(ctx context.Context, ids ...string) (map[string]managerapi.Usage, error)
 	UsageStill(ctx context.Context, id string) (managerapi.Usage, error)
 	List(ctx context.Context) (map[string]managerapi.Status, error)
+	Health(ctx context.Context) (map[string]managerapi.Health, error)
 }
 
 type config struct {

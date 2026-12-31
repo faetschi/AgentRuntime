@@ -22,6 +22,7 @@ const (
 	bridgePath     = "/_pi-roam/sign-in/agentruntime/"
 	enterPath      = "/_agentruntime/enter"
 	stylePath      = "/_agentruntime/style.css"
+	scriptPath     = "/_agentruntime/admin.js" // on the portal's host only
 	cookiePrefix   = "__Host-agentruntime"
 	portalCookie   = cookiePrefix
 	instanceCookie = cookiePrefix + "-instance"
@@ -66,7 +67,7 @@ func (e *edge) serveInstance(w http.ResponseWriter, r *http.Request, id string) 
 	}
 	// For the starting page, which is shown before the instance can serve anything.
 	if r.URL.Path == stylePath && r.Method == http.MethodGet {
-		serveStyle(w, r)
+		serve("text/css", style)(w, r)
 		return
 	}
 	origin := "https://" + id + "." + e.host

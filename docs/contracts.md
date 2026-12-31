@@ -231,7 +231,7 @@ A change that `egress` refuses is 4xx. After 5xx or no clear answer it may have 
 
 ## Admin page
 
-On the portal host, under `/admin`, for platform admins (`users.admin`, set by command only). Anyone else, signed in or not, gets the same 404 as for an unknown page; the flag and "not disabled" are read on every request. The portal's rules apply: changes are `POST` with the portal's `Origin`, no scripts, `no-store`.
+On the portal host, under `/admin`, for platform admins (`users.admin`, set by command only). Anyone else, signed in or not, gets the same 404 as for an unknown page; the flag and "not disabled" are read on every request. The portal's rules apply: changes are `POST` with the portal's `Origin`, `no-store`. Only these pages have a script, `/_agentruntime/admin.js`, and for it their policy has `script-src 'self'; connect-src 'self'`. Every form works without it.
 
 | Page (`GET`) | Changes (`POST`) |
 |---|---|
@@ -239,11 +239,14 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 | `/admin/people?q=`, `/admin/new-person` | `/admin/people` |
 | `/admin/people/{name}`, `…/disable` (confirm) | `…/disable`, `…/enable`, `…/password`, `…/instances`, `…/rename`, `…/delete` (confirm) |
 | `/admin/instances`, `/admin/new-instance` | `/admin/instances` |
-| `/admin/instances/{id}` | `…/rename`, `…/members`, `…/stop`, `…/backup`, `…/keep-running`, `…/key` |
+| `/admin/instances/{id}`, `…/stop`, `…/backup` (ask first) | `…/rename`, `…/members`, `…/stop`, `…/backup`, `…/keep-running`, `…/key` |
 | `…/members/{name}/remove`, `…/delete` (confirm) | the same address |
-| `/admin/keys` | `/admin/keys` (assign) |
+| `/admin/keys`, `/admin/keys/{name}` | `/admin/keys`, `/admin/keys/{name}/instances` (assign) |
 | `/admin/new-key`, `/admin/keys/{name}/replace`, `…/delete` (confirm) | the same address |
-| `/admin/audit?person=&instance=&page=` | |
+| `/admin/audit?person=&instance=&page=`, `/admin/help` | |
+| | `/admin/check` (what is wrong with a field; changes nothing) |
+
+With `Accept: application/json`, which only the script sends, a `POST` answers `{"done", "message"}` in place of the redirect, or `{"error"}`. Something is saved only with `done`. A page as the answer is a question, such as before taking away the last Admin. `/admin/check` takes `field` (`id`, `name`, `display`, `user` or `key`) and `value`, and answers `{"message", "suggest", "old"}`. The forms use the same checks, so the browser has no rules of its own but the shortest password, which the page names.
 
 The instance pages show each instance's disk use, limit and whether the server enforces it. They never wait for a measurement: `edge` shows the last one with its age, and starts a new one in the background if it is older than a minute.
 

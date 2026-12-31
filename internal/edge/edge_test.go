@@ -57,7 +57,9 @@ type fakeManager struct {
 	reached              []string                    // by the last Usage call
 	onStop               func()                      // called by Stop, with mu held
 	still                map[string]managerapi.Usage // what UsageStill finds; an error if it is not there
-	held                 []string                    // whose programs were held for that
+	health               map[string]managerapi.Health
+	healthErr            error
+	held                 []string // whose programs were held for that
 }
 
 func (m *fakeManager) UsageStill(_ context.Context, id string) (managerapi.Usage, error) {
@@ -130,6 +132,12 @@ func (m *fakeManager) List(context.Context) (map[string]managerapi.Status, error
 		all[id] = managerapi.Status{ID: id, State: managerapi.Running, Workers: -1}
 	}
 	return all, m.err
+}
+
+func (m *fakeManager) Health(context.Context) (map[string]managerapi.Health, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.health), cmp.Or(m.healthErr, m.err)
 }
 
 func (m *fakeManager) StatusWithWorkers(ctx context.Context, id string) (managerapi.Status, error) {

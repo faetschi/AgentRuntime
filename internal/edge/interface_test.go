@@ -1,0 +1,232 @@
+package edge
+
+import (
+	"encoding/json"
+	"errors"
+	"html"
+	"io"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/faetschi/agentruntime/internal/aikeys"
+	"github.com/faetschi/agentruntime/internal/managerapi"
+)
+
+// scripted sends a form as the page's script does.
+func (v *env) scripted(session, path string, form ...string) (status int, r reply) {
+	v.t.Helper()
+	values := url.Values{}
+	for i := 0; i < len(form); i += 2 {
+		values.Add(form[i], form[i+1])
+	}
+	res := v.do("POST", host, path, values.Encode(), portalOrigin, cookie(portalCookie, session), header("Accept", "application/json"))
+	b, _ := io.ReadAll(res.Body)
+	if json.Unmarshal(b, &r) != nil {
+		r = reply{Message: string(b)} // a page
+	}
+	return res.StatusCode, r
+}
+
+func TestScriptedAnswers(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	if status, r := v.scripted(ann, "/admin/instances/it/rename", "name", "Computers"); status != 200 || r.Done != "saved" || r.Error != "" {
+		t.Error(status, r)
+	}
+	if status, r := v.scripted(ann, "/admin/instances/it/rename", "name", strings.Repeat("ü", 81)); status != 400 || r.Done != "" || r.Error != "A name has at most 80 characters, not 81." {
+		t.Error(status, r)
+	}
+	// The tick box comes before the hidden field that stands for off.
+	for _, c := range [][]string{{"on", "on", "on", "off"}, {"on", "off"}} {
+		if status, r := v.scripted(ann, "/admin/instances/it/keep-running", c...); status != 200 || r.Done != "saved" {
+			t.Error(status, r)
+		}
+		if all, _ := v.db.Instances(); all[0].KeepRunning != (len(c) == 4) {
+			t.Error("keep running after", c)
+		}
+	}
+	keys := v.e.keyStore.(*fakeKeys)
+	keys.mu.Lock()
+	keys.err = errors.New("egress is down")
+	keys.mu.Unlock()
+	if status, r := v.scripted(ann, "/admin/instances/it/key", "key", "team"); status != 400 || r.Done != "" || r.Error == "" {
+		t.Error(status, r)
+	}
+	v.must(v.db.AddMember("it", "ann", true))
+	if status, r := v.scripted(ann, "/admin/instances/it/members", "user", "ann", "role", "member"); status != 200 || r.Done != "" || !strings.Contains(r.Message, `class="ask"`) {
+		t.Error("taking away the last Admin does not ask", status, r)
+	}
+	if status, r := v.scripted("", "/admin/instances/it/rename", "name", "x"); status != 404 || r.Done != "" {
+		t.Error(status, r)
+	}
+}
+
+// A field's check and the form it is in say the same, as they are the same.
+func TestFieldChecks(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.must(v.db.CreateInstance("gone", "", false))
+	v.must(v.db.DeleteInstance("gone"))
+	for _, c := range []struct{ kind, value, message, suggest string }{
+		{"id", "new", "", ""},
+		{"id", "legal", "“legal” is taken.", "legal-2"},
+		{"id", "Legal_Köln", "An ID has only a-z, 0-9 and -.", "legal-koeln"},
+		{"id", "1st", "An ID starts with a letter.", "u-1st"},
+		{"id", "a--b", "An ID does not end with - and has no --.", "a-b"},
+		{"id", strings.Repeat("a", 31), "An ID has at most 30 characters, not 31.", strings.Repeat("a", 23)},
+		{"id", "gone", "A deleted instance had the ID “gone”, and its data may still be there.", "gone-2"},
+		{"name", "Büro @ München", "", "buero-muenchen"},
+		{"name", "東京", "", ""},
+		{"name", strings.Repeat("x", 81), "A name has at most 80 characters, not 81.", strings.Repeat("x", 23)},
+		{"display", " Dee ", "", ""},
+		{"user", "dee", "", ""},
+		{"user", "Bob", "“bob” is taken.", ""},
+		{"user", "dée", "A user name has only letters without accents, digits and . _ @ + -.", ""},
+		{"user", ".dee", "A user name starts with a letter or digit.", ""},
+		{"key", "team", "“team” is taken.", ""},
+		{"key", "none", "The name none is taken: it has a meaning of its own.", ""},
+		{"key", "Team 2", "A key name has only a-z, 0-9 and -.", ""},
+	} {
+		_, out := v.post(ann, "/admin/check", "field", c.kind, "value", c.value)
+		var got fieldCheck
+		v.must(json.Unmarshal([]byte(out), &got))
+		if got.Message != c.message || got.Suggest != c.suggest || got.Old != (c.value == "gone") {
+			t.Errorf("%s %q: %+v", c.kind, c.value, got)
+		}
+		if c.message == "" || c.kind == "key" { // creating a key needs a password first
+			continue
+		}
+		path, form := "/admin/instances", []string{"id", "fine", "name", "Fine"}
+		switch c.kind {
+		case "id":
+			form[1] = c.value
+		case "name":
+			form[3] = c.value
+		case "user":
+			path, form = "/admin/people", []string{"name", c.value, "display", "Typed", "password", password, "again", password}
+		}
+		status, page := v.post(ann, path, form...)
+		page = html.UnescapeString(page)
+		if status != 400 || !strings.Contains(page, c.message+"</p>") || !strings.Contains(page, `value="`+c.value+`"`) || strings.Contains(page, password) {
+			t.Errorf("the form says something else than %q: %d %s", c.message, status, page)
+		}
+	}
+	if status, _ := v.post(ann, "/admin/check", "field", "password", "value", "x"); status != 503 {
+		t.Error("a check there isn't:", status)
+	}
+}
+
+func TestPicking(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	for name, display := range map[string]string{"mia": "Mia Chen", "sam1": "Sam", "sam2": "Sam"} {
+		v.must(v.db.AddUser(name, display, password))
+	}
+	v.done(ann, "/admin/instances/legal/members", "user", "mia chen", "role", "member")
+	if status, out := v.post(ann, "/admin/instances/legal/members", "user", "Sam", "role", "member"); status != 400 || !strings.Contains(out, "2 people are called “Sam”") {
+		t.Error(status, out)
+	}
+	v.done(ann, "/admin/people/bob/instances", "instance", "LEGAL", "role", "member")
+	if m, _ := v.db.Members("legal"); len(m) != 2 {
+		t.Error(m)
+	}
+
+	// A key for a person is that of the instance only they are in.
+	keys := v.e.keyStore.(*fakeKeys)
+	v.done(ann, "/admin/keys/team/instances", "instance", "ann")
+	if keys.assigned["it"] != "team" {
+		t.Error(keys.assigned)
+	}
+	if status, out := v.post(ann, "/admin/keys/team/instances", "instance", "Mia Chen"); status != 400 || !strings.Contains(out, "0 instances where nobody else is a member") {
+		t.Error(status, out)
+	}
+	// Releasing takes only an ID: a name could be that of another instance.
+	v.must(v.db.CreateInstance("other", "vanished", false))
+	keys.assigned["other"] = "team"
+	v.done(ann, "/admin/keys", "instance", "vanished", "key", "default")
+	if keys.assigned["other"] != "team" {
+		t.Error("released the key of an instance with that name")
+	}
+}
+
+func TestHealthOf(t *testing.T) {
+	at := func(ago time.Duration) string { return time.Now().Add(-ago).UTC().Format(time.RFC3339) }
+	good := managerapi.Health{CheckedAt: at(0), AnsweredAt: at(0), AnswerMS: 20, Memory: 1 << 30, MemoryLimit: 4 << 30, StartedAt: at(time.Hour)}
+	with := func(f func(*managerapi.Health)) managerapi.Health { h := good; f(&h); return h }
+	full := diskRow{Home: size{Percent: 90}}
+	for _, c := range []struct {
+		name, state, job string
+		m                managerapi.Health
+		disk             diskRow
+		kind, word       string
+	}{
+		{"well", "running", "", good, diskRow{}, "running", "Healthy"},
+		{"stopped, whatever was measured", "stopped", "", good, diskRow{}, "stopped", "Stopped"},
+		{"stopped and full", "stopped", "", managerapi.Health{}, full, "stopped", "Stopped"},
+		{"the manager does not answer", "unknown", "", managerapi.Health{}, diskRow{}, "unknown", "Not known"},
+		{"never asked", "running", "", managerapi.Health{}, diskRow{}, "running", "Running"},
+		{"asked too long ago", "running", "", with(func(h *managerapi.Health) { h.CheckedAt, h.AnsweredAt = at(10*time.Minute), at(10*time.Minute) }), diskRow{}, "running", "Running"},
+		{"one answer missing", "running", "", with(func(h *managerapi.Health) { h.AnsweredAt = at(35 * time.Second) }), diskRow{}, "running", "Healthy"},
+		{"two missing", "running", "", with(func(h *managerapi.Health) { h.AnsweredAt = at(time.Minute) }), diskRow{}, "failed", "Not answering"},
+		{"never answered", "running", "", with(func(h *managerapi.Health) { h.AnsweredAt = "" }), diskRow{}, "failed", "Not answering"},
+		{"just started", "running", "", with(func(h *managerapi.Health) { h.AnsweredAt, h.StartedAt = "", at(5*time.Second) }), diskRow{}, "running", "Running"},
+		{"slow", "running", "", with(func(h *managerapi.Health) { h.AnswerMS = 1000 }), diskRow{}, "warn", "Answers slowly"},
+		{"not slow", "running", "", with(func(h *managerapi.Health) { h.AnswerMS = 999 }), diskRow{}, "running", "Healthy"},
+		{"memory at 90%", "running", "", with(func(h *managerapi.Health) { h.Memory = h.MemoryLimit/10*9 + 10 }), diskRow{}, "warn", "Memory nearly full"},
+		{"memory not measured", "running", "", with(func(h *managerapi.Health) { h.Memory, h.MemoryLimit = 0, 0 }), diskRow{}, "running", "Healthy"},
+		{"disk at 90%", "running", "", good, full, "warn", "Disk nearly full"},
+		{"over the disk limit", "running", "", good, diskRow{Tmp: size{Percent: 100, Over: true}}, "warn", "Over the disk limit"},
+		{"at work", "running", "Backing up", good, full, "busy", "Backing up"},
+	} {
+		if h := healthOf(c.state, c.job, c.m, c.disk); h.Kind != c.kind || h.Word != c.word {
+			t.Errorf("%s: %s %q, want %s %q", c.name, h.Kind, h.Word, c.kind, c.word)
+		}
+	}
+}
+
+func TestHealthOnPages(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	now := time.Now().UTC()
+	v.manager.set(func() {
+		v.manager.limits, v.manager.running["it"] = roomNow, "x"
+		v.manager.health = map[string]managerapi.Health{"it": {CheckedAt: now.Format(time.RFC3339), AnsweredAt: now.Add(-4 * time.Minute).Format(time.RFC3339), Memory: 39 << 28, MemoryLimit: 10 << 30}}
+	})
+	if page := v.view(ann, "/admin", 200); !strings.Contains(page, "1 instance does not answer") || !strings.Contains(page, "IT: 9.8 GB of 10 GB") {
+		t.Error(page)
+	}
+	for _, p := range []string{"/admin/instances", "/admin/instances/it"} {
+		if page := v.view(ann, p, 200); !strings.Contains(page, "Not answering") || !strings.Contains(page, "4 min ago") || !strings.Contains(page, "9.8 GB") {
+			t.Error(p, page)
+		}
+	}
+	v.manager.set(func() { v.manager.healthErr = errors.New("no answer") })
+	if page := v.view(ann, "/admin", 200); !strings.Contains(page, "Whether they answer is not known right now") || strings.Contains(page, "Healthy") {
+		t.Error(page)
+	}
+	if page := v.view(ann, "/admin/instances/it", 200); !strings.Contains(page, "not known now") || strings.Contains(page, "Healthy") {
+		t.Error(page)
+	}
+}
+
+func TestBudgetOf(t *testing.T) {
+	for _, c := range []struct {
+		k    aikeys.Entry
+		want *budget
+		word string
+	}{
+		{aikeys.Entry{Provider: aikeys.Anthropic}, nil, ""},
+		{aikeys.Entry{BudgetError: true}, &budget{Unknown: true}, ""},
+		{aikeys.Entry{Budget: &aikeys.Budget{Spent: 3}}, &budget{}, ""}, // without a limit nobody says what was spent
+		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 89.9, Resets: "2027-02-01T00:00:00Z"}}, &budget{Limit: "$100", Spent: "$89.90", Share: size{Percent: 89}, Resets: "Starts again on 1 Feb"}, ""},
+		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 90, Resets: "2027-02-01T00:00:00Z", ResetsExpected: true, Partial: true}}, &budget{Limit: "$100", Spent: "$90", Share: size{Percent: 90}, Resets: "Starts again, expected on 1 Feb", Partial: true}, "Nearly used up"},
+		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 80, Spent: 80.12}}, &budget{Limit: "$80", Spent: "$80.12", Share: size{Percent: 100, Over: true}}, "Used up"},
+	} {
+		got := budgetOf(c.k)
+		if (got == nil) != (c.want == nil) || got != nil && (*got != *c.want || got.Word() != c.word) {
+			t.Errorf("%+v: %+v", c.k.Budget, got)
+		}
+	}
+}
