@@ -253,7 +253,8 @@ again() {
 	check "it is empty and has the limit" sh -c "[ $(size_of ops /home/pi) = $GB ] && . /src/test/linux/lib.sh && inst ops '[ ! -e ~/top ] && [ ! -e ~/old ]'"
 	check "the old one goes" wait_until 900 is_gone "$home"
 	echo "      after $(($(date +%s) - start)) s"
-	check "the admin page calls it enforced" admin_shows "enforced by the server"
+	check "the admin page shows it" admin_shows "<small>enforced by the server</small>"
+	refute "an instance without an enforced limit" grep "not enforced" /root/admin.txt
 	sed 's/^/  /' /root/admin.txt
 
 	# for "soft": a server without quotas can't mount volumes that have one
