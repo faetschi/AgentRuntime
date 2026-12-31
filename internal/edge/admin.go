@@ -142,14 +142,21 @@ func sentence(err error) string {
 
 const unknownState = "unknown"
 
-// states asks the manager, once, how each instance is.
-func (e *edge) states(ctx context.Context, instances []store.Instance) map[string]string {
+// listStates asks the manager, once, for every container of an instance, also of deleted ones.
+func (e *edge) listStates(ctx context.Context) (map[string]managerapi.Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	all, err := e.manager.List(ctx)
 	if err != nil {
 		slog.Warn("reading instance states", "error", err)
+		return nil, err
 	}
+	return all, nil
+}
+
+// states is how each of these instances is.
+func (e *edge) states(ctx context.Context, instances []store.Instance) map[string]string {
+	all, err := e.listStates(ctx)
 	states := map[string]string{}
 	for _, i := range instances {
 		states[i.ID] = cmp.Or(all[i.ID].State, managerapi.Stopped)
@@ -207,12 +214,12 @@ func (a *admin) people() {
 		return strings.Compare(strings.ToLower(a.Display), strings.ToLower(b.Display))
 	})
 	groups := []personGroup{{Title: "In no instance yet", Text: "They can log in, but see nothing until you add them to one."}, {Title: "Can log in"},
-		{Title: "Login turned off", Text: "They can't log in, because password or company login is turned off on the server."}, {Title: "Disabled", Text: "They can't log in."}}
+		{Title: "No way to log in", Text: "Their way to log in is turned off on the server, or their company account is from another provider."}, {Title: "Disabled", Text: "They can't log in."}}
 	for _, p := range rows {
 		n := 1
 		if p.Disabled {
 			n = 3
-		} else if a.loginOff(p.User) {
+		} else if a.loginOff(p.User) != "" {
 			n = 2
 		} else if len(p.In) == 0 && !p.Admin {
 			n = 0
@@ -553,7 +560,7 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 	memberships, err4 := a.store.Memberships()
 	users, err5 := a.store.Users()
 	unfinished, err6 := a.store.UnfinishedJobs()
-	failures, err7 := a.failedJobs(instanceNames(instances))
+	failures, _, err7 := a.failedJobs(instanceNames(instances))
 	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
 		fail(a.w, err)
 		return
@@ -583,6 +590,10 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 		a.page(status, "deleted", data{"ID": id, "Jobs": rows, "Failed": failed, "Busy": busy})
 		return
 	}
+	// A finished deletion was of an earlier instance with this ID. What it says to do would delete this one.
+	rows = slices.DeleteFunc(rows, func(j job) bool {
+		return j.Action == "delete" && (j.State == store.JobDone || j.State == store.JobFailed)
+	})
 	listing, keyErr := a.listKeys()
 	sizes, at := a.sizes(instances) // all of them: the measurement is shared with the list
 	row := instanceRow{instances[n], a.states(a.r.Context(), instances[n:n+1])[id], keyName(listing, keyErr, id), membersOf(memberships, id),

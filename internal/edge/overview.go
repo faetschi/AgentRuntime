@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -46,19 +47,33 @@ func count(n int, one, many string) string {
 	return strconv.Itoa(n) + " " + many
 }
 
-// failedJobs are the recent actions that failed and can be tried again: deleting for an instance that was deleted, and
-// everything else for one that is there.
-func (e *edge) failedJobs(names map[string]string) ([]store.Job, error) {
+// failedJobs are the recent actions that failed. Those in again can be tried again: deleting for an instance that was
+// deleted, and everything else for one that is there. Those in reused are deletions of an earlier instance whose ID is
+// used again: trying them again would delete the new one.
+func (e *edge) failedJobs(names map[string]string) (again, reused []store.Job, err error) {
 	jobs, err := e.store.FailedJobs(time.Now().Add(-failedFor))
-	return slices.DeleteFunc(jobs, func(j store.Job) bool { return (names[j.Instance] == "") != (j.Action == "delete") }), err
+	for _, j := range jobs {
+		switch exists := names[j.Instance] != ""; {
+		case exists != (j.Action == "delete"):
+			again = append(again, j)
+		case exists:
+			reused = append(reused, j)
+		}
+	}
+	return again, reused, err
 }
 
-// loginOff reports whether the way this person logs in is turned off for everyone.
-func (e *edge) loginOff(u store.User) bool {
-	if u.Company {
-		return e.sso == nil
+// loginOff is why the way this person logs in does not work, or "" if it does.
+func (e *edge) loginOff(u store.User) string {
+	switch {
+	case !u.Company && e.localOff:
+		return "password login is turned off"
+	case u.Company && e.company.issuer == "":
+		return "company login is turned off"
+	case u.Company && e.company.issuer != u.Issuer:
+		return "their company account is from another provider than the one set now"
 	}
-	return e.localOff
+	return ""
 }
 
 func instanceHref(id string) string { return "/admin/instances/" + url.PathEscape(id) }
@@ -67,7 +82,9 @@ func personHref(name string) string { return "/admin/people/" + url.PathEscape(n
 // place is an instance that runs, or that something is being done with.
 type place struct {
 	store.Instance
-	Job string // what is being done with it
+	Job  string // what is being done with it
+	Href string // "" for one without a page
+	Gone bool   // not in the database, though its container runs
 }
 
 func (a *admin) overview() {
@@ -77,18 +94,18 @@ func (a *admin) overview() {
 	latest, err4 := a.store.AuditEntries("", "", 0, 12)
 	unfinished, err5 := a.store.UnfinishedJobs()
 	names := instanceNames(instances)
-	failures, err6 := a.failedJobs(names)
+	failures, reused, err6 := a.failedJobs(names)
 	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
 		fail(a.w, err)
 		return
 	}
 	// All at once: each may take its whole time when something is down, which is when this page is looked at.
-	var states map[string]string
+	var states map[string]managerapi.Status
 	var limits managerapi.Limits
 	var listing aikeys.Listing
-	var limitErr, keyErr error
+	var stateErr, limitErr, keyErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { states = a.states(a.r.Context(), instances) })
+	wg.Go(func() { states, stateErr = a.listStates(a.r.Context()) })
 	wg.Go(func() { listing, keyErr = a.listKeys() })
 	wg.Go(func() {
 		ctx, cancel := context.WithTimeout(a.r.Context(), 5*time.Second)
@@ -103,18 +120,34 @@ func (a *admin) overview() {
 	doing := jobTexts(unfinished)
 	var running, busy []place
 	var down []piece // though they should run
-	unknown := 0
 	for _, i := range byName(instances) {
-		if states[i.ID] == unknownState {
-			unknown++
-		}
-		switch p := (place{i, doing[i.ID]}); {
-		case states[i.ID] == managerapi.Running:
+		switch p := (place{Instance: i, Job: doing[i.ID], Href: instanceHref(i.ID)}); {
+		case states[i.ID].State == managerapi.Running:
 			running = append(running, p)
 		case p.Job != "":
 			busy = append(busy, p)
-		case i.KeepRunning && states[i.ID] == managerapi.Stopped:
+		case i.KeepRunning && stateErr == nil:
 			down = append(down, link(i.ID))
+		}
+	}
+	// What runs without an instance takes a place too.
+	var gone []piece
+	for _, id := range slices.Sorted(maps.Keys(states)) {
+		if names[id] != "" || states[id].State != managerapi.Running {
+			continue
+		}
+		p := place{Instance: store.Instance{ID: id, Name: id}, Job: doing[id], Gone: true}
+		deleted, err := a.store.WasDeleted(id)
+		if err != nil {
+			fail(a.w, err)
+			return
+		}
+		if deleted {
+			p.Href = instanceHref(id)
+		}
+		running = append(running, p)
+		if p.Job == "" {
+			gone = append(gone, piece{Text: id, Href: p.Href})
 		}
 	}
 
@@ -123,7 +156,7 @@ func (a *admin) overview() {
 		most := min(len(links), 6)
 		notices = append(notices, notice{Level: level, Title: title, Text: text, Links: links[:most], More: links[most:]})
 	}
-	if limitErr != nil || unknown > 0 {
+	if limitErr != nil || stateErr != nil {
 		add("bad", "The part that runs the instances does not answer", "Instances can't be opened, stopped or backed up until it does. To see why, run this on the server:")
 		notices[len(notices)-1].Run = "docker logs " + managerapi.ManagerContainer
 	}
@@ -161,6 +194,18 @@ func (a *admin) overview() {
 	if len(failed) > 0 {
 		add("bad", count(len(failed), "action", "actions")+" failed", "The instance's page says why, and lets you try again. This goes away when it works there, or after 7 days.", failed...)
 	}
+	if len(reused) > 0 {
+		var ids []piece
+		for _, j := range reused {
+			ids = append(ids, link(j.Instance))
+		}
+		add("bad", count(len(ids), "instance has", "instances have")+" the ID of an earlier one whose deletion failed",
+			"What ran in the earlier one may still run in the new one: stop the new one once to end that. Check its AI key too, as it may be that of the earlier one. Don't delete it: that would delete the new one.", ids...)
+	}
+	if len(gone) > 0 {
+		add("bad", count(len(gone), "container runs", "containers run")+" without an instance",
+			"The instance was deleted or was never known here, but its container still takes a place for running instances. With a link: delete it again on that page. Without: remove the container on the server.", gone...)
+	}
 	if len(down) > 0 {
 		add("warn", count(len(down), "instance is", "instances are")+" stopped, but set to keep running",
 			"AgentRuntime keeps trying to start them. If that goes on, for example because the disk is low or all places are taken, this says why, on the server:", down...)
@@ -197,7 +242,7 @@ func (a *admin) overview() {
 	}
 	var waiting []piece
 	for _, u := range users {
-		if !u.Disabled && !u.Admin && !a.loginOff(u) && !slices.ContainsFunc(memberships, func(m store.Membership) bool { return m.User == u.Name }) {
+		if !u.Disabled && !u.Admin && a.loginOff(u) == "" && !slices.ContainsFunc(memberships, func(m store.Membership) bool { return m.User == u.Name }) {
 			waiting = append(waiting, piece{Text: u.Display, Href: personHref(u.Name)})
 		}
 	}
@@ -219,10 +264,10 @@ func (a *admin) overview() {
 		limit = strconv.Itoa(limits.MaxRunning)
 	}
 	places := 0 // as many as there are, when it is known how many are taken
-	if limitErr == nil && unknown == 0 {
+	if limitErr == nil && stateErr == nil {
 		places = limits.MaxRunning
 	}
-	a.page(http.StatusOK, "overview", data{"Places": places, "People": len(users), "Disabled": disabled, "Instances": len(instances), "Unknown": unknown,
+	a.page(http.StatusOK, "overview", data{"Places": places, "People": len(users), "Disabled": disabled, "Instances": len(instances), "Unknown": stateErr != nil,
 		"Running": running, "Free": max(limits.MaxRunning-len(running), 0), "Limit": limit, "Busy": busy,
 		"Notices": notices, "Problems": problems, "Disk": disk, "Log": tell(latest, users, instances), "Idle": a.idleText()})
 }

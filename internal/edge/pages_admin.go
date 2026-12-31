@@ -51,16 +51,17 @@ var _ = template.Must(pages.Parse(`
 </ul>{{end}}
 </section>
 
-{{if .Instances}}<section class="plate">
+{{if or .Instances .Running}}<section class="plate">
 <h2>Running now</h2>
 {{if .Busy}}<p class="links">{{range .Busy}}<a href="/admin/instances/{{.ID}}"><span class="state busy">{{.Job}}: {{.Name}}</span></a> {{end}}</p>{{end}}
 {{if .Unknown}}<p>Which instances run is not known right now.</p>{{end}}
 {{if .Places}}<p class="sockets" aria-hidden="true">{{range .Running}}<i class="lit"></i>{{end}}{{range .Free}}<i></i>{{end}}</p>
 <p class="hint">{{len .Running}} of {{.Places}} places taken. An instance takes one while it runs. It starts when someone opens it, and stops by itself after {{.Idle}} without use.</p>{{end}}
 {{with .Running}}<ul class="board">{{range .}}
-<li><a href="/admin/instances/{{.ID}}">{{.Name}}</a><small>{{if .Job}}<span class="state busy">{{.Job}}</span>{{else if .KeepRunning}}kept running{{else}}{{.ID}}{{end}}</small></li>{{end}}
+<li>{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}<strong>{{.Name}}</strong>{{end}}<small>{{if .Job}}<span class="state busy">{{.Job}}</span>{{else if .Gone}}<span class="state failed">{{if .Href}}deleted, still running{{else}}unknown, but running{{end}}</span>{{else if .KeepRunning}}kept running{{else}}{{.ID}}{{end}}</small></li>{{end}}
 </ul>{{end}}
-</section>{{else}}<section class="plate">
+</section>{{end}}
+{{if not .Instances}}<section class="plate">
 <h2>Start here</h2>
 <ol class="steps">
 <li><strong><a href="/admin/new-person">Create the first people</a></strong> With company login you can skip this: they appear here after their first login.</li>
@@ -134,7 +135,7 @@ var _ = template.Must(pages.Parse(`
 <p class="lead">User name <strong>{{.P.Name}}</strong></p>
 {{template "done" .Done}}{{template "errs" .Err}}
 <dl class="facts">
-<div><dt>State</dt><dd><span class="state {{if or .P.Disabled .LoginOff}}disabled{{else}}enabled{{end}}">{{if .P.Disabled}}Disabled{{else}}Enabled{{end}}</span><small>{{if .P.Disabled}}can't log in{{else if .LoginOff}}can't log in: {{if .P.Company}}company{{else}}password{{end}} login is turned off{{else}}can log in{{end}}</small></dd></div>
+<div><dt>State</dt><dd><span class="state {{if or .P.Disabled .LoginOff}}disabled{{else}}enabled{{end}}">{{if .P.Disabled}}Disabled{{else}}Enabled{{end}}</span><small>{{if .P.Disabled}}can't log in{{else if .LoginOff}}can't log in: {{.LoginOff}}{{else}}can log in{{end}}</small></dd></div>
 <div><dt>Login</dt><dd>{{if .P.Company}}Company<small>with the company account</small>{{else}}Local<small>with a password set here</small>{{end}}</dd></div>
 <div><dt>Instances</dt><dd>{{len .P.In}}</dd></div>
 <div><dt>Platform admin</dt><dd>{{if .P.Admin}}Yes<small>sees these admin pages</small>{{else}}No{{end}}</dd></div>
@@ -179,7 +180,7 @@ var _ = template.Must(pages.Parse(`
 <section class="sheet{{if not .P.Disabled}} grave{{end}}" id="state">
 <div><h2>Access</h2></div>
 <div>{{template "err" (index .Err "state")}}
-{{if .P.Disabled}}<p>{{.P.Display}} can't log in. {{if .LoginOff}}Also once enabled, until {{if .P.Company}}company{{else}}password{{end}} login is turned on.{{else}}Once enabled, they can open the instances above again.{{end}}</p>
+{{if .P.Disabled}}<p>{{.P.Display}} can't log in. {{if .LoginOff}}Also once enabled: {{.LoginOff}}.{{else}}Once enabled, they can open the instances above again.{{end}}</p>
 {{if .P.Admin}}<p>A disabled platform admin is enabled by command only: <code>agentruntime user enable {{.P.Name}}</code></p>
 {{else}}<form method="post" action="/admin/people/{{.P.Name}}/enable"><button class="quiet">Enable</button></form>{{end}}
 {{else if .Self}}<p>This is you. You can't disable yourself.</p>

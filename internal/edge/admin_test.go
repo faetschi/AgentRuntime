@@ -504,13 +504,122 @@ func TestLoginTurnedOff(t *testing.T) {
 		if page := v.view(ann, "/admin/people/"+c.name, 200); strings.Contains(page, "<small>can log in") == off || strings.Contains(page, "login is turned off") != off {
 			t.Error(c, page)
 		}
-		if page := v.view(ann, "/admin/people?q="+c.name, 200); strings.Contains(page, "They can log in") == off || strings.Contains(page, "Login turned off") != off {
+		if page := v.view(ann, "/admin/people?q="+c.name, 200); strings.Contains(page, "They can log in") == off || strings.Contains(page, "No way to log in") != off {
 			t.Error(c, page)
 		}
 		_, notice, _ := strings.Cut(v.view(ann, "/admin", 200), "in no instance yet")
 		notice, _, _ = strings.Cut(notice, "</li>")
 		if strings.Contains(notice, personHref(c.name)) == off {
 			t.Error(c, notice)
+		}
+	}
+}
+
+// The company moved to another provider: who came with the earlier one can't log in.
+func TestLoginOfEarlierProvider(t *testing.T) {
+	v := setup(t, func(c *config) { c.company.issuer = "https://new.test" })
+	ann := v.boss()
+	for name, issuer := range map[string]string{"carl": "https://old.test", "dora": "https://new.test"} {
+		_, _, err := v.db.CompanyLogin(store.Identity{Issuer: issuer, Subject: name, Names: []string{name}}, false)
+		v.must(err)
+		off := name == "carl"
+		if page := v.view(ann, "/admin/people/"+name, 200); strings.Contains(page, "<small>can log in") == off || strings.Contains(page, "from another provider") != off {
+			t.Error(name, page)
+		}
+		if page := v.view(ann, "/admin/people?q="+name, 200); strings.Contains(page, "They can log in") == off || strings.Contains(page, "No way to log in") != off {
+			t.Error(name, page)
+		}
+		_, notice, _ := strings.Cut(v.view(ann, "/admin", 200), "in no instance yet")
+		notice, _, _ = strings.Cut(notice, "</li>")
+		if strings.Contains(notice, personHref(name)) == off {
+			t.Error(name, notice)
+		}
+	}
+}
+
+// overview is the page, and whether it says that everything is all right.
+func (v *env) overview(session string) (page string, allRight bool) {
+	v.t.Helper()
+	page = v.view(session, "/admin", 200)
+	return page, strings.Contains(page, "Everything is all right")
+}
+
+// What still runs of a deleted instance takes a place, however long ago the deletion failed.
+func TestDeletedStillRuns(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.must(v.db.DeleteInstance("legal"))
+	v.manager.set(func() {
+		v.manager.limits = roomNow
+		v.manager.running["legal"], v.manager.running["it"], v.manager.running["never-known"] = "x", "x", "x"
+	})
+	page, allRight := v.overview(ann)
+	for _, want := range []string{"3 of 7 places taken", "2 containers run without an instance", `<a href="/admin/instances/legal">legal</a><small><span class="state failed">deleted, still running`} {
+		if !strings.Contains(page, want) {
+			t.Error("missing", want)
+		}
+	}
+	if allRight || strings.Contains(page, `href="/admin/instances/never-known"`) {
+		t.Error(page)
+	}
+	v.manager.set(func() { // the four that were free
+		for n := range 4 {
+			v.manager.running["i"+strconv.Itoa(n)] = "x"
+		}
+	})
+	if page, _ := v.overview(ann); !strings.Contains(page, "All 7 places") {
+		t.Error(page)
+	}
+}
+
+// A new instance has nothing to do with the failed deletion of an earlier one with its ID, but may have its programs.
+func TestSameIDAfterFailedDeletion(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.manager.set(func() { v.manager.limits, v.manager.err = roomNow, errors.New("no answer") })
+	v.done(ann, "/admin/instances/legal/delete", "confirm", "legal")
+	v.settled()
+	v.manager.set(func() { v.manager.err = nil })
+	v.done(ann, "/admin/instances", "id", "legal", "reuse", "1")
+	if page := v.view(ann, "/admin/instances/legal", 200); strings.Contains(page, "Delete it again") {
+		t.Error("advises to delete the new instance", page)
+	}
+	if page, allRight := v.overview(ann); allRight || !strings.Contains(page, "the ID of an earlier one whose deletion failed") || strings.Contains(page, "legal: delete") {
+		t.Error(page)
+	}
+	v.done(ann, "/admin/instances/legal/stop") // as the page says
+	v.settled()
+	if page, allRight := v.overview(ann); !allRight {
+		t.Error(page)
+	}
+}
+
+func TestStatesUnknownWithoutInstances(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.must(v.db.DeleteInstance("it"))
+	v.must(v.db.DeleteInstance("legal"))
+	v.manager.set(func() { v.manager.limits, v.manager.err = roomNow, errors.New("no answer") }) // Limits still answers
+	if page, allRight := v.overview(ann); allRight || !strings.Contains(page, "does not answer") {
+		t.Error(page)
+	}
+}
+
+func TestLongListNamesAll(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	for n := range 7 { // and bob
+		v.must(v.db.AddUser("p"+strconv.Itoa(n), "", password))
+	}
+	page, _ := v.overview(ann)
+	shown, more, folded := strings.Cut(page, "<details><summary>2 more</summary>")
+	more, _, _ = strings.Cut(more, "</details>")
+	if !folded || strings.Count(more, "/admin/people/") != 2 {
+		t.Fatal(page)
+	}
+	for _, name := range []string{"bob", "p0", "p1", "p2", "p3", "p4", "p5", "p6"} {
+		if !strings.Contains(shown+more, `<a href="/admin/people/`+name+`">`) {
+			t.Error("does not name", name)
 		}
 	}
 }
