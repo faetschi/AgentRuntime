@@ -136,7 +136,18 @@ func (a *admin) overview() {
 		if names[id] != "" || states[id].State != managerapi.Running {
 			continue
 		}
-		p := place{Instance: store.Instance{ID: id, Name: id}, Job: doing[id], Gone: true}
+		p := place{Instance: store.Instance{ID: id, Name: id}, Job: doing[id]}
+		// The instances were read before the manager was asked: one created in between is no leftover.
+		var missing store.NoInstance
+		if err := a.store.HasInstance(id); err == nil {
+			p.Href = instanceHref(id)
+			running = append(running, p)
+			continue
+		} else if !errors.As(err, &missing) {
+			fail(a.w, err)
+			return
+		}
+		p.Gone = true
 		deleted, err := a.store.WasDeleted(id)
 		if err != nil {
 			fail(a.w, err)
@@ -147,7 +158,11 @@ func (a *admin) overview() {
 		}
 		running = append(running, p)
 		if p.Job == "" {
-			gone = append(gone, piece{Text: id, Href: p.Href})
+			name := id
+			if !deleted { // no page to delete it on, so it is removed on the server, where it has this name
+				name = managerapi.ContainerName(id)
+			}
+			gone = append(gone, piece{Text: name, Href: p.Href})
 		}
 	}
 
