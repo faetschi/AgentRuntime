@@ -26,7 +26,7 @@ Commit Mono, in Maui's `fonts.ts`, is under `OFL.txt` with these copyright lines
 
 | File | From | Licence | What we changed |
 |---|---|---|---|
-| [`deploy/gateway/prices.json`](../deploy/gateway/prices.json), prices of AI models | [LiteLLM](https://github.com/BerriAI/litellm), `model_prices_and_context_window.json` at commit `d6d629101a9d739ca75de4135f997ea46afc57d4` of 2026-12-31 | [MIT](litellm/LICENSE) | Only Anthropic, OpenAI and Gemini, only prices, token limits and kind of model, and the provider's field renamed |
+| [`deploy/gateway/prices.json`](../deploy/gateway/prices.json), prices of AI models | [LiteLLM](https://github.com/BerriAI/litellm), `model_prices_and_context_window.json` at commit `d6d629101a9d739ca75de4135f997ea46afc57d4` of 2026-12-31 | [MIT](litellm/LICENSE) | Only Anthropic, OpenAI and Gemini, only prices, token limits and kind of model, and the provider's field renamed. Announced prices (`scheduled_pricing`) already count. Anthropic's fast mode and US prices are in the fields Bifrost reads. By hand: `gemini-flash-latest` has the prices of Gemini 3.8 Flash, and Claude Opus 5.6 has its fast mode prices |
 
 We found no licence stated for Bifrost's own list at `getbifrost.ai/datasheet`, so we don't ship it. **Renew ours with every release and whenever Bifrost's pin changes:** take the newest commit of [that file](https://github.com/BerriAI/litellm/commits/main/model_prices_and_context_window.json), run `node deploy/gateway/update-prices.mjs <commit>`, look at the diff, and write the commit and date in here.
 

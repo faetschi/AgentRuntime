@@ -24,7 +24,7 @@ if ! cmp -s /gateway/prices.json /app/data/prices.json; then
 	# With older prices in the database it loads the file in the background. This waits until it is done.
 	auth=$(printf %s "$BIFROST_ADMIN_USERNAME:$BIFROST_ADMIN_PASSWORD" | base64 -w0)
 	if wget -qO /dev/null --header "Authorization: Basic $auth" --post-data '' http://127.0.0.1:8081/api/pricing/force-sync; then
-		cp /gateway/prices.json /app/data/prices.json
+		cp /gateway/prices.json /app/data/prices.json || echo "could not write /app/data/prices.json, going on with the prices in the database and loading them again at the next start"
 	else
 		echo "could not load the prices from deploy/gateway/prices.json, going on with those in the database"
 	fi
