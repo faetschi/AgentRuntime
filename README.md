@@ -1,6 +1,6 @@
 # AgentRuntime
 
-AgentRuntime runs [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam), a workspace where people and AI agents work together, for a company on one Linux server. Each person or team gets their own container behind a common login. It is for IT teams that want to give colleagues AI agents without giving them the company's AI key.
+AgentRuntime runs unmodified [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam), a workspace where people and AI agents work together, for a company on one Linux server. Each person or team gets their own container behind a common login. It is for IT teams that want to give colleagues AI agents without giving them the company's AI key.
 
 ## What you can do
 
