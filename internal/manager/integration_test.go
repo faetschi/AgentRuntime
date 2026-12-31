@@ -88,6 +88,7 @@ func TestIntegration(t *testing.T) {
 	}
 	ids := []string{run + "-a", run + "-b", run + "-c"}
 	a, b, c := ids[0], ids[1], ids[2]
+	hungry := run + "-d" // runs out of memory
 	// goes waits until a volume of temporary files is removed, which nothing else waits for.
 	goes := func(name string) {
 		t.Helper()
@@ -100,7 +101,7 @@ func TestIntegration(t *testing.T) {
 		t.Error("the old /tmp volume is left: ", name)
 	}
 	t.Cleanup(func() {
-		for _, id := range ids {
+		for _, id := range append(ids, hungry) {
 			if err := m.remove(ctx, id); err != nil {
 				t.Errorf("cleanup %s: %v", id, err)
 			}
@@ -206,6 +207,51 @@ func TestIntegration(t *testing.T) {
 	}
 	if got := sh(an, `grep -E '^(CapEff|NoNewPrivs)' /proc/self/status | awk '{print $2}' | tr '\n' ' '; id -u; cat /proc/1/comm`); got != "0000000000000000 1 1000\ndocker-init" {
 		t.Errorf("process: %q", got)
+	}
+
+	// health: real numbers, without the page cache
+	watching, unwatch := context.WithCancel(ctx)
+	defer unwatch()
+	go m.watchHealth(watching)
+	health := func(id string) managerapi.Health {
+		t.Helper()
+		if err := api.Answered(ctx, id, managerapi.Answer{OK: true, MS: 1}); err != nil {
+			t.Fatal(err)
+		}
+		all, err := api.Health(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all[id]
+	}
+	fresh := health(a)
+	sh(an, "head -c 150M /dev/zero > /tmp/cached; cat /tmp/cached /tmp/cached /tmp/cached | wc -c")
+	cached := health(a)
+	sh(an, "rm /tmp/cached")
+	if fresh.Memory < 1<<20 || fresh.MemoryLimit != m.memory || fresh.StartedAt != first.StartedAt || fresh.OutOfMemory != "" || cached.Memory > fresh.Memory+75<<20 {
+		t.Errorf("health: %+v, with a file in the cache %+v", fresh, cached)
+	}
+	t.Logf("health: %+v, with a file in the cache %+v", fresh, cached)
+
+	// A program runs out of memory. In an instance of its own: Linux 7.0 often kills the main process too.
+	ensure(hungry)
+	m.exec(ctx, managerapi.ContainerName(hungry), time.Minute, "sh", "-c",
+		`echo 1000 > /proc/self/oom_score_adj; exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'`)
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		m.health.mu.Lock()
+		at := m.health.oom[hungry]
+		m.health.mu.Unlock()
+		if at != "" {
+			t.Logf("out of memory %s, then %+v", at, inspect(managerapi.ContainerName(hungry)).State)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Error("nobody noticed that memory ran out")
+			break
+		}
+	}
+	if err := api.Remove(ctx, hungry); err != nil {
+		t.Error(err)
 	}
 
 	// files
