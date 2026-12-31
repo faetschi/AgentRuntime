@@ -78,8 +78,9 @@ func (s *Store) As(actor string) *Store {
 type User struct {
 	ID, Name, Display string
 	Disabled          bool
-	Company           bool // logs in through the identity provider; set by Users, PortalSession and CompanyLogin
-	Admin             bool // platform admin; set by Users and PortalSession
+	Company           bool   // logs in through the identity provider; set by Users, PortalSession and CompanyLogin
+	Admin             bool   // platform admin; set by Users and PortalSession
+	Issuer            string // the provider of a company user; set by Users
 }
 
 type Instance struct {
@@ -258,8 +259,9 @@ func query[T any](db *sql.DB, scan func(*sql.Rows, *T) error, q string, args ...
 
 func (s *Store) Users() ([]User, error) {
 	return query(s.db, func(r *sql.Rows, u *User) error {
-		return r.Scan(&u.ID, &u.Name, &u.Display, &u.Disabled, &u.Company, &u.Admin)
-	}, `SELECT id, name, display, disabled, id IN (SELECT user FROM identities), admin FROM users ORDER BY name`)
+		return r.Scan(&u.ID, &u.Name, &u.Display, &u.Disabled, &u.Issuer, &u.Company, &u.Admin)
+	}, `SELECT id, name, display, disabled, coalesce(issuer, ''), issuer IS NOT NULL, admin
+		FROM users LEFT JOIN identities ON user = id ORDER BY name`)
 }
 
 // SetPlatformAdmin makes a user a platform admin, or no longer one. Only the command line does this.

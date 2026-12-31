@@ -10,8 +10,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
+	"github.com/faetschi/agentruntime/internal/managerapi"
 	"github.com/faetschi/agentruntime/internal/store"
 )
 
@@ -380,7 +382,7 @@ func TestAdminEscaping(t *testing.T) {
 	v.done(ann, "/admin/instances", "id", "evil", "name", evil)
 	v.done(ann, "/admin/instances/evil/members", "user", "eve", "role", "member")
 	var pages []string
-	for _, p := range []string{"/admin/people", "/admin/people/eve", "/admin/people/eve/disable", "/admin/instances",
+	for _, p := range []string{"/", "/admin", "/admin/audit", "/admin/people", "/admin/people/eve", "/admin/people/eve/disable", "/admin/instances",
 		"/admin/instances/evil", "/admin/keys", "/admin/people?q=" + url.QueryEscape(evil), "/admin/audit?person=" + url.QueryEscape(evil) + "&instance=" + url.QueryEscape(evil)} {
 		pages = append(pages, v.view(ann, p, 200))
 	}
@@ -398,6 +400,265 @@ func TestAdminEscaping(t *testing.T) {
 	res := v.want(v.do("GET", host, "/admin", "", cookie(portalCookie, ann)), 200)
 	if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'none'") || res.Header.Get("Cache-Control") != "no-store" {
 		t.Fatal(csp)
+	}
+}
+
+func TestOverviewNotices(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.manager.set(func() { v.manager.limits = roomNow })
+	shows := func(all bool, texts ...string) {
+		t.Helper()
+		page := v.view(ann, "/admin", 200)
+		if strings.Contains(page, "Everything is all right") != all {
+			t.Error("everything is all right should be", all)
+		}
+		for _, text := range texts {
+			if !strings.Contains(page, text) {
+				t.Errorf("missing %q in %s", text, page)
+			}
+		}
+	}
+	// Someone who waits for an instance is not a problem.
+	shows(true, "1 person is in no instance yet", `<a href="/admin/people/bob">bob</a>`)
+
+	failed := func(ago time.Duration) {
+		v.ahead.Store(int64(-ago))
+		defer v.ahead.Store(0)
+		job, err := v.db.AddJob("it", "backup", "ann")
+		v.must(err)
+		v.must(v.db.SetJob(job.ID, store.JobFailed, "x"))
+	}
+	failed(8 * 24 * time.Hour)
+	shows(true)
+	failed(time.Hour)
+	shows(false, "1 action failed", "IT: backup, 1 h ago")
+	// A stop that works says nothing about the backup. The next backup does.
+	v.done(ann, "/admin/instances/it/stop")
+	v.settled()
+	shows(false, "IT: backup, 1 h ago")
+	if page := v.view(ann, "/admin/instances/it", 200); !strings.Contains(page, "The last backup started here failed, 1 h ago") {
+		t.Error("the instance's page does not say what failed", page)
+	}
+	v.done(ann, "/admin/instances/it/backup")
+	v.settled()
+	shows(true)
+
+	// A deletion that failed leads back to where it can be tried again.
+	v.manager.set(func() { v.manager.err = errors.New("no answer") })
+	v.done(ann, "/admin/instances/legal/delete", "confirm", "legal")
+	v.settled()
+	v.manager.set(func() { v.manager.err = nil })
+	shows(false, `<a href="/admin/instances/legal">legal: delete, just now</a>`)
+	if page := v.view(ann, "/admin/instances/legal", 200); !strings.Contains(page, "The last delete started here failed") {
+		t.Error("the deleted instance's page does not say what failed", page)
+	}
+	v.done(ann, "/admin/instances/legal/delete", "confirm", "legal")
+	v.settled()
+	shows(true)
+
+	v.manager.set(func() { v.manager.limits = managerapi.Limits{} })
+	shows(false, "It is not known how full the server&#39;s disk is")
+	v.manager.set(func() { v.manager.limits = roomNow })
+
+	v.manager.set(func() { v.manager.running["other"], v.manager.max, v.manager.lacks = "x", 1, managerapi.CodeDisk })
+	v.must(v.db.SetKeepRunning("it", true))
+	shows(false, "1 instance is stopped, but set to keep running")
+	v.must(v.db.SetKeepRunning("it", false))
+	v.manager.set(func() { clear(v.manager.running); v.manager.max = 0 })
+	shows(true, "0 of 7 places taken")
+
+	v.manager.set(func() {
+		for n := range 7 { // as many as may run
+			id := "i" + strconv.Itoa(n)
+			v.must(v.db.CreateInstance(id, id, false))
+			v.manager.running[id] = "x"
+		}
+	})
+	shows(false, "All 7 places")
+	v.manager.set(func() { v.manager.err = errors.New("no answer") })
+	shows(false, "does not answer", "docker logs agentruntime-manager")
+	if strings.Contains(v.view(ann, "/admin", 200), "places taken") {
+		t.Error("says how many places are taken, which nobody knows")
+	}
+	v.manager.set(func() { v.manager.err = nil; clear(v.manager.running) })
+	keys := v.e.keyStore.(*fakeKeys)
+	keys.mu.Lock()
+	keys.err = errors.New("no answer")
+	keys.mu.Unlock()
+	shows(false, "The AI keys can&#39;t be read right now")
+}
+
+// Nobody is said to be able to log in whose way to log in is turned off.
+func TestLoginTurnedOff(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	carl, _, err := v.db.CompanyLogin(store.Identity{Issuer: "x", Subject: "carl", Names: []string{"carl"}}, false)
+	v.must(err)
+	for _, c := range []struct {
+		off  bool
+		name string
+	}{{false, "bob"}, {true, "bob"}, {true, carl.Name}} { // there is no company login here
+		v.e.localOff = c.off
+		off := c.off || c.name != "bob"
+		if page := v.view(ann, "/admin/people/"+c.name, 200); strings.Contains(page, "<small>can log in") == off || strings.Contains(page, "login is turned off") != off {
+			t.Error(c, page)
+		}
+		if page := v.view(ann, "/admin/people?q="+c.name, 200); strings.Contains(page, "They can log in") == off || strings.Contains(page, "No way to log in") != off {
+			t.Error(c, page)
+		}
+		_, notice, _ := strings.Cut(v.view(ann, "/admin", 200), "in no instance yet")
+		notice, _, _ = strings.Cut(notice, "</li>")
+		if strings.Contains(notice, personHref(c.name)) == off {
+			t.Error(c, notice)
+		}
+	}
+}
+
+// The company moved to another provider: who came with the earlier one can't log in.
+func TestLoginOfEarlierProvider(t *testing.T) {
+	v := setup(t, func(c *config) { c.company.issuer = "https://new.test" })
+	ann := v.boss()
+	for name, issuer := range map[string]string{"carl": "https://old.test", "dora": "https://new.test"} {
+		_, _, err := v.db.CompanyLogin(store.Identity{Issuer: issuer, Subject: name, Names: []string{name}}, false)
+		v.must(err)
+		off := name == "carl"
+		if page := v.view(ann, "/admin/people/"+name, 200); strings.Contains(page, "<small>can log in") == off || strings.Contains(page, "from another provider") != off {
+			t.Error(name, page)
+		}
+		if page := v.view(ann, "/admin/people?q="+name, 200); strings.Contains(page, "They can log in") == off || strings.Contains(page, "No way to log in") != off {
+			t.Error(name, page)
+		}
+		_, notice, _ := strings.Cut(v.view(ann, "/admin", 200), "in no instance yet")
+		notice, _, _ = strings.Cut(notice, "</li>")
+		if strings.Contains(notice, personHref(name)) == off {
+			t.Error(name, notice)
+		}
+	}
+}
+
+// overview is the page, and whether it says that everything is all right.
+func (v *env) overview(session string) (page string, allRight bool) {
+	v.t.Helper()
+	page = v.view(session, "/admin", 200)
+	return page, strings.Contains(page, "Everything is all right")
+}
+
+// What still runs of a deleted instance takes a place, however long ago the deletion failed.
+func TestDeletedStillRuns(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.must(v.db.DeleteInstance("legal"))
+	v.manager.set(func() {
+		v.manager.limits = roomNow
+		v.manager.running["legal"], v.manager.running["it"], v.manager.running["never-known"] = "x", "x", "x"
+	})
+	page, allRight := v.overview(ann)
+	for _, want := range []string{"3 of 7 places taken", "2 containers run without an instance", `<a href="/admin/instances/legal">legal</a><small><span class="state failed">deleted, still running`} {
+		if !strings.Contains(page, want) {
+			t.Error("missing", want)
+		}
+	}
+	if allRight || strings.Contains(page, `href="/admin/instances/never-known"`) {
+		t.Error(page)
+	}
+	v.manager.set(func() { // the four that were free
+		for n := range 4 {
+			v.manager.running["i"+strconv.Itoa(n)] = "x"
+		}
+	})
+	if page, _ := v.overview(ann); !strings.Contains(page, "All 7 places") {
+		t.Error(page)
+	}
+}
+
+// A new instance has nothing to do with the failed deletion of an earlier one with its ID, but may have its programs.
+func TestSameIDAfterFailedDeletion(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.manager.set(func() { v.manager.limits, v.manager.err = roomNow, errors.New("no answer") })
+	v.done(ann, "/admin/instances/legal/delete", "confirm", "legal")
+	v.settled()
+	v.manager.set(func() { v.manager.err = nil })
+	v.done(ann, "/admin/instances", "id", "legal", "reuse", "1")
+	if page := v.view(ann, "/admin/instances/legal", 200); strings.Contains(page, "Delete it again") {
+		t.Error("advises to delete the new instance", page)
+	}
+	if page, allRight := v.overview(ann); allRight || !strings.Contains(page, "the ID of an earlier one whose deletion failed") || strings.Contains(page, "legal: delete") {
+		t.Error(page)
+	}
+	v.done(ann, "/admin/instances/legal/stop") // as the page says
+	v.settled()
+	if page, allRight := v.overview(ann); !allRight {
+		t.Error(page)
+	}
+}
+
+func TestStatesUnknownWithoutInstances(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.must(v.db.DeleteInstance("it"))
+	v.must(v.db.DeleteInstance("legal"))
+	v.manager.set(func() { v.manager.limits, v.manager.err = roomNow, errors.New("no answer") }) // Limits still answers
+	if page, allRight := v.overview(ann); allRight || !strings.Contains(page, "does not answer") {
+		t.Error(page)
+	}
+}
+
+func TestLongListNamesAll(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	for n := range 7 { // and bob
+		v.must(v.db.AddUser("p"+strconv.Itoa(n), "", password))
+	}
+	page, _ := v.overview(ann)
+	shown, more, folded := strings.Cut(page, "<details><summary>2 more</summary>")
+	more, _, _ = strings.Cut(more, "</details>")
+	if !folded || strings.Count(more, "/admin/people/") != 2 {
+		t.Fatal(page)
+	}
+	for _, name := range []string{"bob", "p0", "p1", "p2", "p3", "p4", "p5", "p6"} {
+		if !strings.Contains(shown+more, `<a href="/admin/people/`+name+`">`) {
+			t.Error("does not name", name)
+		}
+	}
+}
+
+func TestAuditInWords(t *testing.T) {
+	users, instances := []store.User{{Name: "bob", Display: "Bob B"}}, []store.Instance{{ID: "it", Name: "IT"}}
+	for _, c := range [][4]string{
+		{"bob", "enter", "it", "Bob B opened IT"},
+		{"edge", "stop idle", "it", "AgentRuntime stopped IT, as nobody used it"},
+		{"edge", "stop over its disk limit", "gone", "AgentRuntime stopped gone, as it was over its disk limit"},
+		{"command line", "member add admin=true", "it bob", "Someone on the server made Bob B an instance admin of IT"},
+		{"bob", "member remove", "it eve", "Bob B removed eve from IT"},
+		{"bob", "user passwd", "bob", "Bob B set a new password for Bob B"},
+		{"bob", "key assign team", "it", "Bob B gave IT the AI key team"},
+		{"bob", "instance backup failed", "it", "Bob B could not back up IT"},
+		{"bob", "instance restart interrupted", "it", "Bob B was interrupted by a restart while trying to restart IT"},
+		{"bob", "instance restore it-1.tar.gz", "it", "Bob B restored IT from it-1.tar.gz"},
+		{"bob", "company login failed", "user disabled", "Bob B tried to log in, but is disabled"},
+		{"bob", "something new", "it", "Bob B something new"},
+	} {
+		l := tell([]store.Entry{{Actor: c[0], Action: c[1], Target: c[2]}}, users, instances)[0]
+		got := l.Who.Text + " "
+		for _, p := range l.What {
+			got += p.Text
+		}
+		if got != c[3] {
+			t.Errorf("%q, want %q", got, c[3])
+		}
+	}
+	// People may have names that read like the system.
+	users = []store.User{{Name: "edge", Display: "AgentRuntime"}}
+	for action, want := range map[string]piece{
+		"stop idle":       {Text: "AgentRuntime", Tag: "system"},
+		"login":           {Text: "AgentRuntime", Href: "/admin/people/edge"},
+		"instance create": {Text: "edge"}, // it could be either
+	} {
+		if got := tell([]store.Entry{{Actor: "edge", Action: action}}, users, nil)[0].Who; got != want {
+			t.Errorf("%s: %v, want %v", action, got, want)
+		}
 	}
 }
 
