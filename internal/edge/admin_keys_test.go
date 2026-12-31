@@ -3,14 +3,20 @@ package edge
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
+	"github.com/faetschi/agentruntime/internal/store"
 )
 
 // realKeys is egress's store without the way to it.
@@ -105,25 +111,25 @@ func TestAdminKeys(t *testing.T) {
 	}
 
 	// Deleting one in use names who uses it and takes only that as confirmed.
-	if page := v.view(ann, "/admin/keys/team/delete", 200); !strings.Contains(page, `name="instance" value="it"`) || !strings.Contains(page, "No company key") {
+	if page := v.view(ann, "/admin/keys/team/delete", 200); !strings.Contains(page, `name="users" value="`+fingerprint([]string{"it"})+`"`) || !strings.Contains(page, "No company key") {
 		t.Fatal(page)
 	}
 	try(409, "/admin/keys/team/delete")
 	v.done(ann, "/admin/instances/legal/key", "key", "team") // meanwhile
-	if out := try(409, "/admin/keys/team/delete", "instance", "it"); !strings.Contains(out, `value="legal"`) {
+	if out := try(409, "/admin/keys/team/delete", "users", fingerprint([]string{"it"})); !strings.Contains(out, "have changed, look again") || !strings.Contains(out, `href="/admin/instances/legal"`) {
 		t.Fatal(out)
 	}
 	uses("it", "team", secret+"-2")
-	v.done(ann, "/admin/instances/legal/key", "key", "default")
-	try(303, "/admin/keys/team/delete", "instance", "it")
+	try(303, "/admin/keys/team/delete", "users", fingerprint([]string{"it", "legal"}))
 	uses("it", aikeys.None, "")
+	uses("legal", aikeys.None, "")
 	try(303, "/admin/keys/budget/delete")
 	v.view(ann, "/admin/keys/none/delete", 404)
 
-	v.logged("ann: key create team ", "ann: key create budget ", "ann: key replace team ", "ann: key delete team ", "ann: key assign none it", "ann: key delete budget ")
+	v.logged("ann: key create team ", "ann: key create budget ", "ann: key replace team ", "ann: key delete team ", "ann: key assign none it", "ann: key assign none legal", "ann: key delete budget ")
 	changes := 0
 	for _, l := range v.log() {
-		if strings.HasPrefix(l, "ann: key ") && !strings.HasPrefix(l, "ann: key assign ") {
+		if strings.HasPrefix(l, "ann: key ") && !strings.HasPrefix(l, "ann: key assign ") && !strings.HasPrefix(l, "ann: key try ") {
 			changes++
 		}
 	}
@@ -194,6 +200,131 @@ func TestAdminKeysCompanyLogin(t *testing.T) {
 		t.Fatal(status, out)
 	}
 	v.done(v.companyLogin(p, person), "/admin/keys/team/replace", "provider", aikeys.OpenCode, "secret", "s2")
+}
+
+// hookedKeys calls the hooks first. A Save's error comes instead of the answer: the key is stored.
+type hookedKeys struct {
+	realKeys
+	list func()
+	save func(context.Context) error
+}
+
+func (k hookedKeys) List(ctx context.Context) (aikeys.Listing, error) {
+	if k.list != nil {
+		k.list()
+	}
+	return k.realKeys.List(ctx)
+}
+
+func (k hookedKeys) Save(ctx context.Context, name string, key aikeys.Key, replace bool) error {
+	return errors.Join(k.realKeys.Save(ctx, name, key, replace), k.save(ctx))
+}
+
+func (v *env) keyNames(k realKeys) (names []string) {
+	v.t.Helper()
+	l, err := k.Store.List()
+	v.must(err)
+	for _, e := range l {
+		names = append(names, e.Name)
+	}
+	return names
+}
+
+// Someone whose role is taken away while their request is under way changes nothing.
+func TestAdminKeysRoleGone(t *testing.T) {
+	v, k := keySetup(t)
+	ann := v.boss()
+	for range cap(v.e.hashing) { // the password check has to wait
+		v.e.hashing <- struct{}{}
+	}
+	status := make(chan int)
+	go func() {
+		s, _ := v.post(ann, "/admin/new-key", "name", "team", "provider", aikeys.OpenCode, "secret", "s", "password", password)
+		status <- s
+	}()
+	eventually(t, func() bool {
+		v.e.clients.mu.Lock()
+		defer v.e.clients.mu.Unlock()
+		return len(v.e.clients.gates) > 0
+	})
+	v.must(v.db.SetPlatformAdmin("ann", false))
+	for range cap(v.e.hashing) {
+		<-v.e.hashing
+	}
+	if s := <-status; s != 404 || len(v.keyNames(k)) != 0 {
+		t.Fatal("created:", s, v.keyNames(k))
+	}
+
+	v.must(k.Set("team", aikeys.Key{Provider: aikeys.OpenCode, Secret: "s"}))
+	v.must(v.db.SetPlatformAdmin("ann", true))
+	v.e.keyStore = hookedKeys{realKeys: k, list: func() { v.must(v.db.SetPlatformAdmin("ann", false)) }}
+	if s, _ := v.post(ann, "/admin/keys/team/delete"); s != 404 || len(v.keyNames(k)) != 1 {
+		t.Fatal("deleted:", s, v.keyNames(k))
+	}
+}
+
+func TestAdminKeysNoAnswer(t *testing.T) {
+	v, k := keySetup(t)
+	ann := v.boss()
+	v.e.keyStore = hookedKeys{realKeys: k, save: func(context.Context) error { return aikeys.ErrNoAnswer }}
+	for _, path := range []string{"/admin/new-key", "/admin/keys/team/replace"} {
+		status, out := v.post(ann, path, "name", "team", "provider", aikeys.OpenCode, "secret", "s", "password", password)
+		if status != 503 || !strings.Contains(out, "This may have been done, check the list.") || !strings.Contains(out, "<td data-label=\"Key\" class=\"name\"><div>team") {
+			t.Fatal(path, status, out)
+		}
+	}
+	v.logged("ann: key try create team ", "ann: key try replace team ")
+	if log := strings.Join(v.log(), "\n"); strings.Contains(log, "key create") || strings.Contains(log, "key replace") {
+		t.Fatal(log)
+	}
+}
+
+// The browser may be gone: what began is finished and recorded.
+func TestAdminKeysRequestCancelled(t *testing.T) {
+	v, k := keySetup(t)
+	ann := v.boss()
+	ctx, cancel := context.WithCancel(context.Background())
+	v.e.keyStore = hookedKeys{realKeys: k, save: func(ctx context.Context) error { cancel(); return ctx.Err() }}
+	form := url.Values{"name": {"team"}, "provider": {aikeys.OpenCode}, "secret": {"s"}, "password": {password}}
+	r := httptest.NewRequestWithContext(ctx, "POST", "https://"+host+"/admin/new-key", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	portalOrigin(r)
+	cookie(portalCookie, ann)(r)
+	v.e.ServeHTTP(httptest.NewRecorder(), r)
+	v.logged("ann: key create team ")
+}
+
+// Whatever shows the form again must not have them at hand.
+func TestAdminKeysSecretsRemoved(t *testing.T) {
+	v, _ := keySetup(t)
+	form := url.Values{"name": {"team"}, "secret": {"s3cret"}, "password": {"wrong"}}
+	r := httptest.NewRequest("POST", "/admin/new-key", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	a := &admin{v.e, httptest.NewRecorder(), r, store.User{Name: "ann"}, v.db}
+	refused := false
+	a.setKey(false, func(int, string) {
+		refused = true
+		for _, f := range []url.Values{r.Form, r.PostForm} {
+			if f.Has("secret") || f.Has("password") || f.Get("name") != "team" {
+				t.Error(f)
+			}
+		}
+	})
+	if !refused {
+		t.Fatal("not refused")
+	}
+}
+
+// All IDs of this many instances are longer than a form may be, and than egress takes for other calls.
+func TestAdminKeysManyInstances(t *testing.T) {
+	v, k := keySetup(t)
+	ann := v.boss()
+	v.must(k.Set("team", aikeys.Key{Provider: aikeys.OpenCode, Secret: "s"}))
+	for n := range 200 {
+		v.must(k.Store.Assign(fmt.Sprintf("a-rather-long-instance-%d", n), "team"))
+	}
+	users := regexp.MustCompile(`name="users" value="([^"]+)"`).FindStringSubmatch(v.view(ann, "/admin/keys/team/delete", 200))
+	v.done(ann, "/admin/keys/team/delete", "users", users[1])
 }
 
 type writer func([]byte) (int, error)

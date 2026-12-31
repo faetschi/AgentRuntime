@@ -2,6 +2,9 @@ package edge
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"slices"
@@ -22,7 +25,7 @@ var _ = template.Must(pages.Parse(`
 {{template "heading" ((heading .Title "The key is stored on the server and never shown again, to nobody.").Under "/admin/keys" "AI keys")}}
 <form method="post" action="{{.Action}}" class="narrow" autocomplete="off">
 {{template "alert" .Error}}
-{{if .Key}}<p>The new key works at once in every instance that uses {{.Key}}. The old one is gone.</p>{{else}}
+{{if .Key}}<p>The new key replaces the old one at once in every instance that uses {{.Key}}. If you change the provider or what it may use, stop the running ones and open them again: until then their AI may be refused.</p>{{else}}
 <label>Name <input name="name" value="{{.F.Get "name"}}" required maxlength="40" autocapitalize="none" autocomplete="off" aria-describedby="name-help"></label>
 <p class="hint" id="name-help">Up to 40 of a-z, 0-9 and -. Name it after the team or person, never after the key itself.</p>{{end}}
 <label>Provider <select name="provider">{{range .Providers}}<option{{if eq . $.Provider}} selected{{end}}>{{.}}</option>{{end}}</select></label>
@@ -40,8 +43,8 @@ var _ = template.Must(pages.Parse(`
 {{template "alert" .Error}}
 <dl class="after">
 <div><dt>Ends</dt><dd>The key is deleted here. It stays valid at the provider until you revoke it there.</dd></div>
-{{if .Key.Instances}}<div><dt>In use by</dt><dd>{{range .Key.Instances}}<a href="/admin/instances/{{.}}">{{with index $.Known .}}{{.}}{{else}}{{.}} (no such instance){{end}}</a> <input type="hidden" name="instance" value="{{.}}">{{end}}</dd></div>
-<div><dt>They get</dt><dd>No company key (none). Their AI stops at once, until you assign another key or their members add a plan of their own. They don't get the default key by themselves, as that could cost money.</dd></div>{{end}}
+{{if .Key.Instances}}<div><dt>In use by</dt><dd>{{range .Key.Instances}}<a href="/admin/instances/{{.}}">{{with index $.Known .}}{{.}}{{else}}{{.}} (no such instance){{end}}</a> {{end}}<input type="hidden" name="users" value="{{.Users}}"></dd></div>
+<div><dt>They get</dt><dd>No company key (none). Their AI stops at once, until you assign another key or an admin of the instance adds a plan in it. Then stop the running ones and open them again. They don't get the default key by themselves, as that could cost money.</dd></div>{{end}}
 </dl>
 {{template "buttons" ((buttons "Delete key" "/admin/keys").Danger)}}
 </form>{{end}}
@@ -102,20 +105,48 @@ func (a *admin) setKey(replace bool, refuse func(status int, message string)) {
 		name = strings.TrimSpace(a.r.PostForm.Get("name"))
 	}
 	k := aikeys.Key{Provider: a.r.PostForm.Get("provider"), Secret: secret, Use: strings.Fields(a.r.PostForm.Get("use"))}
-	// Not ended with the request: a key that is stored must get into the audit log.
-	if err := a.keyStore.Save(context.WithoutCancel(a.r.Context()), name, k, replace); err != nil {
+	// Before anything is recorded: a wrong name could be a key in the wrong field.
+	if err := aikeys.Valid(name, k); err != nil {
 		refuse(http.StatusBadRequest, sentence(err))
 		return
 	}
-	action, what := "key create ", "created"
+	verb, what := "create ", "created"
 	if replace {
-		action, what = "key replace ", "replaced"
+		verb, what = "replace ", "replaced"
 	}
-	if err := a.db.Record(action+name, ""); err != nil {
-		fail(a.w, err)
+	if !a.changeKey(verb+name, func(ctx context.Context) error { return a.keyStore.Save(ctx, name, k, replace) },
+		func(message string) { refuse(http.StatusBadRequest, message) }) {
 		return
 	}
 	a.to("/admin/keys", what)
+}
+
+// changeKey does what to a key, with a line in the audit log before and after: whatever happens in between, a changed
+// key is never without one. ok is false after answering.
+func (a *admin) changeKey(what string, do func(context.Context) error, refuse func(message string)) (ok bool) {
+	// The form or the password check may have taken long. The role can be gone by now.
+	if _, ok := a.platformAdmin(a.w, a.r); !ok {
+		return false
+	}
+	if err := a.db.Record("key try "+what, ""); err != nil {
+		fail(a.w, err)
+		return false
+	}
+	// Not ended with the request, so that the outcome gets into the audit log.
+	err := do(context.WithoutCancel(a.r.Context()))
+	if errors.Is(err, aikeys.ErrNoAnswer) {
+		a.keys(http.StatusServiceUnavailable, sentence(err))
+		return false
+	}
+	if err != nil {
+		refuse(sentence(err))
+		return false
+	}
+	if err := a.db.Record("key "+what, ""); err != nil {
+		fail(a.w, err)
+		return false
+	}
+	return true
 }
 
 // prove checks that the admin is there, and not only their session. message is empty if so.
@@ -140,6 +171,14 @@ func (a *admin) prove(password string) (status int, message string) {
 	return http.StatusUnauthorized, "You logged in more than 10 minutes ago. Log out, log in again, and come back here."
 }
 
+// fingerprint stands for a list of instances in a form, where many would not fit. It is empty for none.
+func fingerprint(instances []string) string {
+	if len(instances) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(instances, " "))))
+}
+
 func (a *admin) confirmDeleteKey(status int, message string) {
 	k, ok := a.namedKey()
 	if !ok {
@@ -150,7 +189,7 @@ func (a *admin) confirmDeleteKey(status int, message string) {
 		fail(a.w, err)
 		return
 	}
-	a.page(status, "delete-key", data{"Key": k, "Known": instanceNames(instances), "Error": message})
+	a.page(status, "delete-key", data{"Key": k, "Known": instanceNames(instances), "Users": fingerprint(k.Instances), "Error": message})
 }
 
 func (a *admin) deleteKey() {
@@ -158,14 +197,17 @@ func (a *admin) deleteKey() {
 	if !ok {
 		return
 	}
-	_ = a.r.ParseForm()               // without a readable form nothing is confirmed
-	shown := a.r.PostForm["instance"] // the instances the admin saw; egress refuses if others use the key by now
-	if err := a.keyStore.Remove(context.WithoutCancel(a.r.Context()), k.Name, shown); err != nil {
-		a.confirmDeleteKey(http.StatusConflict, sentence(err))
+	refuse := func(message string) { a.confirmDeleteKey(http.StatusConflict, message) }
+	if a.r.PostFormValue("users") != fingerprint(k.Instances) {
+		refuse("The instances that use it have changed, look again.")
 		return
 	}
-	err := a.db.Record("key delete "+k.Name, "")
-	for _, instance := range shown {
+	// egress refuses if yet others use it by then.
+	if !a.changeKey("delete "+k.Name, func(ctx context.Context) error { return a.keyStore.Remove(ctx, k.Name, k.Instances) }, refuse) {
+		return
+	}
+	var err error
+	for _, instance := range k.Instances {
 		if err == nil {
 			err = a.db.Record("key assign "+aikeys.None, instance)
 		}

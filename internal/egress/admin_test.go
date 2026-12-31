@@ -2,7 +2,10 @@ package egress
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,7 +83,15 @@ func TestKeyAdmin(t *testing.T) {
 	if _, out := send(t, url, "POST", aikeys.SavePath, "Authorization", auth); !strings.Contains(out, "invalid request") {
 		t.Fatal(out)
 	}
-	if err := c.Remove(ctx, "team", []string{"it"}); err != nil {
+	many := []string{"it"}
+	for n := range 400 {
+		id := fmt.Sprintf("a-rather-long-instance-%d", n)
+		if err := e.keys.Assign(id, "team"); err != nil {
+			t.Fatal(err)
+		}
+		many = append(many, id)
+	}
+	if err := c.Remove(ctx, "team", many); err != nil {
 		t.Fatal(err)
 	}
 	if name, _, ok, err := e.keys.For("it"); name != aikeys.None || ok || err != nil {
@@ -92,6 +103,17 @@ func TestKeyAdmin(t *testing.T) {
 	if strings.Contains(logs.String(), "team-secret") || strings.Contains(logs.String(), secret.KeyAdmin()) {
 		t.Fatal("the log shows a secret")
 	}
+	// A broken key file, a broken answer and no answer: it says that it doesn't know, and no address.
+	good := e.keys.Dir
+	e.keys.Dir = filepath.Join(good, "missing")
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("<html>")) }))
+	defer broken.Close()
+	for _, to := range []string{url, broken.URL, "http://127.0.0.1:1"} {
+		if err := (aikeys.Client{BaseURL: to, Token: secret.KeyAdmin()}).Save(ctx, "new", lab, false); err != aikeys.ErrNoAnswer {
+			t.Errorf("%s: %v", to, err)
+		}
+	}
+	e.keys.Dir = good
 	if _, err := (aikeys.Client{BaseURL: url, Token: "wrong"}).List(ctx); err == nil {
 		t.Fatal("listed with a wrong token")
 	}
