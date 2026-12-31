@@ -108,4 +108,6 @@ wait $! && echo "      the person opening it got in" || echo "      the person o
 recovered
 check "opening again works" open_instance it /root/alice.jar
 check "the page answers" page_ok it /root/alice.jar
+# the page only says "not available right now"; the reason is in the logs
+[ $FAILED = 0 ] || for c in edge manager; do docker logs "agentruntime-$c" 2>&1 | grep -E 'ERROR|WARN' | tail -30 | sed "s/^/      $c: /"; done
 finish
