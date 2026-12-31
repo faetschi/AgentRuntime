@@ -254,6 +254,17 @@ type Entry struct {
 	Provider  string   `json:"provider"`
 	Instances []string `json:"instances"`
 	Use       []string `json:"use,omitempty"`
+	// Budget is nil for a key that is not the gateway's, and when the gateway did not answer.
+	Budget      *Budget `json:"budget,omitempty"`
+	BudgetError bool    `json:"budgetError,omitempty"` // the gateway did not answer
+}
+
+// Budget is what a gateway key may spend and has spent, in US dollars. The gateway estimates it.
+type Budget struct {
+	Limit  float64 `json:"limit"` // 0 when the key has none
+	Spent  float64 `json:"spent"`
+	Period string  `json:"period"`           // as the gateway gives it, such as 1M
+	Resets string  `json:"resets,omitempty"` // RFC 3339, if known
 }
 
 // List returns the keys, and instances with None.
@@ -264,7 +275,7 @@ func (s Store) List() ([]Entry, error) {
 	}
 	var out []Entry
 	for _, name := range slices.Sorted(maps.Keys(f.Keys)) {
-		out = append(out, Entry{name, f.Keys[name].Provider, f.users(name), f.Keys[name].Use})
+		out = append(out, Entry{Name: name, Provider: f.Keys[name].Provider, Instances: f.users(name), Use: f.Keys[name].Use})
 	}
 	if own := f.users(None); len(own) > 0 {
 		out = append(out, Entry{Name: None, Instances: own})
