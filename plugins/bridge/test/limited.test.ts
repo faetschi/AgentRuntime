@@ -78,7 +78,9 @@ async function login(sub: string, role = "member", project?: string) {
 	return { client, open: body.open as string | undefined, person };
 }
 async function sync(members: string[], admins: string[], projects?: Record<string, string>) {
-	assert.deepEqual(await post("sync", { act: "sync", members, admins, projects }), { status: 200, body: { ok: true } });
+	const { status, body } = await post("sync", { act: "sync", members, admins, projects });
+	assert.equal(status, 200);
+	return body.limited;
 }
 const PROJECT = "pi.coding.project";
 const top = async (c: any) => c.get(v1.Workspace, { workspace: v1.PI_WORKSPACE }, v1.BACKGROUND_CONTEXT);
@@ -136,7 +138,7 @@ test("limits switched on while people are connected", real, async () => {
 		assert.equal(await mayChange(sub, made[sub].rules), true);
 	}
 	// Eva also stops being an admin.
-	await sync(["mia", "ben", "eva"], ["mia"], { ben: names.ben, eva: names.eva });
+	assert.equal(await sync(["mia", "ben", "eva"], ["mia"], { ben: names.ben, eva: names.eva }), 2);
 	assert.equal(await roleAt(clients.mia), "admin");
 	for (const sub of ["ben", "eva"]) {
 		const c = clients[sub];

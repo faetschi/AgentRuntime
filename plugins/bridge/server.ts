@@ -148,7 +148,7 @@ export default defineFacet((host) => {
 							console.error("agentruntime: people with limited rights may still change shared settings they made:", error),
 						);
 					}
-					return { kind: "json", value: { ok: true } };
+					return { kind: "json", value: { ok: true, limited: limitedNow.size } };
 				},
 			},
 		});

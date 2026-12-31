@@ -23,17 +23,21 @@ type claims struct {
 	Role    string   `json:"role,omitempty"`
 	Members []string `json:"members,omitzero"`
 	Admins  []string `json:"admins,omitzero"`
+
+	Project  string            `json:"project,omitempty"`
+	Projects map[string]string `json:"projects,omitzero"`
 }
 
-// Login signs in user sub, shown as name, with role "admin" or "member".
-func Login(key, instance, sub, name, role string) string {
-	return sign(key, claims{Aud: instance, Act: "login", Sub: sub, Name: name, Role: role})
+// Login signs in user sub, shown as name, with role "admin" or "member". For one whose rights are limited, project is
+// the name of their own project, else "".
+func Login(key, instance, sub, name, role, project string) string {
+	return sign(key, claims{Aud: instance, Act: "login", Sub: sub, Name: name, Role: role, Project: project})
 }
 
 // Sync ends the sign-ins of everyone whose user ID is not in members, and sets the others' roles.
-// admins are those of the members who are admins.
-func Sync(key, instance string, members, admins []string) string {
-	return sign(key, claims{Aud: instance, Act: "sync", Members: append([]string{}, members...), Admins: append([]string{}, admins...)})
+// admins are those of the members who are admins, and projects names the own project of each whose rights are limited.
+func Sync(key, instance string, members, admins []string, projects map[string]string) string {
+	return sign(key, claims{Aud: instance, Act: "sync", Members: append([]string{}, members...), Admins: append([]string{}, admins...), Projects: projects})
 }
 
 func sign(key string, c claims) string {

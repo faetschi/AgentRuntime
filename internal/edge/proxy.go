@@ -195,11 +195,17 @@ func (e *edge) enter(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: instanceCookie, Value: token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	_, _, projects, err := e.store.Allowed(id)
+	if err != nil {
+		slog.Error("reading members", "instance", id, "error", err)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	role := "member"
 	if member.Admin {
 		role = "admin"
 	}
-	http.Redirect(w, r, bridgePath+"#"+note.Login(e.secret.Bridge(id), id, member.ID, member.Display, role), http.StatusSeeOther)
+	http.Redirect(w, r, bridgePath+"#"+note.Login(e.secret.Bridge(id), id, member.ID, member.Display, role, projects[member.ID]), http.StatusSeeOther)
 }
 
 // The dial timeout: an instance that is gone must not hang a request. No proxy from the environment.

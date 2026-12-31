@@ -95,6 +95,7 @@ func (e *edge) adminHandler() http.Handler {
 	handle("POST /admin/instances/{id}/stop", func(a *admin) { a.long("stop") })
 	handle("POST /admin/instances/{id}/backup", func(a *admin) { a.long("backup") })
 	handle("POST /admin/instances/{id}/keep-running", (*admin).keepRunning)
+	handle("POST /admin/instances/{id}/limited-users", (*admin).limitedUsers)
 	handle("GET /admin/instances/{id}/delete", func(a *admin) { a.confirmDelete(http.StatusOK, "") })
 	handle("POST /admin/instances/{id}/delete", (*admin).delete)
 	handle("POST /admin/instances/{id}/key", func(a *admin) {
