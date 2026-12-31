@@ -67,6 +67,19 @@ func TestDefaultModel(t *testing.T) {
 			t.Errorf("%s with %+v: %s", tc.want, tc.key, got)
 		}
 	}
+	for _, want := range []string{"", "anthropic/claude-haiku-5-5"} {
+		cfg, _ := configFromEnv(env(map[string]string{"AGENTRUNTIME_DEFAULT_MODEL": want}))
+		m := &manager{config: cfg, secret: keys.Secret("0123456789012345678901234567890123")}
+		m.aiKeys.Dir = t.TempDir()
+		files, err := m.files("it")
+		if err != nil {
+			t.Fatal(err)
+		}
+		written := slices.ContainsFunc(files, func(f file) bool { return f.path == "etc/pi/pi.d/default-model.json" })
+		if written != (want != "") {
+			t.Errorf("%q: drop-in written: %v", want, written)
+		}
+	}
 	for _, bad := range []string{"claude-haiku-5-5", "anthropic", "anthropic/", "/x", "Anthropic/x", "anthropic/a b"} {
 		if _, err := configFromEnv(env(map[string]string{"AGENTRUNTIME_DEFAULT_MODEL": bad})); err == nil {
 			t.Errorf("%q accepted", bad)
