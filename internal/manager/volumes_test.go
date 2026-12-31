@@ -80,8 +80,29 @@ func (s *server) manager() *manager {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.last = &manager{config: config{image: "i", backupVolume: "backups"}, docker: docker, discards: discards{path: s.file}}
-	return s.last
+	m := &manager{config: config{image: "i", backupVolume: "backups"}, docker: docker, discards: discards{path: s.file}}
+	s.last = m
+	s.t.Cleanup(func() { // before the folder with its file goes
+		s.mu.Lock()
+		s.managers++ // cuts it off
+		s.mu.Unlock()
+		lastWrites(m)
+	})
+	return m
+}
+
+// lastWrites waits until the background has written the manager's file for the last time. A restore does that with the
+// instance's lock, a removal while it is in dropping. Where Docker refuses everything, a later one doesn't get that far.
+func lastWrites(m *manager) {
+	m.locks.Range(func(_, lock any) bool {
+		lock.(chan struct{}) <- struct{}{}
+		<-lock.(chan struct{})
+		return true
+	})
+	for busy := true; busy; time.Sleep(time.Millisecond) {
+		busy = false
+		m.dropping.Range(func(any, any) bool { busy = true; return false })
+	}
 }
 
 func (s *server) handler() http.Handler {

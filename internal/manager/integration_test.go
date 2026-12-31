@@ -122,6 +122,7 @@ func TestIntegration(t *testing.T) {
 				goes(v.Name)
 			}
 		}
+		lastWrites(m)
 		for _, name := range []string{m.edge, m.egress} {
 			docker.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true})
 		}
