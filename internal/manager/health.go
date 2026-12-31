@@ -52,6 +52,13 @@ func (h *health) change(c change, until time.Time) {
 	}
 }
 
+// forget is for a deleted instance: a new one may get its ID.
+func (h *health) forget(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.oom, id)
+}
+
 func (h *health) all() map[string]managerapi.Health {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -166,6 +173,13 @@ func (h *health) event(e events.Message) {
 	defer h.mu.Unlock()
 	if e.Action == events.ActionDie {
 		delete(h.now, id)
+		// An answer from before that may still be on its way in. A call that goes on stays noted.
+		if c, now := (change{id, false}), time.Now(); now.After(h.changes[c]) {
+			if h.changes == nil {
+				h.changes = map[change]time.Time{}
+			}
+			h.changes[c] = now
+		}
 		return
 	}
 	if h.oom == nil {
