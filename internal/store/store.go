@@ -572,6 +572,14 @@ func (s *Store) PortalSession(token string) (u User, ok bool, err error) {
 	return u, err == nil, err
 }
 
+// LoggedInWithin reports whether a portal token is of a login at most this long ago.
+func (s *Store) LoggedInWithin(token string, d time.Duration) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM sessions WHERE hash = ? AND instance = '' AND expires >= ?`,
+		hashToken(token), s.Now().Add(SessionLifetime-d).UnixMilli()).Scan(&n)
+	return n == 1, err
+}
+
 // InstanceSession reports whether token still lets its user into instance.
 func (s *Store) InstanceSession(token, instance string) (bool, error) {
 	var n int

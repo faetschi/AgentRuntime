@@ -19,10 +19,12 @@ import (
 	"github.com/faetschi/agentruntime/internal/store"
 )
 
-// keyAdmin is the part of aikeys.Client that edge uses. Real keys never pass through edge.
+// keyAdmin is the part of aikeys.Client that edge uses. A real key passes through edge only on its way in, to Save.
 type keyAdmin interface {
 	List(ctx context.Context) (aikeys.Listing, error)
 	Assign(ctx context.Context, instance, key string) (reopen bool, err error)
+	Save(ctx context.Context, name string, k aikeys.Key, replace bool) error
+	Remove(ctx context.Context, name string, inUse []string) error
 }
 
 const auditPage = 50
@@ -54,6 +56,9 @@ var done = map[string]string{
 	"started":          "Started. It goes on if you close this page.",
 	"assigned":         "Key assigned.",
 	"reopen":           "Key assigned. If the instance is running, stop it and open it again, so it shows the right models.",
+
+	"replaced":   "Key replaced. If you changed the provider or what it may use, stop its running instances and open them again.",
+	"keydeleted": "Key deleted. Instances that used it have no company key now. Assign another one, or let an Admin of the instance add a plan in it. Then stop the running ones and open them again.",
 }
 
 // adminHandler serves /admin. Anyone but an enabled platform admin, checked on every request, sees an unknown page.
@@ -102,24 +107,38 @@ func (e *edge) adminHandler() http.Handler {
 	handle("POST /admin/keys", func(a *admin) {
 		a.assign(a.r.PostFormValue("instance"), "/admin/keys", func(message string) { a.keys(http.StatusBadRequest, message) })
 	})
+	handle("GET /admin/new-key", func(a *admin) { a.newKey(http.StatusOK, "") })
+	handle("POST /admin/new-key", func(a *admin) { a.setKey(false, a.newKey) })
+	handle("GET /admin/keys/{name}/replace", func(a *admin) { a.replaceKey(http.StatusOK, "") })
+	handle("POST /admin/keys/{name}/replace", func(a *admin) { a.setKey(true, a.replaceKey) })
+	handle("GET /admin/keys/{name}/delete", func(a *admin) { a.confirmDeleteKey(http.StatusOK, "") })
+	handle("POST /admin/keys/{name}/delete", (*admin).deleteKey)
 	handle("GET /admin/audit", (*admin).audit)
 	mux.HandleFunc("/", notFound)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var token string
-		if c, err := r.Cookie(portalCookie); err == nil {
-			token = c.Value
-		}
-		u, ok, err := e.store.PortalSession(token)
-		switch {
-		case err != nil:
-			fail(w, err)
-		case !ok || !u.Admin:
-			notFound(w, r)
-		default:
+		if u, ok := e.platformAdmin(w, r); ok {
 			mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), key{}, u)))
 		}
 	})
+}
+
+// platformAdmin is who sent the request, if they are a platform admin now, or ok false after answering.
+func (e *edge) platformAdmin(w http.ResponseWriter, r *http.Request) (u store.User, ok bool) {
+	var token string
+	if c, err := r.Cookie(portalCookie); err == nil {
+		token = c.Value
+	}
+	u, ok, err := e.store.PortalSession(token)
+	if err != nil {
+		fail(w, err)
+		return u, false
+	}
+	if !ok || !u.Admin {
+		notFound(w, r)
+		return u, false
+	}
+	return u, true
 }
 
 func notFound(w http.ResponseWriter, _ *http.Request) {

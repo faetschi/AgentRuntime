@@ -108,7 +108,7 @@ const uiParts = `
 <a href="/admin"{{if eq .Section ""}} aria-current="page"{{end}}>Overview</a>
 <a href="/admin/people"{{if or (eq .Section "people") (eq .Section "new-person")}} aria-current="page"{{end}}>People</a>
 <a href="/admin/instances"{{if or (eq .Section "instances") (eq .Section "new-instance")}} aria-current="page"{{end}}>Instances</a>
-<a href="/admin/keys"{{if eq .Section "keys"}} aria-current="page"{{end}}>AI keys</a>
+<a href="/admin/keys"{{if or (eq .Section "keys") (eq .Section "new-key")}} aria-current="page"{{end}}>AI keys</a>
 <a href="/admin/audit"{{if eq .Section "audit"}} aria-current="page"{{end}}>Audit log</a>
 </nav>
 <div class="me"><span>{{.Me.Display}}</span> <a href="/admin#words">What the words mean</a> <a href="/">My instances</a>

@@ -38,7 +38,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `agentruntime-caddy` | 80, 443 (published) | `public` |
 | `agentruntime-edge` | 8080; the portal only for Caddy | `public`, `control`, `keyadmin` (internal), every instance network |
 | `agentruntime-manager` | 8081 | `control` (internal) |
-| `agentruntime-egress` | 3128 (proxy), 3129 (AI and key list) | `outbound`, `gateway`, `keyadmin` as `egress-admin`, every instance network as `egress` |
+| `agentruntime-egress` | 3128 (proxy), 3129 (AI and key management) | `outbound`, `gateway`, `keyadmin` as `egress-admin`, every instance network as `egress` |
 | `agentruntime-gateway` (optional) | 8080, published on `127.0.0.1:8090` | `gateway` only |
 | `ar-i-<id>` | 8799 | `ar-n-<id>` only |
 
@@ -214,14 +214,18 @@ An instance uses one key at most, and a key may serve many instances (`internal/
 
 The provider in `models.json` is also the first part of the path. `opencode-go` goes to `https://opencode.ai/inference/go` in the same way. `anthropic` goes to `https://api.anthropic.com`, for `/v1/messages` and `/v1/messages/count_tokens` only.
 
-### AI key list and assignment
+### AI key management
 
-On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name only the `keyadmin` network has. `Authorization: Bearer <Secret.KeyAdmin()>`, JSON; anything else gets 401, as instances reach this port too. Types and client in `internal/aikeys`. No call takes or returns a key.
+On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name only the `keyadmin` network has. `Authorization: Bearer <Secret.KeyAdmin()>`, JSON; anything else gets 401, as instances reach this port too. Types and client in `internal/aikeys`. No call returns a key.
 
 | Call | Does |
 |---|---|
-| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. |
+| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use", "budget", "budgetError"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. For `budget` see [AI gateway](#ai-gateway). |
 | `POST /_agentruntime/assign` `{"instance", "key"}` | Assigns a key, `default` or `none`. Answers `{"reopen"}`: whether a running instance must be stopped and opened again. |
+| `POST /_agentruntime/save` `{"name", "key": {"provider", "secret", "use"}, "replace"}` | Creates a key; 400 if the name exists. With `replace`, replaces it; 400 if it does not. |
+| `POST /_agentruntime/remove` `{"name", "inUse"}` | Deletes a key. `inUse` must name exactly the instances that use it, or it is 400 and nothing changes. They get `none`. |
+
+A change that `egress` refuses is 4xx. After 5xx or no clear answer it may have been made.
 
 ## Admin page
 
@@ -235,10 +239,13 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 | `/admin/instances`, `/admin/new-instance` | `/admin/instances` |
 | `/admin/instances/{id}` | `…/rename`, `…/members`, `…/stop`, `…/backup`, `…/keep-running`, `…/key` |
 | `…/members/{name}/remove`, `…/delete` (confirm) | the same address |
-| `/admin/keys` | `/admin/keys` |
+| `/admin/keys` | `/admin/keys` (assign) |
+| `/admin/new-key`, `/admin/keys/{name}/replace`, `…/delete` (confirm) | the same address |
 | `/admin/audit?person=&instance=&page=` | |
 
 The instance pages show each instance's disk use, limit and whether the server enforces it. They never wait for a measurement: `edge` shows the last one with its age, and starts a new one in the background if it is older than a minute.
+
+Creating or replacing a key needs the admin's own password, slowed down like a login, or for a company user a login at most 10 minutes old. `edge` hands the key to `egress` and keeps it nowhere. The audit log has `key create`, `key replace` and `key delete` with the name, and before each a `key try …`, so that a change whose answer got lost is not without an entry; the commands in `egress` are not in it.
 
 The keys page can release the assignment of an instance that no longer exists, and nothing else for it. Deleting on the page releases it too; if that fails the deletion still happens and says so. The command can't reach the key file and prints the command to run.
 
@@ -259,6 +266,22 @@ A key of provider `gateway` holds a virtual key of the gateway (Bifrost) and `us
 The key's `use` is enforced, and a streamed Chat Completions request needs `stream_options.include_usage`, so that its use is counted. Everything else is 404, as are WebSockets. `x-bf-*` headers from an instance are removed. This allowlist matters: by default the gateway's passthrough would forward any provider path, admin ones too, with the real key.
 
 `models.json` gets one entry for each of `anthropic`, `openai`, `google` (Pi Roam's own providers, so its whole model list), and one `gw-<name>` entry per other gateway provider, with the named models and the header `x-model-provider: <name>`.
+
+For the key list, `egress` asks the gateway `GET /api/governance/virtual-keys/quota` for each gateway key, with that key in `x-bf-vk`. It asks for all at once, waits 2 seconds at most and keeps each answer, also a failure, for 30 seconds. Asking is no AI request: it costs nothing and is not in the request log. No instance can ask.
+
+| In `budget` | Meaning |
+|---|---|
+| `limit`, `spent` | US dollars, as the gateway estimates them, at most about 40 seconds old. `limit` includes an amount added for a time. With `limit` 0 the key has no budget and **`spent` is unknown, not zero**. |
+| `period` | As the gateway gives it: `1d`, `1w`, `1M`, `1Q`, `1Y`, `7d`, `never` and so on. |
+| `resets` | When it starts again; missing if unknown or never. |
+| `resetsExpected` | `resets` is what to expect, not certain, see below. |
+| `partial` | The key has no budget for all its requests. This one is for a single provider or model, so the key may have spent more than `spent`. |
+
+`budgetError` is true, without a `budget`, when the gateway did not answer in time or refused the key (deleted, expired), or its answer was longer than 256 KB.
+
+- **Several budgets:** the gateway gives those of the whole key, of its providers and of single models. `budget` is the one of the whole key that is nearest to its limit. Only if there is none, it is the nearest of the others, and `partial` is true. A provider's budget can therefore be used up while `budget` is not.
+- **Not given:** budgets of the team or customer the key belongs to, although they can stop it too.
+- **`resets`:** with "Align to calendar cycle" on, a budget starts again at midnight UTC on the first day of the month, week, quarter or year. Without it, which is the gateway's default, `1M` is **30 days counted from the budget's creation**. The gateway doesn't say which one applies, so `egress` tells by the budget's last start. If someone turns that setting **on or off** for an existing budget, `resets` can therefore be wrong until the budget's next start. For turned on, `resetsExpected` is true whenever that is possible, so also for each budget that never followed the calendar. For turned off, nothing marks it.
 
 ## Admin commands
 

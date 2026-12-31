@@ -740,6 +740,14 @@ func TestStack(t *testing.T) {
 		if _, body := page("/admin/keys"); !strings.Contains(body, "team") || strings.Contains(body, "real-team-key") {
 			t.Error("keys page:", body)
 		}
+		post("/admin/new-key", url.Values{"name": {"web"}, "provider": {"opencode"}, "secret": {"real-web-key"}, "password": {pass}})
+		post("/admin/keys/web/replace", url.Values{"provider": {"opencode"}, "secret": {"real-web-key-2"}, "password": {pass}})
+		post("/admin/keys/web/delete", url.Values{})
+		for _, c := range []string{"agentruntime-caddy", "agentruntime-edge", "agentruntime-egress"} {
+			if out, err := docker("", "logs", c); err != nil || strings.Contains(out, "real-web-key") {
+				t.Errorf("the log of %s shows a key, or can't be read: %v", c, err)
+			}
+		}
 		post("/admin/instances/ops/members/dora/remove", url.Values{})
 		eventually(t, 30*time.Second, "the restart is done", func() bool {
 			_, body := page("/admin/instances/ops")

@@ -306,28 +306,25 @@ var _ = template.Must(pages.Parse(`
 </form>{{end}}
 
 {{define "keys"}}{{template "head" "AI keys"}}{{template "admin" .}}
-{{template "heading" (heading "AI keys" "A key pays for the AI. Each instance uses one, and a key can serve many instances. This page shows names only, never a real key.")}}
-{{template "done" .Done}}
+{{template "heading" ((heading "AI keys" "A key pays for the AI. Each instance uses one, and a key can serve many instances. This page shows names only, never a real key.").Action "/admin/new-key" "Create a key")}}
+{{template "done" .Done}}{{template "alert" .Error}}
 {{if .KeysDown}}<p class="error" role="alert">The AI keys can't be read right now. To see why, run this on the server: <code>docker logs agentruntime-egress</code></p>{{else}}
 <table>
 <thead><tr><th scope="col">Key</th><th scope="col">Provider</th><th scope="col">Used by</th></tr></thead>
 <tbody><tr>
 <td data-label="Key" class="name"><div>default<small>the company's shared key</small></div></td><td data-label="Provider">{{with .Listing.DefaultProvider}}{{.}}{{else}}<div>{{template "lamp" (lamp "failed" "not set")}}<small>no AI in the instances that use it</small></div>{{end}}</td><td data-label="Used by">all others</td>
 </tr>{{range .Listing.Keys}}<tr>
-<td data-label="Key" class="name"><div>{{.Name}}{{if eq .Name "none"}}<small>no company key</small>{{end}}</div></td><td data-label="Provider"><div>{{if .Provider}}{{.Provider}}{{else}}own plan{{end}}{{range .Use}}<small>{{.}}</small>{{end}}</div></td>
+<td data-label="Key" class="name"><div>{{.Name}}{{if eq .Name "none"}}<small>no company key</small>{{else}}<small><a href="/admin/keys/{{.Name}}/replace">Replace</a> <a href="/admin/keys/{{.Name}}/delete">Delete</a></small>{{end}}</div></td><td data-label="Provider"><div>{{if .Provider}}{{.Provider}}{{else}}own plan{{end}}{{range .Use}}<small>{{.}}</small>{{end}}</div></td>
 <td data-label="Used by"><div class="items">{{range .Instances}}{{if index $.Known .}}<a href="/admin/instances/{{.}}">{{index $.Known .}}</a> {{else}}<form method="post" action="/admin/keys" class="row"><span>{{.}} (no such instance)</span><input type="hidden" name="instance" value="{{.}}"><input type="hidden" name="key" value="default"><button class="quiet" aria-label="Release the key of {{.}}">Release</button></form>{{end}}{{else}}<span class="none">none</span>{{end}}</div></td>
 </tr>{{end}}</tbody>
 </table>
-{{template "sheet" (sheet "" "Assign a key")}}<p><strong>default</strong> gives an instance the shared key again. With <strong>none</strong>, it uses a plan of its own.</p>{{template "sheetBody"}}{{template "alert" .Error}}
+{{template "sheet" (sheet "" "Assign a key")}}<p><strong>default</strong> gives an instance the shared key again. With <strong>none</strong>, it uses a plan of its own.</p>{{template "sheetBody"}}
 {{if .Instances}}<form method="post" action="/admin/keys" class="row">
 <label>Instance <select name="instance">{{range .Instances}}<option value="{{.ID}}"{{if eq .ID ($.F.Get "instance")}} selected{{end}}>{{.Name}} ({{.ID}})</option>{{end}}</select></label>
 <label>Key <select name="key">{{template "keyoptions" (keyChoice .Listing.Keys "")}}</select></label>
 <button>Assign</button>
 </form>
-<p class="hint">After changing to another provider or to none, stop the instance and open it again.</p>{{else}}{{template "empty" ((empty "No instances yet." "first.").Link "/admin/new-instance" "Create an instance")}}{{end}}{{template "sheetEnd"}}{{end}}
-{{template "sheet" (sheet "" "Add or remove keys")}}<p>By command only, so a real key never passes through this page.</p>{{template "sheetBody"}}<p>On the server:</p>
-<p><code>docker exec -it agentruntime-egress agentruntime key add &lt;name&gt;</code></p>
-<p>For another provider add <code>--provider opencode-go</code> or <code>--provider anthropic</code>. To delete a key, use <code>key remove &lt;name&gt;</code>.</p>{{template "sheetEnd"}}{{end}}
+<p class="hint">After changing to another provider or to none, stop the instance and open it again.</p>{{else}}{{template "empty" ((empty "No instances yet." "first.").Link "/admin/new-instance" "Create an instance")}}{{end}}{{template "sheetEnd"}}{{end}}{{end}}
 
 {{define "audit"}}{{template "head" "Audit log"}}{{template "admin" .}}
 {{template "heading" (heading "Audit log" "Who did what, newest first. AgentRuntime itself is in it too, for example when it stops an unused instance.")}}
