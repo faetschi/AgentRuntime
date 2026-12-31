@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/store"
@@ -380,7 +381,7 @@ func TestAdminEscaping(t *testing.T) {
 	v.done(ann, "/admin/instances", "id", "evil", "name", evil)
 	v.done(ann, "/admin/instances/evil/members", "user", "eve", "role", "member")
 	var pages []string
-	for _, p := range []string{"/admin/people", "/admin/people/eve", "/admin/people/eve/disable", "/admin/instances",
+	for _, p := range []string{"/", "/admin", "/admin/audit", "/admin/people", "/admin/people/eve", "/admin/people/eve/disable", "/admin/instances",
 		"/admin/instances/evil", "/admin/keys", "/admin/people?q=" + url.QueryEscape(evil), "/admin/audit?person=" + url.QueryEscape(evil) + "&instance=" + url.QueryEscape(evil)} {
 		pages = append(pages, v.view(ann, p, 200))
 	}
@@ -398,6 +399,84 @@ func TestAdminEscaping(t *testing.T) {
 	res := v.want(v.do("GET", host, "/admin", "", cookie(portalCookie, ann)), 200)
 	if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'none'") || res.Header.Get("Cache-Control") != "no-store" {
 		t.Fatal(csp)
+	}
+}
+
+func TestOverviewNotices(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	shows := func(all bool, texts ...string) {
+		t.Helper()
+		page := v.view(ann, "/admin", 200)
+		if strings.Contains(page, "Everything is all right") != all {
+			t.Error("everything is all right should be", all)
+		}
+		for _, text := range texts {
+			if !strings.Contains(page, text) {
+				t.Errorf("missing %q in %s", text, page)
+			}
+		}
+	}
+	// Someone who waits for an instance is not a problem.
+	shows(true, "1 person is in no instance yet", `<a href="/admin/people/bob">bob</a>`)
+
+	failed := func(ago time.Duration) {
+		v.db.Now = func() time.Time { return time.Now().Add(-ago) }
+		defer func() { v.db.Now = time.Now }()
+		job, err := v.db.AddJob("it", "backup", "ann")
+		v.must(err)
+		v.must(v.db.SetJob(job.ID, store.JobFailed, "x"))
+	}
+	failed(8 * 24 * time.Hour)
+	shows(true)
+	failed(time.Hour)
+	shows(false, "The last action failed on 1 instance", "IT: backup, 1 h ago")
+	v.done(ann, "/admin/instances/it/stop")
+	v.settled()
+	shows(true)
+
+	v.manager.set(func() {
+		for n := range 7 { // as many as may run
+			id := "i" + strconv.Itoa(n)
+			v.must(v.db.CreateInstance(id, id, false))
+			v.manager.running[id] = "x"
+		}
+	})
+	shows(false, "All 7 places")
+	v.manager.set(func() { v.manager.err = errors.New("no answer") })
+	shows(false, "does not answer", "docker logs agentruntime-manager")
+	v.manager.set(func() { v.manager.err = nil; clear(v.manager.running) })
+	keys := v.e.keyStore.(*fakeKeys)
+	keys.mu.Lock()
+	keys.err = errors.New("no answer")
+	keys.mu.Unlock()
+	shows(false, "The AI keys can&#39;t be read right now")
+}
+
+func TestAuditInWords(t *testing.T) {
+	users, instances := []store.User{{Name: "bob", Display: "Bob B"}}, []store.Instance{{ID: "it", Name: "IT"}}
+	for _, c := range [][4]string{
+		{"bob", "enter", "it", "Bob B opened IT"},
+		{"edge", "stop idle", "it", "AgentRuntime stopped IT, as nobody used it"},
+		{"edge", "stop over its disk limit", "gone", "AgentRuntime stopped gone, as it was over its disk limit"},
+		{"command line", "member add admin=true", "it bob", "Someone on the server made Bob B an instance admin of IT"},
+		{"bob", "member remove", "it eve", "Bob B removed eve from IT"},
+		{"bob", "user passwd", "bob", "Bob B set a new password for Bob B"},
+		{"bob", "key assign team", "it", "Bob B gave IT the AI key team"},
+		{"bob", "instance backup failed", "it", "Bob B could not back up IT"},
+		{"bob", "instance restart interrupted", "it", "Bob B was interrupted by a restart while trying to restart IT"},
+		{"bob", "instance restore it-1.tar.gz", "it", "Bob B restored IT from it-1.tar.gz"},
+		{"bob", "company login failed", "user disabled", "Bob B tried to log in, but is disabled"},
+		{"bob", "something new", "it", "Bob B something new"},
+	} {
+		l := tell([]store.Entry{{Actor: c[0], Action: c[1], Target: c[2]}}, users, instances)[0]
+		got := l.Who.Text + " "
+		for _, p := range l.What {
+			got += p.Text
+		}
+		if got != c[3] {
+			t.Errorf("%q, want %q", got, c[3])
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -127,9 +128,9 @@ func TestUnmeasuredOnOverview(t *testing.T) {
 	names := func(limits managerapi.Limits, err error) (it, legal bool) {
 		m.set(func() { m.limits, m.usageErr = limits, err })
 		v.e.stopOverLimit(t.Context())
-		page := v.view(ann, "/admin", 200)
-		warned := strings.Contains(page, "could not be measured")
-		return warned && strings.Contains(page, "/admin/instances/it"), warned && strings.Contains(page, "/admin/instances/legal")
+		_, notice, _ := strings.Cut(v.view(ann, "/admin", 200), "could not be measured")
+		notice, _, _ = strings.Cut(notice, "</li>")
+		return strings.Contains(notice, "/admin/instances/it"), strings.Contains(notice, "/admin/instances/legal")
 	}
 	if it, legal := names(lowDiskNow, nil); !it || legal {
 		t.Error("one of two not measured:", it, legal)
@@ -376,10 +377,13 @@ func TestDiskOnAdminPages(t *testing.T) {
 	v.view(ann, "/admin/instances", 200) // starts measuring and does not wait
 	eventually(t, func() bool { return strings.Contains(v.view(ann, "/admin/instances", 200), "3.0 GB") })
 	for _, page := range []string{v.view(ann, "/admin/instances", 200), v.view(ann, "/admin/instances/it", 200)} {
-		for _, want := range []string{"3.0 GB in too many files (limit 2621440), /tmp unknown", "20.0 GB each", "not enforced", "measured just now"} {
+		for _, want := range []string{"3.0 GB in too many files (limit 2621440)", "20.0 GB", "not enforced", "measured just now"} {
 			if !strings.Contains(page, want) {
 				t.Error("missing", want, page)
 			}
+		}
+		if !regexp.MustCompile(`Temporary files \(/tmp\)</dt><dd>unknown|\+ unknown temporary`).MatchString(page) {
+			t.Error("does not say that /tmp is unknown", page)
 		}
 		if strings.Contains(page, "unknown (") {
 			t.Error("a reason nobody knows", page)
@@ -388,7 +392,7 @@ func TestDiskOnAdminPages(t *testing.T) {
 	if n := v.manager.count(&v.manager.measured); n != 1 {
 		t.Error("measured", n, "times")
 	}
-	if got := diskText(map[string]managerapi.Usage{"it": {Skipped: true}}, time.Now(), "it"); got.Use != "unknown" {
+	if got := diskText(map[string]managerapi.Usage{"it": {Skipped: true}}, time.Now(), "it"); got.Home.Text != "unknown" {
 		t.Error("one whose turn did not come:", got)
 	}
 }

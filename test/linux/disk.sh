@@ -50,8 +50,8 @@ admin_shows() {
 	wait_until 90 sh -c '. /src/test/linux/lib.sh; web -b /root/alice.jar "https://$DOMAIN/admin/instances" | grep -q "Disk use measured"' || return 1
 	page=$(web -b /root/alice.jar "https://$DOMAIN/admin/instances")
 	for text in "$@"; do echo "$page" | grep -q "$text" || { echo "missing: $text"; return 1; }; done
-	echo "$page" | sed -n 's/.*data-label="Instance".*admin\/instances\/\([a-z]*\)".*/      \1:/p;s/.*data-label="Disk used">\(.*\)<\/td>/        used \1/p;s/.*data-label="Limit"><div>\(.*\)<\/div>.*/        limit \1/p' |
-		sed 's/<small>/, /;s/<\/small>//' >/root/admin.txt
+	echo "$page" | sed -n 's/.*data-label="Instance".*admin\/instances\/\([a-z]*\)".*/      \1:/p;s/.*data-label="Disk used"><div>\(.*\)<\/div><\/td>/        used \1/p;s/.*data-label="Limit"><div>\(.*\)<\/div>.*/        limit \1/p' |
+		sed 's/<small>/, /;s/<[^>]*>//g' >/root/admin.txt
 }
 
 hard() {

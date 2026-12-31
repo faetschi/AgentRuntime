@@ -98,11 +98,11 @@ They then see an **Admin** link after logging in. To everyone else the page does
 
 ### What it does
 
-- **Overview:** people, instances running and allowed at most, the latest audit entries.
-- **People:** search, create a local user, disable and enable, set a new password, add to or remove from instances.
-- **Instances:** create, rename, members and their roles, stop, keep running, back up, delete.
+- **Overview:** what needs your attention (a nearly full disk, a failed backup, instances over their disk limit, a missing AI key, people without an instance), what runs, what happened last, and what the words on these pages mean.
+- **People:** who is in no instance yet comes first. Search, create a local user, disable and enable, set a new password, add to or remove from instances.
+- **Instances:** running ones first, then the stopped ones. Create, rename, members and their roles, stop, keep running, back up, delete.
 - **AI keys:** see which instance uses which key, and assign one, `default` or `none`.
-- **Audit log:** filter by person or instance.
+- **Audit log:** each entry in words and as it was recorded. Filter by person or instance.
 
 Restarting, stopping, backing up and deleting go on if you close the browser. The instance's page shows how they went. If AgentRuntime is restarted meanwhile, restarts and deletions are done again, and a stop or backup is marked interrupted: check it.
 

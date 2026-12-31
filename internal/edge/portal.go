@@ -2,6 +2,7 @@ package edge
 
 import (
 	"crypto/rand"
+	_ "embed"
 	"html/template"
 	"io"
 	"log/slog"
@@ -15,90 +16,70 @@ import (
 	"github.com/faetschi/agentruntime/internal/store"
 )
 
-const style = `:root{color-scheme:light dark;--line:#8884}
-body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:0 auto;padding:1.5rem 1rem}
-h1{font-size:1.4rem}
-input,button{font:inherit;padding:.6rem .9rem;border:1px solid var(--line);border-radius:.4rem;box-sizing:border-box}
-label{display:block;margin-bottom:1rem}label input{display:block;width:100%}
-button{cursor:pointer;background:#2563eb;color:#fff;border-color:transparent}
-a.button{display:block;text-align:center;padding:.6rem .9rem;border-radius:.4rem;background:#2563eb;color:#fff;text-decoration:none;margin-bottom:1.5rem}
-button.quiet{background:none;color:inherit;border-color:var(--line)}
-ul{list-style:none;padding:0}
-li{display:flex;gap:1rem;align-items:center;justify-content:space-between;padding:.8rem 0;border-bottom:1px solid var(--line)}
-li div{min-width:0;overflow-wrap:anywhere}small{display:block;opacity:.7}
-.error{color:#dc2626}
-:focus-visible{outline:3px solid #d97706;outline-offset:2px}
-body:has(.admin){max-width:62rem;overflow-wrap:break-word}
-code{overflow-wrap:anywhere}
-h2{font-size:1.15rem;margin-top:2rem}
-nav{display:flex;flex-wrap:wrap;gap:.25rem 1rem;padding-bottom:.6rem;border-bottom:1px solid var(--line)}
-select{font:inherit;padding:.55rem;border:1px solid var(--line);border-radius:.4rem;max-width:100%}
-label select{display:block;width:100%}
-label.check input{display:inline;width:auto;margin-right:.5rem}
-.narrow{max-width:32rem}
-.row{display:flex;flex-wrap:wrap;gap:.75rem;align-items:flex-end;margin-bottom:1rem}
-.row label{margin:0;min-width:0;max-width:100%}
-.row form{margin:0}
-table{width:100%;border-collapse:collapse;margin-bottom:1rem}
-th,td{text-align:left;vertical-align:top;padding:.5rem .75rem .5rem 0;border-bottom:1px solid var(--line)}
-td .row{margin:0;gap:.5rem}
-.item{display:inline-block;margin-right:.6rem}
-dl{display:flex;flex-wrap:wrap;gap:1rem}dl div{flex:1 1 10rem;border:1px solid var(--line);border-radius:.4rem;padding:.75rem}dd{margin:0;font-size:1.6rem}dd small{font-size:1rem}
-.tag{font-size:.8rem;border:1px solid var(--line);border-radius:1rem;padding:0 .5rem;white-space:nowrap}
-.done{border-left:4px solid #16a34a;padding-left:.75rem}
-.warn{border-left:4px solid #d97706;padding-left:.75rem}
-button.danger{background:#dc2626}
-@media(min-width:40rem){td[data-label=When]{white-space:nowrap}}
-@media(max-width:40rem){
-thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-table,tbody,tr{display:block}
-tr{padding:.5rem 0;border-bottom:1px solid var(--line)}
-td{display:flex;gap:.75rem;border:0;padding:.15rem 0;overflow-wrap:anywhere}
-td[data-label]::before{content:attr(data-label);flex:0 0 5rem;opacity:.7}
-td>*{min-width:0}
-}
-`
+//go:embed style.css
+var style string
 
+// The policy allows no style attributes and no images but those drawn here.
 var pages = template.Must(template.New("").Parse(`
 {{define "head"}}<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentRuntime</title>
-<link rel="stylesheet" href="/_agentruntime/style.css">
-<main>{{end}}
+<meta name="color-scheme" content="light dark">
+<title>{{with .}}{{.}} – {{end}}AgentRuntime</title>
+<link rel="stylesheet" href="/_agentruntime/style.css">{{end}}
 
-{{define "login"}}{{template "head"}}
-<h1>AgentRuntime</h1>
+{{define "brand"}}<svg class="mark" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="1" width="20" height="20" rx="4"/><circle cx="7" cy="7" r="2.6" class="lit"/><circle cx="15" cy="7" r="2.6" class="lit"/><circle cx="7" cy="15" r="2.6" class="lit"/><circle cx="15" cy="15" r="2.6"/></svg>AgentRuntime{{end}}
+
+{{define "state"}}<span class="state {{.}}">{{if eq . "running"}}Running{{else if eq . "stopped"}}Stopped{{else}}State unknown{{end}}</span>{{end}}
+
+{{define "gate"}}{{template "head" .}}
+<body class="gate">
+<main>
+<p class="brand">{{template "brand"}}</p>{{end}}
+
+{{define "login"}}{{template "gate" "Log in"}}
+<h1>Log in</h1>
+<p class="lead">Your company's workspaces for people and AI agents.</p>
 {{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
 {{if .Company}}<a class="button" href="/oidc/login">Log in with your company account</a>{{end}}
-{{if .Local}}<form method="post" action="/login">
+{{if .Local}}{{if .Company}}<h2>Or with a password</h2>
+<p class="lead">Only for accounts your administrator made here.</p>{{end}}
+<form method="post" action="/login">
 <label>User name <input name="name" autocomplete="username" autocapitalize="none" required></label>
 <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-<button>Log in</button>
+<button{{if .Company}} class="quiet"{{end}}>Log in</button>
 </form>{{end}}{{end}}
 
-{{define "list"}}{{template "head"}}
+{{define "list"}}{{template "head" "My instances"}}
+<body class="portal">
+<header class="bar-top"><p class="brand">{{template "brand"}}</p>
+{{if .Admin}}<a href="/admin">Admin</a>{{end}}
+<form method="post" action="/logout"><button class="quiet">Log out</button></form></header>
+<main>
 <h1>Hello, {{.User}}</h1>
-{{if .Admin}}<p><a href="/admin">Admin</a></p>{{end}}
+{{if .Instances}}<p class="lead">These are your instances. An instance is a workspace where you and AI agents work together. Files and chats stay when it stops.</p>{{end}}
 <ul>{{range .Instances}}
-<li><div>{{.Name}}<small>{{.State}}</small></div>
-<form method="post" action="/open/{{.ID}}"><button>Open</button></form></li>{{else}}
-<li>You have no instances yet. Ask your administrator.</li>{{end}}
-</ul>
-<form method="post" action="/logout"><button class="quiet">Log out</button></form>{{end}}
+<li><div><strong>{{.Name}}</strong>{{template "state" .State}}<small>{{if eq .State "running"}}Opens at once{{else if eq .State "stopped"}}Starts when you open it, in about 20 seconds{{else}}Try to open it, or come back in a moment{{end}}</small></div>
+<form method="post" action="/open/{{.ID}}"><button aria-label="Open {{.Name}}">Open</button></form></li>{{else}}
+<li class="empty"><div><strong>You have no instances yet</strong>An instance is a workspace where you and AI agents work together. Ask your administrator to add you to one, then reload this page.</div></li>{{end}}
+</ul>{{end}}
 
-{{define "starting"}}{{template "head"}}
+{{define "starting"}}{{template "head" "Starting"}}
 {{if .}}<meta http-equiv="refresh" content="2;url={{.}}">{{else}}<meta http-equiv="refresh" content="2">{{end}}
+<body class="gate">
+<main>
+<p class="brand">{{template "brand"}}</p>
 <h1>Starting the instance…</h1>
-<p role="status">This usually takes 20 seconds, and longer after an update. This page goes on by itself.</p>{{end}}
+<p role="status"><span class="state busy">Starting</span></p>
+<p>This usually takes 20 seconds, and longer after an update. This page goes on by itself.</p>{{end}}
 
-{{define "enter"}}{{template "head"}}
+{{define "enter"}}{{template "gate" "Opening"}}
 <h1>Opening the instance…</h1>
 <form method="post" action="{{.Action}}"><input type="hidden" name="t" value="{{.Ticket}}"><button>Continue</button></form>
 <script nonce="{{.Nonce}}">document.forms[0].submit()</script>{{end}}
 
-{{define "error"}}{{template "head"}}
+{{define "error"}}{{template "gate" ""}}
 <h1>{{.}}</h1>
 <p><a href="/">Back to AgentRuntime</a></p>{{end}}
 `))
@@ -199,9 +180,6 @@ func (e *edge) home(w http.ResponseWriter, r *http.Request) {
 	states := e.states(r.Context(), mine)
 	for n, i := range mine {
 		rows[n] = row{i.ID, i.Name, states[i.ID]}
-		if states[i.ID] == unknownState {
-			rows[n].State = "state unknown"
-		}
 	}
 	render(w, http.StatusOK, "list", map[string]any{"User": u.Display, "Admin": u.Admin, "Instances": rows})
 }

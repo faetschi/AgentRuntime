@@ -124,6 +124,9 @@ func notFound(w http.ResponseWriter, _ *http.Request) {
 func (a *admin) page(status int, name string, d data) {
 	d["Done"] = done[a.r.URL.Query().Get("done")]
 	d["F"] = a.r.PostForm // what was typed; templates never put a password back
+	d["Me"] = a.me
+	section, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a.r.URL.Path, "/admin"), "/"), "/")
+	d["Section"] = section
 	render(a.w, status, name, d)
 }
 
@@ -160,62 +163,17 @@ func (e *edge) states(ctx context.Context, instances []store.Instance) map[strin
 // when makes a stored time easier to read.
 func when(at string) string { return strings.NewReplacer("T", " ", "Z", "").Replace(at) }
 
-func (a *admin) entries(person, instance string, offset, limit int) ([]store.Entry, error) {
-	entries, err := a.store.AuditEntries(person, instance, offset, limit)
-	for n := range entries {
-		entries[n].At = when(entries[n].At)
-	}
-	return entries, err
-}
-
-func (a *admin) overview() {
-	users, err1 := a.store.Users()
-	instances, err2 := a.store.Instances()
-	latest, err3 := a.entries("", "", 0, 10)
-	if err := errors.Join(err1, err2, err3); err != nil {
-		fail(a.w, err)
-		return
-	}
-	running, unknown, disabled := 0, 0, 0
-	for _, state := range a.states(a.r.Context(), instances) {
-		switch state {
-		case "running":
-			running++
-		case unknownState:
-			unknown++
-		}
-	}
-	for _, u := range users {
-		if u.Disabled {
-			disabled++
-		}
-	}
-	limit, disk := "unknown", ""
-	var unmeasured []string
-	ctx, cancel := context.WithTimeout(a.r.Context(), 5*time.Second)
-	defer cancel()
-	if l, err := a.manager.Limits(ctx); err == nil {
-		limit = strconv.Itoa(l.MaxRunning)
-		// Before the manager refuses starts, at half of this.
-		if diskLow(l) {
-			disk = fmt.Sprintf("The disk is nearly full: %d of %d GB are free.", l.DiskFree>>30, l.DiskTotal>>30)
-			if l.FilesTotal > 0 {
-				disk += fmt.Sprintf(" It has room for %d more files, of %d.", l.FilesFree, l.FilesTotal)
-			}
-			unmeasured = a.unmeasured()
-		}
-	} else {
-		slog.Warn("reading the manager's limits", "error", err)
-	}
-	a.page(http.StatusOK, "overview", data{"People": len(users), "Disabled": disabled, "Instances": len(instances),
-		"Running": running, "Unknown": unknown, "Limit": limit, "Disk": disk, "Unmeasured": unmeasured, "Log": latest})
-}
-
 // People.
 
 type personRow struct {
 	store.User
 	In []store.Membership
+}
+
+// personGroup is a part of the list of people.
+type personGroup struct {
+	Title, Text string
+	Rows        []personRow
 }
 
 func (a *admin) personRows() ([]personRow, error) {
@@ -245,7 +203,25 @@ func (a *admin) people() {
 			return !strings.Contains(p.Name, low) && !strings.Contains(strings.ToLower(p.Display), low)
 		})
 	}
-	a.page(http.StatusOK, "people", data{"Q": q, "Rows": rows})
+	slices.SortStableFunc(rows, func(a, b personRow) int {
+		return strings.Compare(strings.ToLower(a.Display), strings.ToLower(b.Display))
+	})
+	groups := []personGroup{{Title: "In no instance yet", Text: "They can log in, but see nothing until you add them to one."}, {Title: "Can log in"}, {Title: "Disabled", Text: "They can't log in."}}
+	for _, p := range rows {
+		n := 1
+		if p.Disabled {
+			n = 2
+		} else if len(p.In) == 0 && !p.Admin {
+			n = 0
+		}
+		groups[n].Rows = append(groups[n].Rows, p)
+	}
+	instances, err := a.store.Instances()
+	if err != nil {
+		fail(a.w, err)
+		return
+	}
+	a.page(http.StatusOK, "people", data{"Q": q, "Found": len(rows), "Groups": groups, "Names": instanceNames(instances)})
 }
 
 func (a *admin) newPerson(status int, message string) {
@@ -290,10 +266,11 @@ func (a *admin) person(status int, errs map[string]string) {
 		fail(a.w, err)
 		return
 	}
-	others = slices.DeleteFunc(others, func(i store.Instance) bool {
+	names := instanceNames(others)
+	others = slices.DeleteFunc(byName(others), func(i store.Instance) bool {
 		return slices.ContainsFunc(p.In, func(m store.Membership) bool { return m.Instance == i.ID })
 	})
-	a.page(status, "person", data{"P": p, "Others": others, "Self": p.Name == a.me.Name, "Err": errs})
+	a.page(status, "person", data{"P": p, "Others": others, "Self": p.Name == a.me.Name, "Err": errs, "Names": names})
 }
 
 // personError shows the person's page again with message next to one of its forms.
@@ -430,33 +407,51 @@ type instanceRow struct {
 	State, Key string
 	Members    []store.Membership
 	Disk       diskRow
+	Job        string // what is being done with it now
+}
+
+// instanceGroup is a part of the list of instances: those in one state.
+type instanceGroup struct {
+	State string
+	Rows  []instanceRow
 }
 
 // diskRow is an instance's disk use, its limit and who enforces that, in words.
-type diskRow struct{ Use, Limit, Enforced string }
+type diskRow struct {
+	Home, Tmp       size
+	Limit, Enforced string
+}
+
+// size is how much there is, and the share of its limit in percent.
+type size struct {
+	Text    string
+	Percent int
+	Over    bool
+}
 
 func diskText(all map[string]managerapi.Usage, at time.Time, id string) diskRow {
 	u, ok := all[id]
 	switch {
 	case at.IsZero():
-		return diskRow{Use: "not measured yet"}
+		return diskRow{Home: size{Text: "not measured yet"}}
 	case u.Skipped:
-		return diskRow{Use: "unknown"}
+		return diskRow{Home: size{Text: "unknown"}}
 	case !ok || u.Home == (managerapi.VolumeUsage{}): // no volume for its data
-		return diskRow{Use: "no data"}
+		return diskRow{Home: size{Text: "no data"}}
 	}
-	size := func(v managerapi.VolumeUsage) string {
+	of := func(v managerapi.VolumeUsage) size {
 		if v.Used < 0 {
-			return "unknown"
+			return size{Text: "unknown"}
 		}
+		s := size{Text: gb(v.Used), Percent: int(min(v.Share(), 1) * 100), Over: v.Share() > 1}
 		if v.Limit > 0 && v.Files > v.FileLimit() {
-			return fmt.Sprintf("%s in too many files (limit %d)", gb(v.Used), v.FileLimit())
+			s.Text = fmt.Sprintf("%s in too many files (limit %d)", s.Text, v.FileLimit())
 		}
-		return gb(v.Used)
+		return s
 	}
-	row := diskRow{Use: size(u.Home) + ", /tmp " + size(u.Tmp), Limit: "none"}
+	row := diskRow{Home: of(u.Home), Tmp: of(u.Tmp)}
 	if u.Home.Limit > 0 {
-		row.Limit, row.Enforced = gb(u.Home.Limit)+" each", "not enforced: stopped only when the disk is low"
+		row.Limit, row.Enforced = gb(u.Home.Limit), "not enforced"
 		if u.Home.Enforced {
 			row.Enforced = "enforced by the server"
 		}
@@ -512,18 +507,22 @@ func membersOf(all []store.Membership, instance string) (members []store.Members
 func (a *admin) instanceList() {
 	instances, err1 := a.store.Instances()
 	memberships, err2 := a.store.Memberships()
-	if err := errors.Join(err1, err2); err != nil {
+	users, err3 := a.store.Users()
+	unfinished, err4 := a.store.UnfinishedJobs()
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		fail(a.w, err)
 		return
 	}
 	states := a.states(a.r.Context(), instances)
 	listing, keyErr := a.listKeys()
 	sizes, at := a.sizes(instances)
-	rows := make([]instanceRow, len(instances))
-	for n, i := range instances {
-		rows[n] = instanceRow{i, states[i.ID], keyName(listing, keyErr, i.ID), membersOf(memberships, i.ID), diskText(sizes, at, i.ID)}
+	doing := jobTexts(unfinished)
+	groups := []instanceGroup{{State: unknownState}, {State: managerapi.Running}, {State: managerapi.Stopped}}
+	for _, i := range byName(instances) {
+		n := max(slices.IndexFunc(groups, func(g instanceGroup) bool { return g.State == states[i.ID] }), 0)
+		groups[n].Rows = append(groups[n].Rows, instanceRow{i, states[i.ID], keyName(listing, keyErr, i.ID), membersOf(memberships, i.ID), diskText(sizes, at, i.ID), doing[i.ID]})
 	}
-	a.page(http.StatusOK, "instances", data{"Rows": rows, "Measured": measuredAgo(at)})
+	a.page(http.StatusOK, "instances", data{"Groups": groups, "Count": len(instances), "Names": displayNames(users), "Measured": measuredAgo(at)})
 }
 
 func (a *admin) newInstance(status int, message string) {
@@ -550,12 +549,19 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 	deleted, err3 := a.store.WasDeleted(id)
 	memberships, err4 := a.store.Memberships()
 	users, err5 := a.store.Users()
-	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
+	unfinished, err6 := a.store.UnfinishedJobs()
+	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
 		fail(a.w, err)
 		return
 	}
-	for n := range jobs {
-		jobs[n].At = when(jobs[n].At)
+	type job struct {
+		store.Job
+		Ago string
+	}
+	rows := make([]job, len(jobs))
+	for n, j := range jobs {
+		rows[n] = job{j, ago(j.At)}
+		rows[n].At = when(j.At)
 	}
 	busy := slices.ContainsFunc(jobs, func(j store.Job) bool { return j.State == store.JobWaiting || j.State == store.JobRunning })
 	n := slices.IndexFunc(instances, func(i store.Instance) bool { return i.ID == id })
@@ -564,13 +570,14 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 			notFound(a.w, a.r)
 			return
 		}
-		a.page(status, "deleted", data{"ID": id, "Jobs": jobs, "Busy": busy})
+		a.page(status, "deleted", data{"ID": id, "Jobs": rows, "Busy": busy})
 		return
 	}
 	listing, keyErr := a.listKeys()
 	sizes, at := a.sizes(instances) // all of them: the measurement is shared with the list
 	row := instanceRow{instances[n], a.states(a.r.Context(), instances[n:n+1])[id], keyName(listing, keyErr, id), membersOf(memberships, id),
-		diskText(sizes, at, id)}
+		diskText(sizes, at, id), jobTexts(unfinished)[id]}
+	names := displayNames(users)
 	others := slices.DeleteFunc(users, func(u store.User) bool {
 		return slices.ContainsFunc(row.Members, func(m store.Membership) bool { return m.User == u.Name })
 	})
@@ -578,7 +585,7 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 	if a.r.PostForm.Has("name") {
 		name = a.r.PostForm.Get("name")
 	}
-	a.page(status, "instance", data{"I": row, "Name": name, "Jobs": jobs, "Busy": busy, "Others": others,
+	a.page(status, "instance", data{"I": row, "Name": name, "Jobs": rows, "Names": names, "Host": a.host, "Idle": a.idleText(), "Busy": busy, "Others": others,
 		"Keys": listing.Keys, "KeysDown": keyErr != nil, "Err": errs, "Measured": measuredAgo(at)})
 }
 
@@ -751,11 +758,7 @@ func (a *admin) keys(status int, message string) {
 		return
 	}
 	listing, keyErr := a.listKeys()
-	known := map[string]bool{}
-	for _, i := range instances {
-		known[i.ID] = true
-	}
-	a.page(status, "keys", data{"Listing": listing, "KeysDown": keyErr != nil, "Instances": instances, "Known": known, "Error": message})
+	a.page(status, "keys", data{"Listing": listing, "KeysDown": keyErr != nil, "Instances": byName(instances), "Known": instanceNames(instances), "Error": message})
 }
 
 func (a *admin) assign(instance, back string, refuse func(string)) {
@@ -791,7 +794,7 @@ func (a *admin) audit() {
 	person, instance := strings.ToLower(strings.TrimSpace(q.Get("person"))), strings.TrimSpace(q.Get("instance"))
 	n, _ := strconv.Atoi(q.Get("page"))
 	n = min(max(n, 1), 1_000_000)
-	lines, err1 := a.entries(person, instance, (n-1)*auditPage, auditPage+1)
+	lines, err1 := a.store.AuditEntries(person, instance, (n-1)*auditPage, auditPage+1)
 	users, err2 := a.store.Users()
 	instances, err3 := a.store.Instances()
 	if err := errors.Join(err1, err2, err3); err != nil {
@@ -808,6 +811,6 @@ func (a *admin) audit() {
 	if n > 1 {
 		d["Newer"] = link(n - 1)
 	}
-	d["Log"] = lines
+	d["Log"] = tell(lines, users, instances)
 	a.page(http.StatusOK, "audit", d)
 }
