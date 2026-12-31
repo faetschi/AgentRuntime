@@ -34,7 +34,7 @@ flowchart TB
 
     C --> E
     E <-->|"company login"| IDP
-    E -->|"list and assign keys"| G
+    E -->|"manage keys"| G
     G -->|"virtual key"| GW
     GW --> P["AI providers"]
     E --- DB

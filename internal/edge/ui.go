@@ -108,7 +108,7 @@ const uiParts = `
 <a href="/admin"{{if eq .Section ""}} aria-current="page"{{end}}>Overview</a>
 <a href="/admin/people"{{if or (eq .Section "people") (eq .Section "new-person")}} aria-current="page"{{end}}>People</a>
 <a href="/admin/instances"{{if or (eq .Section "instances") (eq .Section "new-instance")}} aria-current="page"{{end}}>Instances</a>
-<a href="/admin/keys"{{if eq .Section "keys"}} aria-current="page"{{end}}>AI keys</a>
+<a href="/admin/keys"{{if or (eq .Section "keys") (eq .Section "new-key")}} aria-current="page"{{end}}>AI keys</a>
 <a href="/admin/audit"{{if eq .Section "audit"}} aria-current="page"{{end}}>Audit log</a>
 </nav>
 <div class="me"><span>{{.Me.Display}}</span> <a href="/admin#words">What the words mean</a> <a href="/">My instances</a>
@@ -146,7 +146,7 @@ const uiParts = `
 {{define "empty"}}<p class="empty"><strong>{{.Title}}</strong> {{if .First.Href}}<a href="{{.First.Href}}">{{.First.Text}}</a> {{end}}{{.Text}}</p>{{end}}
 
 {{define "check"}}<label class="check"><input type="checkbox" name="{{.Name}}" value="1"{{if .Checked}} checked{{end}}{{with .Help}} aria-describedby="{{.}}"{{end}}> {{.Text}}</label>{{end}}
-{{define "roles"}}<option value="member">member</option><option value="admin">instance admin</option>{{end}}
+{{define "roles"}}<option value="member">User</option><option value="admin">Admin</option>{{end}}
 {{define "keyoptions"}}<option value="default">default</option><option value="none"{{if eq .Current "none"}} selected{{end}}>none (own plan)</option>
 {{range .Keys}}{{if ne .Name "none"}}<option value="{{.Name}}"{{if eq .Name $.Current}} selected{{end}}>{{.Name}} ({{.Provider}})</option>{{end}}{{end}}{{end}}
 

@@ -61,7 +61,7 @@ var _ = template.Must(pages.Parse(`
 <div><dt>Running and stopped</dt><dd>A running instance uses memory on the server. It stops by itself after {{.Idle}} without use, and starts when a member opens it, which takes a moment. Files and chats stay.</dd></div>
 <div><dt>Keep running</dt><dd>The instance also runs when nobody uses it, and starts again after a crash. Only while the server's disk is low and the instance is over its disk limit does it stop. Turn it on only if something in it must work around the clock: it always takes a place.</dd></div>
 <div><dt>AI key</dt><dd>What pays for the AI. <strong>default</strong> is the company's shared key. A <strong>named key</strong> is for some teams. <strong>none</strong> means no company key: the instance uses a plan of its own.</dd></div>
-<div><dt>Member, instance admin, platform admin</dt><dd>A member can open the instance. An instance admin can also change its settings, such as an own AI plan. A platform admin sees these admin pages.</dd></div>
+<div><dt>User, Admin, platform admin</dt><dd>A User of an instance can open it. An Admin of it can also change its settings, such as an own AI plan. A platform admin sees these admin pages.</dd></div>
 <div><dt>Disable and delete</dt><dd>A disabled person can't log in, and can be enabled again. A deleted instance is gone from here, but its files and backups stay on the server.</dd></div>
 </dl>
 </section>{{end}}
@@ -109,12 +109,14 @@ var _ = template.Must(pages.Parse(`
 <div><dt>Platform admin</dt><dd>{{if .P.Admin}}Yes<small>sees these admin pages</small>{{else}}No{{end}}</dd></div>
 </dl>
 
-{{template "sheet" (sheet "add" "Instances")}}<p>What {{.P.Display}} can open. An instance admin can also change the instance's settings.</p>{{template "sheetBody"}}
+{{template "rename-person" .}}
+
+{{template "sheet" (sheet "add" "Instances")}}<p>What {{.P.Display}} can open. An Admin can also change the instance's settings.</p>{{template "sheetBody"}}
 {{if .P.In}}<table>
 <thead><tr><th scope="col">Instance</th><th scope="col">Role</th><th scope="col"><span class="hidden">Action</span></th></tr></thead>
 <tbody>{{range .P.In}}<tr>
 <td data-label="Instance" class="name"><div><a href="/admin/instances/{{.Instance}}">{{index $.Names .Instance}}</a><small>{{.Instance}}</small></div></td>
-<td data-label="Role">{{if .Admin}}instance admin{{else}}member{{end}}</td>
+<td data-label="Role">{{if .Admin}}Admin{{else}}User{{end}}</td>
 <td class="act"><a class="danger" href="/admin/instances/{{.Instance}}/members/{{.User}}/remove?from=person" aria-label="Remove from {{index $.Names .Instance}}">Remove…</a></td>
 </tr>{{end}}</tbody>
 </table>{{else}}{{template "empty" (empty "In no instance yet." (printf "There is nothing here that %s can open." .P.Display))}}{{end}}
@@ -142,7 +144,9 @@ var _ = template.Must(pages.Parse(`
 {{else}}<form method="post" action="/admin/people/{{.P.Name}}/enable"><button class="quiet">Enable</button></form>{{end}}
 {{else if .Self}}<p>This is you. You can't disable yourself.</p>
 {{else}}<p>Disabling logs {{.P.Display}} out at once and keeps them out. Nothing is deleted, and you can enable them again{{if .P.Admin}} by command{{end}}.</p>
-<p><a class="button danger" href="/admin/people/{{.P.Name}}/disable">Disable {{.P.Display}}…</a></p>{{end}}{{template "sheetEnd"}}{{end}}
+<p><a class="button danger" href="/admin/people/{{.P.Name}}/disable">Disable {{.P.Display}}…</a></p>{{end}}{{template "sheetEnd"}}
+
+{{template "delete-sheet" .}}{{end}}
 
 {{define "disable"}}{{template "head" "Disable"}}{{template "admin" .}}
 {{template "heading" (((heading (printf "Disable %s?" .P.Name) "").Under "/admin/people" "People").Under (printf "/admin/people/%s" .P.Name) .P.Display)}}
@@ -175,10 +179,10 @@ var _ = template.Must(pages.Parse(`
 </form>{{end}}
 
 {{define "demote"}}{{template "head" "Change role"}}{{template "admin" .}}
-{{template "heading" (((heading (printf "Make %s a plain member of the instance “%s”?" .User .ID) "").Under "/admin/instances" "Instances").Under (printf "/admin/instances/%s" .ID) .ID)}}
+{{template "heading" (((heading (printf "Make %s a User of the instance “%s”?" .User .ID) "").Under "/admin/instances" "Instances").Under (printf "/admin/instances/%s" .ID) .ID)}}
 <form method="post" action="/admin/instances/{{.ID}}/members" class="plate narrow">
 {{template "warnings" .Warnings}}
-<p>Then nobody in it can change its settings, such as an own AI plan. The members can go on working.</p>
+<p>Then nobody in it can change its settings, such as an own AI plan. Its members can go on working.</p>
 <input type="hidden" name="user" value="{{.User}}"><input type="hidden" name="role" value="member"><input type="hidden" name="confirm" value="yes">
 {{template "buttons" ((buttons "Change role" (printf "/admin/instances/%s" .ID)).Danger)}}
 </form>{{end}}
@@ -227,13 +231,13 @@ var _ = template.Must(pages.Parse(`
 <div><dt>Disk used</dt><dd><a href="#disk">{{.I.Disk.Home.Text}}</a>{{with .I.Disk.Limit}} <small>of {{.}}</small>{{end}}{{if .I.Disk.Limit}}{{template "bar" .I.Disk.Home}}{{end}}</dd></div>
 </dl>
 
-{{template "sheet" (sheet "member" "Members")}}<p>Who can open this instance. They share all files, chats and agents in it. An instance admin can also change its settings.</p>{{template "sheetBody"}}
+{{template "sheet" (sheet "member" "Members")}}<p>Who can open this instance. They share all files, chats and agents in it. An Admin can also change its settings.</p>{{template "sheetBody"}}
 {{if .I.Members}}<table>
 <thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col"><span class="hidden">Action</span></th></tr></thead>
 <tbody>{{range .I.Members}}<tr>
 <td data-label="Name" class="name"><div><a href="/admin/people/{{.User}}">{{index $.Names .User}}</a>{{if .Disabled}} {{template "tag" "disabled"}}{{end}}<small>{{.User}}</small></div></td>
 <td data-label="Role"><form method="post" action="/admin/instances/{{.Instance}}/members" class="row"><input type="hidden" name="user" value="{{.User}}">
-<select name="role" aria-label="Role of {{.User}}"><option value="member">member</option><option value="admin"{{if .Admin}} selected{{end}}>instance admin</option></select><button class="quiet" aria-label="Save role of {{.User}}">Save</button></form></td>
+<select name="role" aria-label="Role of {{.User}}"><option value="member">User</option><option value="admin"{{if .Admin}} selected{{end}}>Admin</option></select><button class="quiet" aria-label="Save role of {{.User}}">Save</button></form></td>
 <td class="act"><a class="danger" href="/admin/instances/{{.Instance}}/members/{{.User}}/remove" aria-label="Remove {{.User}}">Remove…</a></td>
 </tr>{{end}}</tbody>
 </table>{{else}}{{template "empty" (empty "No members yet." "Nobody can open this instance until you add someone.")}}{{end}}
@@ -252,7 +256,7 @@ var _ = template.Must(pages.Parse(`
 <label>Key <select name="key" aria-describedby="key-help">{{template "keyoptions" (keyChoice .Keys .I.Key)}}</select></label>
 <button class="quiet">Assign</button>
 </form>
-<p class="hint" id="key-help"><strong>default</strong> is the company's shared key. <strong>none</strong> means no company key: an instance admin adds a plan of their own in Pi Roam, under Models → Add provider. After changing to another provider or to none, stop the instance and open it again.</p>{{end}}{{template "sheetEnd"}}
+<p class="hint" id="key-help"><strong>default</strong> is the company's shared key. <strong>none</strong> means no company key: an Admin of the instance adds a plan of their own in Pi Roam, under Models → Add provider. After changing to another provider or to none, stop the instance and open it again.</p>{{end}}{{template "sheetEnd"}}
 
 {{template "sheet" (sheet "disk" "Disk")}}<p>{{.Measured}}</p>{{template "sheetBody"}}<dl class="disk">
 <div><dt>Files and chats</dt><dd>{{.I.Disk.Home.Text}}{{with .I.Disk.Limit}} of {{.}}{{end}}</dd>{{if .I.Disk.Limit}}<dd aria-hidden="true">{{template "bar" .I.Disk.Home}}</dd>{{end}}</div>
@@ -302,28 +306,25 @@ var _ = template.Must(pages.Parse(`
 </form>{{end}}
 
 {{define "keys"}}{{template "head" "AI keys"}}{{template "admin" .}}
-{{template "heading" (heading "AI keys" "A key pays for the AI. Each instance uses one, and a key can serve many instances. This page shows names only, never a real key.")}}
-{{template "done" .Done}}
+{{template "heading" ((heading "AI keys" "A key pays for the AI. Each instance uses one, and a key can serve many instances. This page shows names only, never a real key.").Action "/admin/new-key" "Create a key")}}
+{{template "done" .Done}}{{template "alert" .Error}}
 {{if .KeysDown}}<p class="error" role="alert">The AI keys can't be read right now. To see why, run this on the server: <code>docker logs agentruntime-egress</code></p>{{else}}
 <table>
 <thead><tr><th scope="col">Key</th><th scope="col">Provider</th><th scope="col">Used by</th></tr></thead>
 <tbody><tr>
 <td data-label="Key" class="name"><div>default<small>the company's shared key</small></div></td><td data-label="Provider">{{with .Listing.DefaultProvider}}{{.}}{{else}}<div>{{template "lamp" (lamp "failed" "not set")}}<small>no AI in the instances that use it</small></div>{{end}}</td><td data-label="Used by">all others</td>
 </tr>{{range .Listing.Keys}}<tr>
-<td data-label="Key" class="name"><div>{{.Name}}{{if eq .Name "none"}}<small>no company key</small>{{end}}</div></td><td data-label="Provider"><div>{{if .Provider}}{{.Provider}}{{else}}own plan{{end}}{{range .Use}}<small>{{.}}</small>{{end}}</div></td>
+<td data-label="Key" class="name"><div>{{.Name}}{{if eq .Name "none"}}<small>no company key</small>{{else}}<small><a href="/admin/keys/{{.Name}}/replace">Replace</a> <a href="/admin/keys/{{.Name}}/delete">Delete</a></small>{{end}}</div></td><td data-label="Provider"><div>{{if .Provider}}{{.Provider}}{{else}}own plan{{end}}{{range .Use}}<small>{{.}}</small>{{end}}</div></td>
 <td data-label="Used by"><div class="items">{{range .Instances}}{{if index $.Known .}}<a href="/admin/instances/{{.}}">{{index $.Known .}}</a> {{else}}<form method="post" action="/admin/keys" class="row"><span>{{.}} (no such instance)</span><input type="hidden" name="instance" value="{{.}}"><input type="hidden" name="key" value="default"><button class="quiet" aria-label="Release the key of {{.}}">Release</button></form>{{end}}{{else}}<span class="none">none</span>{{end}}</div></td>
 </tr>{{end}}</tbody>
 </table>
-{{template "sheet" (sheet "" "Assign a key")}}<p><strong>default</strong> gives an instance the shared key again. With <strong>none</strong>, it uses a plan of its own.</p>{{template "sheetBody"}}{{template "alert" .Error}}
+{{template "sheet" (sheet "" "Assign a key")}}<p><strong>default</strong> gives an instance the shared key again. With <strong>none</strong>, it uses a plan of its own.</p>{{template "sheetBody"}}
 {{if .Instances}}<form method="post" action="/admin/keys" class="row">
 <label>Instance <select name="instance">{{range .Instances}}<option value="{{.ID}}"{{if eq .ID ($.F.Get "instance")}} selected{{end}}>{{.Name}} ({{.ID}})</option>{{end}}</select></label>
 <label>Key <select name="key">{{template "keyoptions" (keyChoice .Listing.Keys "")}}</select></label>
 <button>Assign</button>
 </form>
-<p class="hint">After changing to another provider or to none, stop the instance and open it again.</p>{{else}}{{template "empty" ((empty "No instances yet." "first.").Link "/admin/new-instance" "Create an instance")}}{{end}}{{template "sheetEnd"}}{{end}}
-{{template "sheet" (sheet "" "Add or remove keys")}}<p>By command only, so a real key never passes through this page.</p>{{template "sheetBody"}}<p>On the server:</p>
-<p><code>docker exec -it agentruntime-egress agentruntime key add &lt;name&gt;</code></p>
-<p>For another provider add <code>--provider opencode-go</code> or <code>--provider anthropic</code>. To delete a key, use <code>key remove &lt;name&gt;</code>.</p>{{template "sheetEnd"}}{{end}}
+<p class="hint">After changing to another provider or to none, stop the instance and open it again.</p>{{else}}{{template "empty" ((empty "No instances yet." "first.").Link "/admin/new-instance" "Create an instance")}}{{end}}{{template "sheetEnd"}}{{end}}{{end}}
 
 {{define "audit"}}{{template "head" "Audit log"}}{{template "admin" .}}
 {{template "heading" (heading "Audit log" "Who did what, newest first. AgentRuntime itself is in it too, for example when it stops an unused instance.")}}

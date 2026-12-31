@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,12 @@ func (m *manager) files(id string) ([]file, error) {
 		}
 		files = append(files, file{"etc/pi/models.json", models})
 	}
+	if m.defaultModel != "" {
+		if !ok {
+			key = aikeys.Key{} // the company's provider without its key offers nothing
+		}
+		files = append(files, file{"etc/pi/pi.d/default-model.json", defaultModel(m.defaultModel, key)})
+	}
 	return files, nil
 }
 
@@ -105,6 +112,31 @@ func gatewayModels(use []string) (string, error) {
 	}
 	raw, err := json.Marshal(map[string]any{"providers": providers})
 	return string(raw) + "\n", err
+}
+
+// defaultModel is a drop-in of pi.json that sets the model of new chats. Pi Roam takes a model that is not offered
+// too, and such a chat gets no answer. So where the instance's key doesn't offer the provider it says null, Pi Roam's
+// own choice, which also replaces a default written while another key was assigned.
+func defaultModel(want string, key aikeys.Key) string {
+	name, id, _ := strings.Cut(want, "/")
+	kind, entry := name, name
+	custom := slices.Contains(key.Use, want) // a gateway's own provider, as gatewayModels names it
+	if custom {
+		kind, entry = "compatible", "gw-"+name
+	}
+	var choice any
+	if custom || slices.Contains(key.Use, name) || (key.Provider == name && name != aikeys.Gateway) {
+		choice = map[string]any{
+			"provider": map[string]string{"thing": "pi.providers." + kind + ":" + entry},
+			"model":    id,
+			"thinking": "medium",
+		}
+	}
+	raw, err := json.Marshal(map[string]any{"kinds": map[string]any{"pi.sessions.defaults": map[string]any{"value": map[string]any{"model": choice}}}})
+	if err != nil {
+		panic(err) // plain data only
+	}
+	return string(raw) + "\n"
 }
 
 func archive(files []file) (io.Reader, error) {

@@ -27,6 +27,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `AGENTRUNTIME_BACKUP_VOLUME` | manager | Docker volume for backups, default `agentruntime-backups` |
 | `AGENTRUNTIME_COMPANY_AI` | manager | `1` when `OPENCODE_API_KEY` is set. The manager needs only to know that. |
 | `AGENTRUNTIME_OPENCODE_PLAN` | manager, egress | Plan of `OPENCODE_API_KEY`: `zen` (default) or `go` |
+| `AGENTRUNTIME_DEFAULT_MODEL` | manager | Optional `<provider>/<model>` for new chats, see `/etc/pi/pi.d/default-model.json` below. Anything else stops the manager at its start. |
 | `OPENCODE_API_KEY` | egress | Default key, for instances without an assigned one. Optional: without it, people sign in to their own plan inside the instance. |
 | `AGENTRUNTIME_GATEWAY_PASSWORD`, `_KEY`, `_PORT` | gateway | Only with the Compose profile `gateway`: admin password (16+), encryption key (32+), port on `127.0.0.1` (default `8090`) |
 
@@ -37,7 +38,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `agentruntime-caddy` | 80, 443 (published) | `public` |
 | `agentruntime-edge` | 8080; the portal only for Caddy | `public`, `control`, `keyadmin` (internal), every instance network |
 | `agentruntime-manager` | 8081 | `control` (internal) |
-| `agentruntime-egress` | 3128 (proxy), 3129 (AI and key list) | `outbound`, `gateway`, `keyadmin` as `egress-admin`, every instance network as `egress` |
+| `agentruntime-egress` | 3128 (proxy), 3129 (AI and key management) | `outbound`, `gateway`, `keyadmin` as `egress-admin`, every instance network as `egress` |
 | `agentruntime-gateway` (optional) | 8080, published on `127.0.0.1:8090` | `gateway` only |
 | `ar-i-<id>` | 8799 | `ar-n-<id>` only |
 
@@ -103,6 +104,7 @@ Written into the container before it starts, owned by root, readable by all, not
 | `/run/agentruntime/bridge-key` | `Secret.Bridge(id)` |
 | `/run/agentruntime/llm-token` | `Secret.LLMToken(id)` |
 | `/etc/pi/models.json` | Only if the instance has a company AI key, see below |
+| `/etc/pi/pi.d/default-model.json` | Only with `AGENTRUNTIME_DEFAULT_MODEL`: the model of new chats, or `null` (Pi Roam's choice) where the key doesn't offer the provider |
 
 Environment: `AGENTRUNTIME_INSTANCE=<id>`, `HTTP_PROXY` and `HTTPS_PROXY` (and lower case) `=http://egress:3128`, `NO_PROXY=localhost,127.0.0.1,egress`, `NODE_USE_ENV_PROXY=1`.
 
@@ -214,14 +216,18 @@ An instance uses one key at most, and a key may serve many instances (`internal/
 
 The provider in `models.json` is also the first part of the path. `opencode-go` goes to `https://opencode.ai/inference/go` in the same way. `anthropic` goes to `https://api.anthropic.com`, for `/v1/messages` and `/v1/messages/count_tokens` only.
 
-### AI key list and assignment
+### AI key management
 
-On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name only the `keyadmin` network has. `Authorization: Bearer <Secret.KeyAdmin()>`, JSON; anything else gets 401, as instances reach this port too. Types and client in `internal/aikeys`. No call takes or returns a key.
+On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name only the `keyadmin` network has. `Authorization: Bearer <Secret.KeyAdmin()>`, JSON; anything else gets 401, as instances reach this port too. Types and client in `internal/aikeys`. No call returns a key.
 
 | Call | Does |
 |---|---|
-| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. |
+| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use", "budget", "budgetError"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. For `budget` see [AI gateway](#ai-gateway). |
 | `POST /_agentruntime/assign` `{"instance", "key"}` | Assigns a key, `default` or `none`. Answers `{"reopen"}`: whether a running instance must be stopped and opened again. |
+| `POST /_agentruntime/save` `{"name", "key": {"provider", "secret", "use"}, "replace"}` | Creates a key; 400 if the name exists. With `replace`, replaces it; 400 if it does not. |
+| `POST /_agentruntime/remove` `{"name", "inUse"}` | Deletes a key. `inUse` must name exactly the instances that use it, or it is 400 and nothing changes. They get `none`. |
+
+A change that `egress` refuses is 4xx. After 5xx or no clear answer it may have been made.
 
 ## Admin page
 
@@ -231,18 +237,21 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 |---|---|
 | `/admin` | |
 | `/admin/people?q=`, `/admin/new-person` | `/admin/people` |
-| `/admin/people/{name}`, `…/disable` (confirm) | `…/disable`, `…/enable`, `…/password`, `…/instances` |
+| `/admin/people/{name}`, `…/disable` (confirm) | `…/disable`, `…/enable`, `…/password`, `…/instances`, `…/rename`, `…/delete` (confirm) |
 | `/admin/instances`, `/admin/new-instance` | `/admin/instances` |
 | `/admin/instances/{id}` | `…/rename`, `…/members`, `…/stop`, `…/backup`, `…/keep-running`, `…/key` |
 | `…/members/{name}/remove`, `…/delete` (confirm) | the same address |
-| `/admin/keys` | `/admin/keys` |
+| `/admin/keys` | `/admin/keys` (assign) |
+| `/admin/new-key`, `/admin/keys/{name}/replace`, `…/delete` (confirm) | the same address |
 | `/admin/audit?person=&instance=&page=` | |
 
 The instance pages show each instance's disk use, limit and whether the server enforces it. They never wait for a measurement: `edge` shows the last one with its age, and starts a new one in the background if it is older than a minute.
 
+Creating or replacing a key needs the admin's own password, slowed down like a login, or for a company user a login at most 10 minutes old. `edge` hands the key to `egress` and keeps it nowhere. The audit log has `key create`, `key replace` and `key delete` with the name, and before each a `key try …`, so that a change whose answer got lost is not without an entry; the commands in `egress` are not in it.
+
 The keys page can release the assignment of an instance that no longer exists, and nothing else for it. Deleting on the page releases it too; if that fails the deletion still happens and says so. The command can't reach the key file and prints the command to run.
 
-Stop, backup, delete and the restarts after disabling or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again, waiting as long as the manager isn't there, and marks the others failed.
+Stop, backup, delete and the restarts after disabling, deleting or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again, waiting as long as the manager isn't there, and marks the others failed.
 
 The commands and the page share `internal/store` and `internal/actions`. The audit log names the acting admin; commands are `command line`. User names are written in lower case, as stored.
 
@@ -260,18 +269,36 @@ The key's `use` is enforced, and a streamed Chat Completions request needs `stre
 
 `models.json` gets one entry for each of `anthropic`, `openai`, `google` (Pi Roam's own providers, so its whole model list), and one `gw-<name>` entry per other gateway provider, with the named models and the header `x-model-provider: <name>`.
 
+For the key list, `egress` asks the gateway `GET /api/governance/virtual-keys/quota` for each gateway key, with that key in `x-bf-vk`. It asks for all at once, waits 2 seconds at most and keeps each answer, also a failure, for 30 seconds. Asking is no AI request: it costs nothing and is not in the request log. No instance can ask.
+
+| In `budget` | Meaning |
+|---|---|
+| `limit`, `spent` | US dollars, as the gateway estimates them, at most about 40 seconds old. `limit` includes an amount added for a time. With `limit` 0 the key has no budget and **`spent` is unknown, not zero**. |
+| `period` | As the gateway gives it: `1d`, `1w`, `1M`, `1Q`, `1Y`, `7d`, `never` and so on. |
+| `resets` | When it starts again; missing if unknown or never. |
+| `resetsExpected` | `resets` is what to expect, not certain, see below. |
+| `partial` | The key has no budget for all its requests. This one is for a single provider or model, so the key may have spent more than `spent`. |
+
+`budgetError` is true, without a `budget`, when the gateway did not answer in time or refused the key (deleted, expired), or its answer was longer than 256 KB.
+
+- **Several budgets:** the gateway gives those of the whole key, of its providers and of single models. `budget` is the one of the whole key that is nearest to its limit. Only if there is none, it is the nearest of the others, and `partial` is true. A provider's budget can therefore be used up while `budget` is not.
+- **Not given:** budgets of the team or customer the key belongs to, although they can stop it too.
+- **`resets`:** with "Align to calendar cycle" on, a budget starts again at midnight UTC on the first day of the month, week, quarter or year. Without it, which is the gateway's default, `1M` is **30 days counted from the budget's creation**. The gateway doesn't say which one applies, so `egress` tells by the budget's last start. If someone turns that setting **on or off** for an existing budget, `resets` can therefore be wrong until the budget's next start. For turned on, `resetsExpected` is true whenever that is possible, so also for each budget that never followed the calendar. For turned off, nothing marks it.
+
 ## Admin commands
 
 Run with `docker exec -it agentruntime-edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
 
 ```text
-user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | admin <name> on|off | list
+user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | rename <name> <display> | delete <name> [--no-restart] | admin <name> on|off | list
 instance create <id> [--name <text>] [--reuse] | rename <id> <name> | list | stop <id> | delete <id> | keep-running <id> on|off
 instance backup <id> | restore <id> <file>
 member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 ```
 
 Removing a member and disabling a user restart the running instances concerned, so that programs the person left there end. With nobody left, an instance stays stopped, unless it is set to keep running.
+
+Deleting a user does the same. In one transaction it removes the account with its sessions, tickets, refresh tokens, company identity and memberships, and records the restarts as waiting jobs. `edge` runs unfinished ones at its next start, also those of a command that was cut off. Instances, files and the audit log stay. A platform admin is not deleted. A new user of the same name has a new ID. On the pages the role `member` is shown as "User" and instance admin as "Admin".
 
 In the egress container, `docker exec -it agentruntime-egress agentruntime …`:
 

@@ -113,6 +113,7 @@ services:
       AGENTRUNTIME_BACKUP_VOLUME: ${AGENTRUNTIME_BACKUP_VOLUME:-agentruntime-backups}
       AGENTRUNTIME_COMPANY_AI: ${OPENCODE_API_KEY:+1}
       AGENTRUNTIME_OPENCODE_PLAN: ${AGENTRUNTIME_OPENCODE_PLAN:-zen}
+      AGENTRUNTIME_DEFAULT_MODEL: ${AGENTRUNTIME_DEFAULT_MODEL:-}
     volumes: [/var/run/docker.sock:/var/run/docker.sock, keys:/keys:ro]
     networks: [control]
     healthcheck:
@@ -183,7 +184,7 @@ networks:
   control:
     internal: true
   outbound:
-  keyadmin: # edge asks egress to list and assign AI keys; no instance is on it
+  keyadmin: # edge manages the AI keys in egress; no instance is on it
     internal: true
   gateway:
 

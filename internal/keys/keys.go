@@ -39,7 +39,7 @@ func (s Secret) derive(purpose string) string {
 // Manager is the bearer token edge and the admin commands use at the manager.
 func (s Secret) Manager() string { return s.derive("manager") }
 
-// KeyAdmin is the bearer token edge uses at egress to list and assign AI keys.
+// KeyAdmin is the bearer token edge uses at egress to manage AI keys.
 func (s Secret) KeyAdmin() string { return s.derive("key-admin") }
 
 // Bridge signs the notes for one instance's bridge plugin. An instance knows its own key and no other.

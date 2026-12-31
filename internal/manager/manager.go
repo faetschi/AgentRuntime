@@ -34,6 +34,7 @@ type config struct {
 	backupVolume string
 	edge, egress string // container names
 	aiKeys       aikeys.Store
+	defaultModel string                            // <provider>/<model> of new chats; "" leaves it to Pi Roam
 	disk         func() (managerapi.Limits, error) // of Docker's data disk; nil when not watched
 	helperTime   time.Duration                     // 0 means helperTimeout
 	maxRunning   int
@@ -76,6 +77,10 @@ func configFromEnv(getenv func(string) string) (config, error) {
 	provider, err := aikeys.FromPlan(getenv("AGENTRUNTIME_OPENCODE_PLAN"))
 	errs := []error{err}
 	c.aiKeys = aikeys.Store{Dir: aikeys.Dir, Default: aikeys.Key{Provider: provider, Secret: getenv("AGENTRUNTIME_COMPANY_AI")}}
+	c.defaultModel = getenv("AGENTRUNTIME_DEFAULT_MODEL")
+	if c.defaultModel != "" && !aikeys.ValidModel(c.defaultModel) {
+		errs = append(errs, errors.New("AGENTRUNTIME_DEFAULT_MODEL must be <provider>/<model>, for example anthropic/claude-haiku-5-5"))
+	}
 	number := func(name string, def int64) int64 {
 		n, err := strconv.ParseInt(get(name, strconv.FormatInt(def, 10)), 10, 32)
 		if err != nil || n <= 0 {
