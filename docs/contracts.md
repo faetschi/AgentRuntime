@@ -93,7 +93,7 @@ The manager is not on the instances' networks, so `edge` asks: `GET /` on port 8
 - An instance does not answer if `checkedAt` is later than `answeredAt`, both of this run. Empty `checkedAt`: not known yet, up to 30 seconds after a start, and longer while it can't be asked. If `checkedAt` is more than about a minute old, nobody could ask: `edge` or its way to the instance is the trouble.
 - A stop, backup, restore, delete or measurement with the programs held (`docker pause`) takes the instance out of the answer until it is asked again. During an `ensure` a missing answer counts only if this run has answered before.
 - `memory` is what the kernel counts for the container without its file cache (`inactive_file` and `active_file`; `docker stats` leaves out only the first). The kernel's own memory for files stays in. `memoryLimit` 0: not measured.
-- `outOfMemory` comes from Docker's `oom` events, so also when only a program in the instance was killed, not which one. It stays after a restart; compare it with `startedAt`. A manager that starts sees only what is left of Docker's last 256 events of any kind, so it may not know of an earlier one.
+- `outOfMemory` comes from Docker's `oom` events, so also when only a program in the instance was killed, not which one. Linux 7.0 often kills Pi Roam as well a few milliseconds later, and then the instance stops. It stays after a restart; compare it with `startedAt`. A manager that starts sees only what is left of Docker's last 256 events of any kind, so it may not know of an earlier one.
 
 ## What the manager puts into an instance
 
