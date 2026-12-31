@@ -423,8 +423,8 @@ func TestOverviewNotices(t *testing.T) {
 	shows(true, "1 person is in no instance yet", `<a href="/admin/people/bob">bob</a>`)
 
 	failed := func(ago time.Duration) {
-		v.db.Now = func() time.Time { return time.Now().Add(-ago) }
-		defer func() { v.db.Now = time.Now }()
+		v.ahead.Store(int64(-ago))
+		defer v.ahead.Store(0)
 		job, err := v.db.AddJob("it", "backup", "ann")
 		v.must(err)
 		v.must(v.db.SetJob(job.ID, store.JobFailed, "x"))
