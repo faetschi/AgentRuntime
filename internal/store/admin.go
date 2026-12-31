@@ -19,15 +19,23 @@ func (s *Store) Memberships() ([]Membership, error) {
 	}, `SELECT m.instance, u.name, m.admin, u.disabled FROM members m JOIN users u ON u.id = m.user ORDER BY m.instance, u.name`)
 }
 
-// Entry is one line of the audit log.
-type Entry struct{ At, Actor, Action, Target string }
+// Entry is one line of the audit log. ActorGone and UserGone say that the user of that name was deleted since, so
+// whoever has the name now is someone else.
+type Entry struct {
+	At, Actor, Action, Target string
+	ActorGone, UserGone       bool
+}
 
 // AuditEntries lists the log newest first. A person or instance, if given, keeps only the lines about them.
 func (s *Store) AuditEntries(person, instance string, offset, limit int) ([]Entry, error) {
 	// Targets are a user name, an instance ID, "instance user" or "", which the action tells apart.
 	return query(s.db, func(r *sql.Rows, e *Entry) error {
-		return r.Scan(&e.At, &e.Actor, &e.Action, &e.Target)
-	}, `SELECT at, actor, action, target FROM audit WHERE
+		return r.Scan(&e.At, &e.Actor, &e.Action, &e.Target, &e.ActorGone, &e.UserGone)
+	}, `SELECT at, actor, action, target,
+		EXISTS (SELECT 1 FROM audit d WHERE d.target = a.actor AND d.action = 'user delete' AND d.rowid >= a.rowid),
+		EXISTS (SELECT 1 FROM audit d WHERE d.action = 'user delete' AND d.rowid >= a.rowid AND d.target =
+			CASE WHEN a.action LIKE 'member %' THEN substr(a.target, instr(a.target, ' ') + 1) ELSE a.target END)
+		FROM audit a WHERE
 		(?1 = '' OR actor = ?1
 			OR (action LIKE 'user %' OR action = 'sessions ended by provider') AND target = ?1
 			OR action LIKE 'member %' AND substr(target, instr(target, ' ') + 1) = ?1)
@@ -58,8 +66,12 @@ func scanJob(r *sql.Rows, j *Job) error {
 
 // AddJob records a waiting job.
 func (s *Store) AddJob(instance, action, actor string) (Job, error) {
+	return s.addJob(s.db, instance, action, actor)
+}
+
+func (s *Store) addJob(x execer, instance, action, actor string) (Job, error) {
 	j := Job{Instance: instance, Action: action, Actor: actor, State: JobWaiting, At: s.Now().UTC().Format(time.RFC3339)}
-	res, err := s.db.Exec(`INSERT INTO jobs (instance, action, actor, state, message, at) VALUES (?, ?, ?, ?, '', ?)`,
+	res, err := x.Exec(`INSERT INTO jobs (instance, action, actor, state, message, at) VALUES (?, ?, ?, ?, '', ?)`,
 		j.Instance, j.Action, j.Actor, j.State, j.At)
 	if err == nil {
 		j.ID, err = res.LastInsertId()

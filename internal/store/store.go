@@ -240,6 +240,67 @@ func (s *Store) SetDisabled(name string, disabled bool) error {
 	})
 }
 
+// RenameUser changes the name people see. The user name stays.
+func (s *Store) RenameUser(name, display string) error {
+	name = strings.ToLower(name) // the audit log has names as they are stored
+	if display = cleanDisplay(display); display == "" {
+		return errors.New("give the person a display name")
+	}
+	return s.change("user rename", name, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE users SET display = ? WHERE name = ?`, display, name)
+		return one(res, err, fmt.Sprintf("no user %q", name))
+	})
+}
+
+// DeleteUser removes the account and, by cascade, its password, company identity, sessions, tickets, refresh tokens
+// and memberships. Instances and files stay. With restart, a waiting restart of each of their instances is recorded in
+// the same transaction, for the caller to run: once the memberships are gone, nothing else says which those were.
+func (s *Store) DeleteUser(name string, restart bool) (jobs []Job, err error) {
+	name = strings.ToLower(name)
+	err = s.change("user delete", name, func(tx *sql.Tx) error {
+		id, err := userID(tx, name)
+		if err != nil {
+			return err
+		}
+		if admin, err := exists(tx, `SELECT 1 FROM users WHERE id = ? AND admin != 0`, id); err != nil {
+			return err
+		} else if admin {
+			return fmt.Errorf("%q is a platform admin. First take the role away: agentruntime user admin %[1]s off", name)
+		}
+		if restart {
+			rows, err := tx.Query(`SELECT instance FROM members WHERE user = ? ORDER BY instance`, id)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			var theirs []string
+			for rows.Next() {
+				var instance string
+				if err := rows.Scan(&instance); err != nil {
+					return err
+				}
+				theirs = append(theirs, instance)
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			for _, instance := range theirs {
+				job, err := s.addJob(tx, instance, "restart", cmp.Or(s.actor, commandLine))
+				if err != nil {
+					return err
+				}
+				jobs = append(jobs, job)
+			}
+		}
+		_, err = tx.Exec(`DELETE FROM users WHERE id = ?`, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return jobs, nil
+}
+
 func query[T any](db *sql.DB, scan func(*sql.Rows, *T) error, q string, args ...any) ([]T, error) {
 	rows, err := db.Query(q, args...)
 	if err != nil {

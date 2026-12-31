@@ -398,8 +398,10 @@ var sentences = map[string]string{
 	"user disable":                          "disabled {u}",
 	"user admin on":                         "made {u} a platform admin",
 	"user admin off":                        "took the platform admin role from {u}",
-	"member add admin=true":                 "made {u} an instance admin of {i}",
-	"member add admin=false":                "made {u} a member of {i}",
+	"user rename":                           "renamed {u}",
+	"user delete":                           "deleted the user {u}",
+	"member add admin=true":                 "made {u} an Admin of {i}",
+	"member add admin=false":                "made {u} a User of {i}",
 	"member remove":                         "removed {u} from {i}",
 	"instance create":                       "created {i}",
 	"instance rename":                       "renamed {i}",
@@ -442,8 +444,8 @@ func tell(entries []store.Entry, users []store.User, instances []store.Instance)
 	people, places := displayNames(users), instanceNames(instances)
 	lines := make([]line, len(entries))
 	for n, e := range entries {
-		person := func(name string) piece {
-			if display, ok := people[name]; ok {
+		person := func(name string, gone bool) piece {
+			if display, ok := people[name]; ok && !gone {
 				return piece{Text: display, Href: personHref(name)}
 			}
 			return piece{Text: name}
@@ -453,7 +455,7 @@ func tell(entries []store.Entry, users []store.User, instances []store.Instance)
 		if strings.HasPrefix(e.Action, "member ") {
 			instance, user, _ = strings.Cut(e.Target, " ")
 		}
-		about["{u}"], about["{i}"] = person(user), piece{Text: instance}
+		about["{u}"], about["{i}"] = person(user, e.UserGone), piece{Text: instance}
 		if name, ok := places[instance]; ok {
 			about["{i}"] = piece{Text: name, Href: instanceHref(instance)}
 		}
@@ -465,7 +467,7 @@ func tell(entries []store.Entry, users []store.User, instances []store.Instance)
 			at = m[1]
 		}
 		what = append(what, piece{Text: text[at:]})
-		who := person(e.Actor)
+		who := person(e.Actor, e.ActorGone)
 		// A person may have the user name edge. Then it is not always known who it was.
 		_, taken := people["edge"]
 		switch {

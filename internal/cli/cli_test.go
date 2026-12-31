@@ -107,6 +107,15 @@ func TestCommands(t *testing.T) {
 		{"user admin ann maybe", "", "", false},
 		{"user admin ann", "", "", false},
 		{"user admin nobody on", "", "", false},
+		{"user rename cy Cyrus", "", "", true},
+		{"user list", "", "Cyrus", true},
+		{"user rename nobody x", "", "", false},
+		{"user rename cy", "", "", false},
+		{"user delete ann", "", "", false}, // a platform admin
+		{"user delete bea --no-restart", "", "", true},
+		{"member add it cy", "", "", true},
+		{"user delete cy", "", "", true}, // nobody left: stopped, not restarted
+		{"user delete cy", "", "", false},
 		{"user list extra", "", "", false},
 		{"bogus", "", "", false},
 	} {
@@ -118,7 +127,7 @@ func TestCommands(t *testing.T) {
 		}
 	}
 	got := strings.Join(calls, ",")
-	if !strings.Contains(got, "DELETE /v1/instances/it") || strings.Count(got, "/ensure") != 1 || strings.Count(got, "/stop") != 3 {
+	if !strings.Contains(got, "DELETE /v1/instances/it") || strings.Count(got, "/ensure") != 1 || strings.Count(got, "/stop") != 4 {
 		t.Error(got)
 	}
 
