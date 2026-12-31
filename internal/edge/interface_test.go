@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"html"
@@ -337,5 +338,43 @@ func TestNotAllKnown(t *testing.T) {
 	v.e.keyStore = &demoKeys{uses: map[string]string{}, names: []string{"unreached"}}
 	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) || !strings.Contains(page, `<a href="/admin/keys/unreached">unreached</a>`) {
 		t.Error(page)
+	}
+}
+
+// What is little is not nothing, and nothing is not little.
+func TestSmallNumbers(t *testing.T) {
+	for _, c := range [][2]string{
+		{usd(0), "$0"}, {usd(0.0031), "less than $0.01"}, {usd(0.005), "$0.01"}, {usd(20), "$20"}, {usd(62.4), "$62.40"},
+		{gb(0), "0.0 GB"}, {gb(1), "less than 0.1 GB"}, {gb(51 << 20), "less than 0.1 GB"}, {gb(52 << 20), "0.1 GB"}, {gb(3 << 30), "3.0 GB"},
+		{room(350 << 30), "350 GB"}, {room(999 << 30), "999 GB"}, {room(1006 << 30), "1 TB"}, {room(1843 << 30), "1.8 TB"},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("%q, want %q", c[0], c[1])
+		}
+	}
+}
+
+type noDefault struct {
+	*fakeKeys
+	uses []string
+}
+
+func (k noDefault) List(context.Context) (aikeys.Listing, error) {
+	return aikeys.Listing{Keys: []aikeys.Entry{{Name: "company", Provider: aikeys.Anthropic, Instances: k.uses}}}, nil
+}
+
+// A default key that is missing is a problem only for whoever uses it.
+func TestMissingDefaultKey(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	for _, c := range []struct {
+		uses []string
+		bad  bool
+	}{{[]string{"it", "legal"}, false}, {[]string{"it"}, true}} {
+		v.e.keyStore = noDefault{uses: c.uses}
+		page := v.view(ann, "/admin/keys", 200)
+		if strings.Contains(page, "Not set</span>") != c.bad || strings.Contains(page, "<small>not set</small>") == c.bad {
+			t.Error(c, page)
+		}
 	}
 }
