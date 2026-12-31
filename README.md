@@ -2,6 +2,25 @@
 
 **AgentRuntime lets a company run Pi Roam for its people and departments on one Linux server.** Pi Roam is a workspace where people and AI agents work together. We leave it unmodified and add company login, a separate container per person or department, and protection for the company's AI keys.
 
+## What computer do you need?
+
+One personal instance each, everyone at work at the same time, normal use; big builds need more, up to 4 GB per instance.
+
+| People | Memory: open, nobody asks anything | Memory: all working | Server we suggest | Disk |
+|---|---|---|---|---|
+| 1 | 2.3 GB | 3 GB | 4 GB | 40 GB |
+| 5 | 3.5 GB | 7 GB | 8 GB | 80 GB |
+| 15 | 6.5 GB | 17 GB | 32 GB | 160 GB |
+| 50 | 17 GB | 52 GB | 64 GB | 320 GB |
+
+**The table is calculated, not measured.** Memory is 2 GB for the server itself, plus 0.3 GB per open instance or 1 GB per working one; the optional AI gateway adds about 0.3 GB. Disk is 20 GB plus 5 GB of files per person, an allowance of ours; backups come on top. Nothing above 20 instances was ever measured, nothing on a real server, and CPU needs are not sized. [What was measured](docs/setup.md#how-big-a-server)
+
+For 50 people at once, raise `AGENTRUNTIME_MAX_RUNNING` from 20 to 50. If not all work at once, fewer places and a smaller server are enough.
+
+**When nobody works:** an instance stops after 15 minutes without an open browser tab and without a running task, unless it is set to keep running. Its files are kept, but `/tmp` is emptied after an update. A stopped instance costs no memory.
+
+## How it works
+
 ```mermaid
 flowchart TB
     U["People<br/>browser"] --> C["Caddy<br/>HTTPS"]

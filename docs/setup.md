@@ -467,7 +467,7 @@ Pi Roam can't go back to an older version of its data. To undo an update, go bac
 
 ## How big a server?
 
-Only running instances use memory, and they stop when idle. So count the people who work **at the same time**, not all employees.
+The [README](../README.md#what-computer-do-you-need) has a table by number of people. Only running instances use memory, and they stop when idle. So count the people who work **at the same time**, not all employees.
 
 | Server memory | Instances running at once |
 |---|---|
@@ -475,7 +475,21 @@ Only running instances use memory, and they stop when idle. So count the people 
 | 32 GB | about 28 |
 | 64 GB | about 60 |
 
-This plans 1 GB per instance for real work. Measured on 2026-12-29: 20 running instances with 60 people used 5 GB when quiet and 9 GB with light test tasks. The 32 and 64 GB rows are calculated, not measured. Big builds need more, up to the limit of 4 GB per instance.
+This plans 2 GB for the server itself and 1 GB per instance for real work. All three rows are calculated. Big builds need more, up to the limit of 4 GB per instance.
+
+Measured, none of it on a real server:
+
+| What | Memory |
+|---|---|
+| Load test on a simulated server, 20 instances with 60 people: quiet / light test tasks | 6.4 / 10.4 GB |
+| Of that, with nothing running (Docker itself and the services) | 2.0 GB |
+| One personal instance on Docker Desktop (2026-12-31): open, nobody asking the agent anything | 234 and 275 MB, about 0% CPU |
+| The same during a small agent task | about 370 MB |
+| A stopped instance | 0 |
+| `caddy` / `edge` / `egress` / `manager` | 27 / 29 / 13 / 19 MB |
+| Optional AI gateway | 236 MB, 330 right after the start |
+
+On disk, the instance image takes 1.8 GB once, and a fresh instance 11 to 17 MB of files plus 2.5 MB in `/tmp`.
 
 `AGENTRUNTIME_MAX_RUNNING` is 20 by default. Set it to fit your server: at the limit, opening another instance stops the one that has been unused for longest. That happens only if nobody has it open and nothing runs in it. If there is none, the person is asked to try again later.
 
