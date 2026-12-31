@@ -24,13 +24,14 @@
 	const socket = new WebSocket("ws://127.0.0.1:8799/chord", ["pi-roam", `pi.token.${PI_TOKEN}`], {
 		headers: { host, origin: `https://${host}` },
 	});
+	const client = chord.createHost({ onError: (error) => console.error(error) });
+	// Listening before "open", as the page does: Pi Roam's hello can arrive with it and would be lost.
+	client.connect(chord.webSocketLink(socket), { principal: { kind: "server" } }, ctx);
 	await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
 	socket.once("close", () => {
 		console.log(`Pi Roam closed the connection; got: ${got}`);
 		process.exit(1);
 	});
-	const client = chord.createHost({ onError: (error) => console.error(error) });
-	client.connect(chord.webSocketLink(socket), { principal: { kind: "server" } }, ctx);
 	await client.load([], ctx);
 
 	const root = await client.get(v1.Workspace, { workspace: v1.PI_WORKSPACE }, ctx);

@@ -585,7 +585,21 @@ func TestStack(t *testing.T) {
 		if out, err := docker("", "exec", "-d", "ar-i-it", "sleep", "98766"); err != nil {
 			t.Fatal(out)
 		}
-		go docker(string(script), "exec", "-i", "-e", "PI_TOKEN="+token, "-e", "WANT=never", "-e", "PROMPT=LONG TASK", "ar-i-it", "node", "-")
+		said := make(chan string, 1)
+		go func() {
+			out, err := docker(string(script), "exec", "-i", "-e", "PI_TOKEN="+token, "-e", "WANT=never", "-e", "PROMPT=LONG TASK", "ar-i-it", "node", "-")
+			said <- fmt.Sprint(out, " (", err, ")")
+		}()
+		defer func() {
+			if t.Failed() {
+				select {
+				case out := <-said:
+					t.Log("the client:", out)
+				case <-time.After(2 * time.Minute): // agent.mjs gives up after 90 s
+					t.Log("the client is still running")
+				}
+			}
+		}()
 		eventually(t, 30*time.Second, "both programs run", func() bool { return sleeping() == "sleep 98765 sleep 98766" })
 		admin(t, "", "member", "remove", "it", "bob")
 		if out := sleeping(); out != "" {
