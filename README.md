@@ -74,17 +74,32 @@ People in a shared instance share its files, plugins and agents, so they must tr
 
 ## Quick start
 
-To try it on your own computer you need Git, `openssl`, Docker Engine 28+ with Compose (or Docker Desktop), 5 GB of disk, free ports 80 and 443, and a Linux or macOS shell.
+To try it on your own computer you need Git, Docker Engine 28+ with Compose (or Docker Desktop), 5 GB of disk, free ports 80 and 443, and either a Linux or macOS shell with `openssl`, or Windows PowerShell.
 
 ```bash
 git clone https://github.com/faetschi/AgentRuntime.git
 cd AgentRuntime
 cp .env.example .env
+```
+
+Put a random secret into `.env`. On Linux and macOS:
+
+```bash
 chmod 600 .env
 sed -i.bak "s/^AGENTRUNTIME_SECRET=$/AGENTRUNTIME_SECRET=$(openssl rand -hex 32)/" .env && rm .env.bak
 ```
 
+On Windows, in PowerShell:
+
+```powershell
+$bytes = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$secret = [BitConverter]::ToString($bytes) -replace '-'
+[IO.File]::WriteAllText("$PWD\.env", ([IO.File]::ReadAllText("$PWD\.env") -replace '(?m)^AGENTRUNTIME_SECRET=$', "AGENTRUNTIME_SECRET=$secret"))
+```
+
 Set `OPENCODE_API_KEY` in `.env` to share one OpenCode key. Without it, each person adds a key in Pi Roam under **Models → Add provider**, stored in their instance. [Other ways to connect the AI](docs/setup.md#3-connect-the-ai).
+
+If port 443 or 80 is taken, as happens on Windows, [set `AGENTRUNTIME_HTTPS_PORT` or `AGENTRUNTIME_HTTP_PORT`](docs/setup.md#1-start) in `.env`. Another HTTPS port is part of the address, as in `https://agentruntime.localhost:8443`.
 
 ```bash
 docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --wait
