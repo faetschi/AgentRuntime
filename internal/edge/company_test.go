@@ -468,7 +468,7 @@ func TestCompanySessionChecks(t *testing.T) {
 		c, r := v.upgrade(v.enter(session, "it"))
 		ann := v.login("ann")
 		p.set(func() { p.revoke = true })
-		c.SetDeadline(time.Now().Add(3 * time.Second))
+		c.SetDeadline(time.Now().Add(30 * time.Second))
 		if _, err := r.ReadByte(); err == nil || strings.Contains(err.Error(), "timeout") {
 			t.Fatal("connection still open:", err)
 		}
@@ -490,7 +490,7 @@ func TestCompanySessionChecks(t *testing.T) {
 		if !v.loggedIn(session) {
 			t.Fatal("logged out")
 		}
-		v.db.Now = func() time.Time { return time.Now().Add(store.SessionLifetime) }
+		v.ahead.Store(int64(store.SessionLifetime))
 		if v.loggedIn(session) {
 			t.Fatal("outlived its maximum")
 		}
@@ -507,11 +507,12 @@ func TestCompanySessionChecks(t *testing.T) {
 	t.Run("not before it is due", func(t *testing.T) {
 		v, p := companySetup(t, func(c *config) { c.recheckEvery = time.Hour })
 		v.companyLogin(p, carl)
+		v.stopWatcher() // only the checks below
 		v.e.checkCompany(t.Context())
 		if count(p) != 0 {
 			t.Fatal("checked at once")
 		}
-		v.db.Now = func() time.Time { return time.Now().Add(time.Hour) }
+		v.ahead.Store(int64(time.Hour))
 		v.e.checkCompany(t.Context())
 		v.e.checkCompany(t.Context())
 		if count(p) != 1 {

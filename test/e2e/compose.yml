@@ -10,6 +10,7 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
   gateway:
     networks: !override [gateway, gateway-page]
+    dns: [127.0.0.1] # no public names, so it has to start and count without getbifrost.ai
     extra_hosts: ["fakeai:192.0.2.1"] # it only accepts addresses it can look up; this one leads nowhere
   fakeai:
     image: node:26-bookworm-slim
