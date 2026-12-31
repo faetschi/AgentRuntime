@@ -27,6 +27,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `AGENTRUNTIME_BACKUP_VOLUME` | manager | Docker volume for backups, default `agentruntime-backups` |
 | `AGENTRUNTIME_COMPANY_AI` | manager | `1` when `OPENCODE_API_KEY` is set. The manager needs only to know that. |
 | `AGENTRUNTIME_OPENCODE_PLAN` | manager, egress | Plan of `OPENCODE_API_KEY`: `zen` (default) or `go` |
+| `AGENTRUNTIME_DEFAULT_MODEL` | manager | Optional `<provider>/<model>` for new chats, see `/etc/pi/pi.d/default-model.json` below. Anything else stops the manager at its start. |
 | `OPENCODE_API_KEY` | egress | Default key, for instances without an assigned one. Optional: without it, people sign in to their own plan inside the instance. |
 | `AGENTRUNTIME_GATEWAY_PASSWORD`, `_KEY`, `_PORT` | gateway | Only with the Compose profile `gateway`: admin password (16+), encryption key (32+), port on `127.0.0.1` (default `8090`) |
 
@@ -92,6 +93,7 @@ Written into the container before it starts, owned by root, readable by all, not
 | `/run/agentruntime/bridge-key` | `Secret.Bridge(id)` |
 | `/run/agentruntime/llm-token` | `Secret.LLMToken(id)` |
 | `/etc/pi/models.json` | Only if the instance has a company AI key, see below |
+| `/etc/pi/pi.d/default-model.json` | Only with `AGENTRUNTIME_DEFAULT_MODEL`: the model of new chats, or `null` (Pi Roam's choice) where the key doesn't offer the provider |
 
 Environment: `AGENTRUNTIME_INSTANCE=<id>`, `HTTP_PROXY` and `HTTPS_PROXY` (and lower case) `=http://egress:3128`, `NO_PROXY=localhost,127.0.0.1,egress`, `NODE_USE_ENV_PROXY=1`.
 

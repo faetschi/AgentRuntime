@@ -54,6 +54,8 @@ Opening a stopped instance takes 5 to 10 seconds, and longer after an update or 
 
 Each instance uses **one** AI key, for OpenCode or Anthropic. A key can serve one instance or many.
 
+To start new chats with another model than Pi Roam's own choice, set `AGENTRUNTIME_DEFAULT_MODEL` in `.env` to `<provider>/<model>`, for example `anthropic/claude-haiku-5-5` (providers: `opencode`, `opencode-go`, `anthropic`, or what a gateway key names); it reaches the instances whose key has that provider, at their next start.
+
 | You want | Do this |
 |---|---|
 | One key for everyone | Set `OPENCODE_API_KEY` in `.env` and run the start command again |
