@@ -10,6 +10,7 @@ import (
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/events"
+	"github.com/moby/moby/api/types/volume"
 
 	"github.com/faetschi/agentruntime/internal/keys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
@@ -30,6 +31,9 @@ func TestHealth(t *testing.T) {
 			answer(w, http.StatusOK, container.StatsResponse{MemoryStats: container.MemoryStats{Usage: 100, Limit: 400, Stats: map[string]uint64{"inactive_file": 20, "active_file": 30}}})
 		},
 		"POST /containers/c/stop":        func(w http.ResponseWriter, _ *http.Request) { onStop(); w.WriteHeader(http.StatusNoContent) },
+		"DELETE /containers/c":           func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+		"GET /volumes":                   func(w http.ResponseWriter, _ *http.Request) { answer(w, http.StatusOK, volume.ListResponse{}) },
+		"GET /networks/ar-n-it":          func(w http.ResponseWriter, _ *http.Request) { answer(w, http.StatusNotFound, nil) },
 		"POST /networks/{id}/disconnect": func(w http.ResponseWriter, _ *http.Request) { answer(w, http.StatusOK, nil) },
 	})
 	s := httptest.NewServer(m.handler())
@@ -46,9 +50,13 @@ func TestHealth(t *testing.T) {
 	}
 	tell := func(ok bool, ms int64) {
 		t.Helper()
+		time.Sleep(20 * time.Millisecond) // longer than a tick of any clock, so this is later than all before
 		if err := api.Answered(t.Context(), "it", managerapi.Answer{OK: ok, MS: ms}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	event := func(a events.Action, at time.Time) {
+		m.health.event(events.Message{Action: a, TimeNano: at.UnixNano(), Actor: events.Actor{Attributes: map[string]string{labelInstance: "it"}}})
 	}
 	// silent is how the pages see that an instance does not answer.
 	silent := func(h managerapi.Health) bool {
@@ -74,6 +82,7 @@ func TestHealth(t *testing.T) {
 	}
 
 	// One that hangs is not starting only because someone opens it.
+	tell(true, 0)
 	opened := m.health.changing("it", true)
 	tell(false, 0)
 	if h, _ := health(); !silent(h) {
@@ -86,7 +95,11 @@ func TestHealth(t *testing.T) {
 		if h, ok := health(); ok {
 			t.Errorf("while it stops: %+v", h)
 		}
+		event(events.ActionDie, time.Now()) // the call still goes on
 		tell(false, 0)
+		if h, ok := health(); ok {
+			t.Errorf("ended, but the call goes on: %+v", h)
+		}
 	}
 	if _, err := api.Stop(t.Context(), "it"); err != nil {
 		t.Fatal(err)
@@ -108,7 +121,7 @@ func TestHealth(t *testing.T) {
 	if h, _ := health(); !silent(h) {
 		t.Errorf("started without an answer: %+v", h)
 	}
-	tell(true, 1)
+	tell(true, 0)
 
 	// Nor a pause.
 	state.Status, state.Paused = container.StatePaused, true
@@ -118,9 +131,6 @@ func TestHealth(t *testing.T) {
 	}
 
 	// The time of the last kill outlives the run.
-	event := func(a events.Action, at time.Time) {
-		m.health.event(events.Message{Action: a, TimeNano: at.UnixNano(), Actor: events.Actor{Attributes: map[string]string{labelInstance: "it"}}})
-	}
 	event(events.ActionOOM, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	if h, _ := health(); h.OutOfMemory != "2026-01-02T03:04:05Z" {
 		t.Errorf("out of memory: %+v", h)
@@ -135,9 +145,27 @@ func TestHealth(t *testing.T) {
 		t.Errorf("of a stopped one: %+v", h)
 	}
 	state = container.State{Status: container.StateRunning, StartedAt: second}
-	tell(true, 1)
+	tell(true, 0)
 	if h, _ := health(); h.OutOfMemory == "" {
 		t.Errorf("the kill is forgotten: %+v", h)
+	}
+
+	// One that ends while its answer is taken in does not come back.
+	onStats = func() { event(events.ActionDie, time.Now()) }
+	tell(true, 1)
+	onStats = func() {}
+	if h, ok := health(); ok {
+		t.Errorf("ended while it was measured: %+v", h)
+	}
+
+	// A new one with the ID of a deleted one has a clean slate.
+	onStop = func() {}
+	if err := api.Remove(t.Context(), "it"); err != nil {
+		t.Fatal(err)
+	}
+	tell(true, 0)
+	if h, ok := health(); !ok || h.OutOfMemory != "" {
+		t.Errorf("after it was deleted and made again: %+v", h)
 	}
 
 	if err := api.Answered(t.Context(), "it", managerapi.Answer{MS: -1}); err == nil {

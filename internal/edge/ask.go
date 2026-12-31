@@ -37,7 +37,9 @@ func askInstances(ctx context.Context, m interface {
 		}
 	}
 	for ctx.Err() == nil {
-		all, _ := m.List(ctx) // without the manager there is nobody to tell
+		listing, cancel := context.WithTimeout(ctx, 10*time.Second)
+		all, _ := m.List(listing) // without the manager there is nobody to tell
+		cancel()
 		maps.DeleteFunc(all, func(_ string, s managerapi.Status) bool { return s.State != managerapi.Running })
 		if len(all) == 0 {
 			wait(askEvery)

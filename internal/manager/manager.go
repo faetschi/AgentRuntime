@@ -234,6 +234,7 @@ func (m *manager) handler() http.Handler {
 		return m.usageStill(ctx, id)
 	})
 	handle("DELETE /v1/instances/{id}", func(ctx context.Context, id string, _ *http.Request) (any, error) {
+		defer m.health.forget(id)
 		return struct{}{}, m.remove(ctx, id)
 	})
 	handle("POST /v1/instances/{id}/backup", func(ctx context.Context, id string, _ *http.Request) (any, error) {

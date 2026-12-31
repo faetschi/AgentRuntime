@@ -15,11 +15,18 @@ import (
 )
 
 type answers struct {
-	mu  sync.Mutex
-	got map[string][]managerapi.Answer
+	mu     sync.Mutex
+	got    map[string][]managerapi.Answer
+	listed bool
 }
 
-func (*answers) List(context.Context) (map[string]managerapi.Status, error) {
+// List hangs the first time.
+func (a *answers) List(ctx context.Context) (map[string]managerapi.Status, error) {
+	if !a.listed {
+		a.listed = true
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	all := map[string]managerapi.Status{"stopped": {State: managerapi.Stopped}}
 	for _, id := range []string{"fine", "slow", "hangs", "broken", "refuses", "unattached"} {
 		all[id] = managerapi.Status{State: managerapi.Running}
@@ -66,7 +73,8 @@ func TestAskInstances(t *testing.T) {
 			}
 			return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 		}))
-		time.Sleep(2*askEvery - time.Second) // the last one of a round begins 5 seconds before its end
+		time.Sleep(10*time.Second + askEvery) // the list that hangs, and the wait after it
+		time.Sleep(2*askEvery - time.Second)  // the last one of a round begins 5 seconds before its end
 		cancel()
 		synctest.Wait()
 		for id, want := range map[string]managerapi.Answer{
