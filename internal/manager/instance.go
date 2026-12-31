@@ -306,20 +306,43 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 		return none, err
 	}
 	if !isRunning {
-		if err := m.start(ctx, name, files); err != nil {
+		// Twice the CPUs until it is ready: Pi Roam builds its page at every start, and someone waits for that. One
+		// instance at a time: with more threads than CPUs, several take longer.
+		cpus := m.nanoCPUs
+		if m.boost.TryLock() {
+			defer m.boost.Unlock()
+			cpus *= 2
+		}
+		if err := m.start(ctx, name, files, cpus); err != nil {
 			return none, err
 		}
 	}
 
-	if _, code, err := m.exec(ctx, name, (readySeconds+10)*time.Second,
-		"node", "-e", fmt.Sprintf(readyScript, readySeconds, managerapi.InstancePort)); err != nil || code != 0 {
+	_, code, err := m.exec(ctx, name, (readySeconds+10)*time.Second,
+		"node", "-e", fmt.Sprintf(readyScript, readySeconds, managerapi.InstancePort))
+	if err != nil || code != 0 {
+		err = fmt.Errorf("Pi Roam did not answer (exit %d): %w", code, errors.Join(err, errors.New("not ready")))
+	} else if err = m.limitCPUs(ctx, name, m.nanoCPUs); err != nil && isRunning { // before anyone gets in
+		slog.Error("CPU limit of a running instance", "instance", id, "error", err) // people are working in it
+		err = nil
+	}
+	if err != nil {
 		// Stopping frees the slot and lets the next call start afresh.
 		if stopErr := m.stop(ctx, id); stopErr != nil {
 			slog.Error("stop after failed start", "instance", id, "error", stopErr)
 		}
-		return none, fmt.Errorf("Pi Roam did not answer (exit %d): %w", code, errors.Join(err, errors.New("not ready")))
+		return none, err
 	}
 	return m.status(ctx, id, false)
+}
+
+// limitCPUs changes the CPU limit of a container, running or not, and nothing else.
+func (m *manager) limitCPUs(ctx context.Context, name string, nanoCPUs int64) error {
+	_, err := m.docker.ContainerUpdate(ctx, name, client.ContainerUpdateOptions{Resources: &container.Resources{NanoCPUs: nanoCPUs}})
+	if err != nil {
+		return fmt.Errorf("limit CPUs: %w", err)
+	}
+	return nil
 }
 
 // reserve keeps the place of a running instance while it is stopped for a moment.
@@ -339,7 +362,7 @@ func (m *manager) reserve(id string) (release func()) {
 }
 
 // start copies the files in and starts the container, within the limit of running instances.
-func (m *manager) start(ctx context.Context, name string, files []file) error {
+func (m *manager) start(ctx context.Context, name string, files []file, nanoCPUs int64) error {
 	// Copied before every start, so a call that died between create and copy repairs itself.
 	content, err := archive(files)
 	if err != nil {
@@ -367,6 +390,9 @@ func (m *manager) start(ctx context.Context, name string, files []file) error {
 	delete(taken, name)
 	if len(taken) >= m.maxRunning {
 		return unavailable(managerapi.CodeCapacity, "too many running instances")
+	}
+	if err := m.limitCPUs(ctx, name, nanoCPUs); err != nil {
+		slog.Debug("starting with the CPU limit it has", "container", name, "error", err) // the server has fewer CPUs
 	}
 	if _, err := m.docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("start: %w", err)
@@ -649,6 +675,9 @@ func (m *manager) repair(ctx context.Context) {
 				m.unpause(ctx, id, c.ID)
 			}
 			err = m.attach(ctx, id)
+			if c.HostConfig.NanoCPUs > m.nanoCPUs { // left by a manager that was cut off during a start
+				err = errors.Join(err, m.limitCPUs(ctx, c.ID, m.nanoCPUs))
+			}
 		} else if err == nil {
 			m.detach(ctx, id)
 		}

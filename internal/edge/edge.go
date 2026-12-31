@@ -68,6 +68,7 @@ type edge struct {
 	instances map[string]*instance
 	starts    map[string]*start
 	startWait time.Duration // how long a request waits for a start before it shows the starting page
+	startHold time.Duration // how long that page's reload waits
 	retry     time.Duration // between asking for a manager that isn't there
 	throttle  throttle
 	clients   clients
@@ -245,6 +246,7 @@ func newEdge(c config) *edge {
 		instances: map[string]*instance{},
 		starts:    map[string]*start{},
 		startWait: time.Second,
+		startHold: 30 * time.Second,
 		retry:     2 * time.Second,
 		hashing:   make(chan struct{}, 4),
 		// Never following redirects.

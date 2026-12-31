@@ -92,7 +92,7 @@ func TestDefaultPortNamed(t *testing.T) {
 
 func TestStartingPage(t *testing.T) {
 	v := setup(t)
-	v.e.startWait = 30 * time.Millisecond
+	v.e.startWait, v.e.startHold = 30*time.Millisecond, 30*time.Millisecond
 	ann, bob := v.login("ann"), v.login("bob")
 	get := func(session string) *http.Response {
 		return v.do("GET", host, "/open/it", "", cookie(portalCookie, session))
@@ -142,6 +142,39 @@ func TestStartingPage(t *testing.T) {
 	eventually(t, func() bool { return text(v.get(it, "/", session, navigate)) == "from instance" })
 	if n := v.manager.count(&v.manager.ensures); n != 2 {
 		t.Fatal("starts:", n)
+	}
+}
+
+// The starting page's reload is answered as soon as the start ends. A click during the start gets the page at once.
+func TestStartingPageReloadWaits(t *testing.T) {
+	v := setup(t)
+	ann := v.login("ann")
+	session := v.enter(ann, "it")
+	v.e.startWait, v.e.startHold = 10*time.Millisecond, time.Minute
+	for _, reload := range []func() *http.Response{
+		func() *http.Response { return v.do("GET", host, "/open/it", "", cookie(portalCookie, ann)) },
+		func() *http.Response { return v.get(it, "/", session, navigate) },
+	} {
+		hold := make(chan struct{})
+		v.manager.set(func() { delete(v.manager.running, "it"); v.manager.startHold = hold })
+		v.e.forget("it")
+		for range 2 {
+			page := text(v.want(v.do("POST", host, "/open/it", "", portalOrigin, cookie(portalCookie, ann)), 200))
+			if !strings.Contains(page, "refresh") {
+				t.Fatal(page)
+			}
+		}
+		answer := make(chan string)
+		go func() { answer <- text(reload()) }()
+		select {
+		case page := <-answer:
+			t.Fatal("answered before the start ended: ", page)
+		case <-time.After(100 * time.Millisecond):
+		}
+		close(hold)
+		if page := <-answer; !strings.Contains(page, `name="t"`) && page != "from instance" {
+			t.Fatal(page)
+		}
 	}
 }
 

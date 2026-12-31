@@ -52,7 +52,8 @@ type manager struct {
 	dropping  sync.Map      // names of the volumes being removed
 	places    chan struct{} // holds one for each instance being measured, measuresAtOnce at most
 	networkMu sync.Mutex
-	limitKind sync.Once // says once which kind of disk limit this server has
+	limitKind sync.Once  // says once which kind of disk limit this server has
+	boost     sync.Mutex // held while an instance starts with twice its CPUs
 	startMu   sync.Mutex
 	reserved  map[string]bool // containers stopped for a backup that keep their place; guarded by startMu
 }
