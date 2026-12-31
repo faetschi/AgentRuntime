@@ -222,7 +222,7 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 |---|---|
 | `/admin` | |
 | `/admin/people?q=`, `/admin/new-person` | `/admin/people` |
-| `/admin/people/{name}`, `…/disable` (confirm) | `…/disable`, `…/enable`, `…/password`, `…/instances` |
+| `/admin/people/{name}`, `…/disable` (confirm) | `…/disable`, `…/enable`, `…/password`, `…/instances`, `…/rename`, `…/delete` (confirm) |
 | `/admin/instances`, `/admin/new-instance` | `/admin/instances` |
 | `/admin/instances/{id}` | `…/rename`, `…/members`, `…/stop`, `…/backup`, `…/keep-running`, `…/key` |
 | `…/members/{name}/remove`, `…/delete` (confirm) | the same address |
@@ -233,7 +233,7 @@ The instance pages show each instance's disk use, limit and whether the server e
 
 The keys page can release the assignment of an instance that no longer exists, and nothing else for it. Deleting on the page releases it too; if that fails the deletion still happens and says so. The command can't reach the key file and prints the command to run.
 
-Stop, backup, delete and the restarts after disabling or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again, waiting as long as the manager isn't there, and marks the others failed.
+Stop, backup, delete and the restarts after disabling, deleting or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again, waiting as long as the manager isn't there, and marks the others failed.
 
 The commands and the page share `internal/store` and `internal/actions`. The audit log names the acting admin; commands are `command line`. User names are written in lower case, as stored.
 
@@ -256,13 +256,15 @@ The key's `use` is enforced, and a streamed Chat Completions request needs `stre
 Run with `docker exec -it agentruntime-edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
 
 ```text
-user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | admin <name> on|off | list
+user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | rename <name> <display> | delete <name> [--no-restart] | admin <name> on|off | list
 instance create <id> [--name <text>] [--reuse] | rename <id> <name> | list | stop <id> | delete <id> | keep-running <id> on|off
 instance backup <id> | restore <id> <file>
 member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 ```
 
 Removing a member and disabling a user restart the running instances concerned, so that programs the person left there end. With nobody left, an instance stays stopped, unless it is set to keep running.
+
+Deleting a user does the same. In one transaction it removes the account with its sessions, tickets, refresh tokens, company identity and memberships, and records the restarts as waiting jobs. `edge` runs unfinished ones at its next start, also those of a command that was cut off. Instances, files and the audit log stay. A platform admin is not deleted. A new user of the same name has a new ID. On the pages the role `member` is shown as "User" and instance admin as "Admin".
 
 In the egress container, `docker exec -it agentruntime-egress agentruntime …`:
 

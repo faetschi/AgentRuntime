@@ -123,20 +123,20 @@ func (v *env) job(id string) store.Job {
 }
 
 var adminPages = []string{
-	"/admin", "/admin/people", "/admin/people?q=a", "/admin/new-person", "/admin/people/bob", "/admin/people/bob/disable",
+	"/admin", "/admin/people", "/admin/people?q=a", "/admin/new-person", "/admin/people/bob", "/admin/people/bob/disable", "/admin/people/bob/delete",
 	"/admin/instances", "/admin/new-instance", "/admin/instances/it", "/admin/instances/it/members/ann/remove",
 	"/admin/instances/it/delete", "/admin/keys", "/admin/audit", "/admin/audit?person=ann&instance=it&page=2",
 }
 
 var adminPosts = []string{
 	"/admin/people", "/admin/people/bob/disable", "/admin/people/bob/enable", "/admin/people/bob/password",
-	"/admin/people/bob/instances", "/admin/instances", "/admin/instances/it/rename", "/admin/instances/it/members",
+	"/admin/people/bob/instances", "/admin/people/bob/rename", "/admin/people/bob/delete", "/admin/instances", "/admin/instances/it/rename", "/admin/instances/it/members",
 	"/admin/instances/it/members/ann/remove", "/admin/instances/it/stop", "/admin/instances/it/backup",
 	"/admin/instances/it/keep-running", "/admin/instances/it/delete", "/admin/instances/it/key", "/admin/keys",
 }
 
 // A form that would do something at every one of the addresses above.
-var anything = []string{"name", "eve", "password", password, "again", password, "instance", "it", "user", "bob",
+var anything = []string{"name", "eve", "display", "Eve", "password", password, "again", password, "instance", "it", "user", "bob",
 	"role", "admin", "id", "new", "on", "on", "confirm", "it", "key", "team"}
 
 func TestAdminOnly(t *testing.T) {
@@ -365,7 +365,7 @@ func TestAdminGuards(t *testing.T) {
 	// Taking the role from the last instance admin asks first.
 	v.must(v.db.AddMember("it", "ann", true))
 	status, out := v.post(ann, "/admin/instances/it/members", "user", "ann", "role", "member")
-	if status != 200 || !strings.Contains(out, "no instance admin") {
+	if status != 200 || !strings.Contains(out, "no Admin") {
 		t.Fatal(status, out)
 	}
 	if m, _ := v.db.Members("it"); !m[0].Admin {
@@ -647,7 +647,7 @@ func TestAuditInWords(t *testing.T) {
 		{"bob", "enter", "it", "Bob B opened IT"},
 		{"edge", "stop idle", "it", "AgentRuntime stopped IT, as nobody used it"},
 		{"edge", "stop over its disk limit", "gone", "AgentRuntime stopped gone, as it was over its disk limit"},
-		{"command line", "member add admin=true", "it bob", "Someone on the server made Bob B an instance admin of IT"},
+		{"command line", "member add admin=true", "it bob", "Someone on the server made Bob B an Admin of IT"},
 		{"bob", "member remove", "it eve", "Bob B removed eve from IT"},
 		{"bob", "user passwd", "bob", "Bob B set a new password for Bob B"},
 		{"bob", "key assign team", "it", "Bob B gave IT the AI key team"},
@@ -676,6 +676,10 @@ func TestAuditInWords(t *testing.T) {
 		if got := tell([]store.Entry{{Actor: "edge", Action: action}}, users, nil)[0].Who; got != want {
 			t.Errorf("%s: %v, want %v", action, got, want)
 		}
+	}
+	gone := []store.Entry{{Actor: "edge", Action: "login", ActorGone: true}}
+	if got := tell(gone, nil, nil)[0].Who; got != (piece{Text: "edge"}) {
+		t.Error("a deleted user edge:", got)
 	}
 }
 
@@ -771,5 +775,121 @@ func TestAdminAuditPages(t *testing.T) {
 	}
 	if only := v.view(ann, "/admin/audit?instance=n7", 200); !strings.Contains(only, ">n7<") || strings.Contains(only, ">n70<") {
 		t.Fatal(only)
+	}
+}
+
+func TestAdminRenameAndDeletePerson(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.must(v.db.AddMember("it", "bob", false))
+	v.must(v.db.AddMember("legal", "bob", true))
+
+	v.done(ann, "/admin/people/bob/rename", "display", " Bob B ")
+	if out := v.view(ann, "/admin/people/bob", 200); !strings.Contains(out, "Bob B") || !strings.Contains(out, ">User</td>") || !strings.Contains(out, ">Admin</td>") {
+		t.Fatal(out)
+	}
+	if status, _ := v.post(ann, "/admin/people/bob/rename", "display", " "); status != 400 {
+		t.Fatal(status)
+	}
+
+	// Disabled people's memberships go too, so the warning is there for them as well.
+	v.must(v.db.SetDisabled("bob", true))
+	if out := v.view(ann, "/admin/people/bob/delete", 200); !strings.Contains(out, "Nobody else can open the instance legal.") {
+		t.Fatal(out)
+	}
+	v.must(v.db.SetDisabled("bob", false))
+	bob := v.login("bob")
+	inside, ticket := v.enter(bob, "it"), v.ticket(bob, "it")
+	old, _, err := v.db.Login("bob", password)
+	v.must(err)
+
+	if status, _ := v.post(ann, "/admin/people/bob/delete", "confirm", "bo"); status != 400 {
+		t.Fatal("deleted without the right confirmation", status)
+	}
+	if status, _ := v.post(ann, "/admin/people/ann/delete", "confirm", "ann"); status != 400 {
+		t.Fatal("deleted yourself", status)
+	}
+	v.manager.set(func() { v.manager.running["it"] = "1" })
+	if at := v.done(ann, "/admin/people/bob/delete", "confirm", "bob"); at != "/admin/people?done=deleted-restarts" {
+		t.Fatal(at)
+	}
+	v.settled()
+	for _, id := range []string{"it", "legal"} {
+		if j := v.job(id); j.Action != "restart" || j.State != store.JobDone || j.Actor != "ann" {
+			t.Fatal(j)
+		}
+		v.must(v.db.HasInstance(id))
+	}
+	if v.manager.count(&v.manager.stops) != 1 || v.manager.count(&v.manager.removes) != 0 {
+		t.Fatal("not restarted, or removed")
+	}
+	v.view(ann, "/admin/people/bob", 404)
+
+	// The same user name is a new person.
+	v.done(ann, "/admin/people", "name", "bob", "display", "Robert", "password", password, "again", password)
+	new, ok, err := v.db.Login("bob", password)
+	v.must(err)
+	if !ok || new.ID == old.ID {
+		t.Fatal("not a new person", new.ID)
+	}
+	v.want(v.get(it, "/", inside), 401)
+	v.want(v.do("GET", host, "/admin", "", cookie(portalCookie, bob)), 404)
+	v.want(v.do("POST", host, "/open/it", "", portalOrigin, cookie(portalCookie, bob)), 303)
+	if res := v.want(v.do("POST", it, enterPath, "t="+ticket, portalOrigin), 303); len(res.Cookies()) != 0 {
+		t.Fatal("the old ticket let someone in")
+	}
+	if theirs, err := v.db.InstancesOf(new.ID); err != nil || len(theirs) != 0 {
+		t.Fatal(theirs, err)
+	}
+	// Old entries are readable and are not shown as the new person's.
+	log := v.view(ann, "/admin/audit?person=bob", 200)
+	if !strings.Contains(log, "deleted the user bob") || !strings.Contains(log, "renamed bob") {
+		t.Fatal(log)
+	}
+	entries, err := v.db.AuditEntries("bob", "", 0, 100)
+	v.must(err)
+	users, err := v.db.Users()
+	v.must(err)
+	entered, roles := false, 0
+	for _, l := range tell(entries, users, nil) {
+		// The new bob has done nothing yet and is in no instance, so all of these are the old one's.
+		if l.Actor == "bob" {
+			entered = true
+			if l.Who != (piece{Text: "bob"}) {
+				t.Error("old actor shown as the new person", l.Who)
+			}
+		}
+		if strings.HasPrefix(l.Action, "member ") {
+			roles++
+			if !slices.Contains(l.What, piece{Text: "bob"}) {
+				t.Error("old member entry shown as the new person", l.What)
+			}
+		}
+	}
+	if !entered || roles == 0 {
+		t.Fatal("nothing checked", entries)
+	}
+
+	// A platform admin is not deleted before the role is taken away.
+	v.must(v.db.SetPlatformAdmin("bob", true))
+	if status, out := v.post(ann, "/admin/people/bob/delete", "confirm", "bob"); status != 400 || !strings.Contains(out, "platform admin") {
+		t.Fatal(status, out)
+	}
+}
+
+// Edge stopping right after the deletion leaves the restarts recorded, and the next one runs them.
+func TestDeletePersonResumed(t *testing.T) {
+	v := setup(t)
+	v.stopWatcher()
+	v.manager.set(func() { v.manager.running["it"] = "1" })
+	jobs, err := v.db.DeleteUser("ann", true)
+	v.must(err)
+	if len(jobs) != 1 || v.manager.count(&v.manager.stops) != 0 {
+		t.Fatal(jobs)
+	}
+	v.must(v.e.resumeJobs())
+	v.settled()
+	if j := v.job("it"); j.State != store.JobDone || v.manager.count(&v.manager.stops) != 1 {
+		t.Fatal(j)
 	}
 }

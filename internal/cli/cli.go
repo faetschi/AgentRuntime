@@ -22,7 +22,7 @@ import (
 )
 
 const usage = `usage:
-  agentruntime user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | admin <name> on|off | list
+  agentruntime user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | rename <name> <display> | delete <name> [--no-restart] | admin <name> on|off | list
   agentruntime instance create <id> [--name <text>] [--reuse] | rename <id> <name> | list | stop <id> | delete <id> | keep-running <id> on|off
   agentruntime instance backup <id> | restore <id> <file>
   agentruntime member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
@@ -66,9 +66,9 @@ func Run(ctx context.Context, args []string) error {
 	case "member remove":
 		flags.BoolVar(&noRestart, "no-restart", false, "")
 		want = 2
-	case "user disable":
+	case "user disable", "user delete":
 		flags.BoolVar(&noRestart, "no-restart", false, "")
-	case "instance keep-running", "instance restore", "instance rename", "user admin":
+	case "instance keep-running", "instance restore", "instance rename", "user admin", "user rename":
 		want = 2
 	case "user list", "instance list":
 		want = 0
@@ -119,6 +119,10 @@ func Run(ctx context.Context, args []string) error {
 		return restart(ctx, db, table, theirs)
 	case "user enable":
 		return db.SetDisabled(pos[0], false)
+	case "user rename":
+		return db.RenameUser(pos[0], pos[1])
+	case "user delete":
+		return deleteUser(ctx, db, table, pos[0], !noRestart)
 	case "user admin":
 		if pos[1] != "on" && pos[1] != "off" {
 			return Usage()
@@ -251,6 +255,33 @@ func managerClient() (*managerapi.Client, error) {
 		BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
 		Token:   secret.Manager(),
 	}, nil
+}
+
+// deleteUser runs the restarts recorded with the deletion. Interrupted, it marks what is left failed. Killed, the jobs
+// stay waiting and edge runs them at its next start.
+func deleteUser(ctx context.Context, db *store.Store, out io.Writer, name string, restarting bool) error {
+	jobs, err := db.DeleteUser(name, restarting)
+	if err != nil {
+		return err
+	}
+	var failed error
+	for n, j := range jobs {
+		err := restart(ctx, db, out, []store.Instance{{ID: j.Instance}})
+		if err != nil && ctx.Err() != nil {
+			var left []string
+			for _, j := range jobs[n:] {
+				left = append(left, j.Instance)
+				failed = errors.Join(failed, db.SetJob(j.ID, store.JobFailed, "Cut off. Use Stop to end programs left there."))
+			}
+			return errors.Join(failed, fmt.Errorf("access has ended, but the restarts were cut off, so programs left in %s may still run. Run instance stop <id> for each. Cause: %w", strings.Join(left, ", "), err))
+		}
+		state, message := store.JobDone, ""
+		if err != nil {
+			state, message = store.JobFailed, err.Error()
+		}
+		failed = errors.Join(failed, err, db.SetJob(j.ID, state, message))
+	}
+	return failed
 }
 
 // restart ends every program in the running ones of these instances: someone who just lost access may have left some.
