@@ -158,7 +158,10 @@ func (e exitError) Error() string {
 	return fmt.Sprintf("exit %d: %s", e.code, e.output[:min(len(e.output), 2000)])
 }
 
-func (e exitError) diskFull() bool { return strings.Contains(e.output, "No space left on device") }
+// diskFull knows how tar says it: the second is for a file of which a part still fitted.
+func (e exitError) diskFull() bool {
+	return strings.Contains(e.output, "No space left on device") || strings.Contains(e.output, ": Wrote only ")
+}
 
 // helperTimeout ends a helper that hangs, within opTimeout.
 const helperTimeout = 5 * time.Hour

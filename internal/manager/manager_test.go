@@ -82,6 +82,19 @@ func TestValidBackupFile(t *testing.T) {
 	}
 }
 
+// What tar said on a full volume, and for a path it can't unpack.
+func TestDiskFullOutput(t *testing.T) {
+	for output, want := range map[string]bool{
+		"tar: ./more: Wrote only 3584 of 10240 bytes":    true,
+		"gzip: stdout: No space left on device":          true,
+		"tar: ./nnnn/f: Cannot open: File name too long": false,
+	} {
+		if got := (exitError{2, output}).diskFull(); got != want {
+			t.Errorf("%q: %t", output, got)
+		}
+	}
+}
+
 func TestParseWorkers(t *testing.T) {
 	for out, want := range map[string]int{
 		"running\n  pid             7\n  workers         none\n  version         1\n": 0,
