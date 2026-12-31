@@ -10,6 +10,13 @@
   },
   "config_store": { "enabled": true, "type": "sqlite", "config": { "path": "/app/data/config.db" } },
   "logs_store": { "enabled": true, "type": "sqlite", "config": { "path": "/app/data/logs.db" } },
+  "framework": {
+    "pricing": {
+      "pricing_url": "env.PRICES_URL",
+      "model_parameters_url": "env.PARAMETERS_URL",
+      "mcp_library_sync_interval": 0
+    }
+  },
   "governance": {
     "auth_config": { "is_enabled": true, "admin_username": "env.BIFROST_ADMIN_USERNAME", "admin_password": "env.BIFROST_ADMIN_PASSWORD" }
   }

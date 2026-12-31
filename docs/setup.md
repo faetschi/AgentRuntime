@@ -181,10 +181,38 @@ Pi Roam shows **its whole list** for `anthropic`, `openai` and `google`. Choosin
 
 ### Budgets and costs
 
-- Costs are estimates from a price list the gateway downloads. **The provider's bill is what counts.**
+- Costs are estimates from a price list. **The provider's bill is what counts.** AgentRuntime brings a list for Anthropic, OpenAI and Gemini, so budgets hold from the first request. The gateway then downloads the current one from `getbifrost.ai`, at its start and once a day. [Without access to that site](#prices-without-access-to-getbifrostai) it keeps the prices it has.
 - A request is refused once the budget is used up. The one that crosses the line still runs, and so do others already running.
 - A model **without a price is not counted**, so no budget applies to it. That is the case for custom providers until you set prices.
 - A client that streams Chat Completions through the gateway must send `"stream_options": {"include_usage": true}`, or it is refused: its use could not be counted. Pi Roam always does.
+
+### Prices without access to getbifrost.ai
+
+The gateway starts and counts without it, but **prices then only change when you change them**. A model newer than the list has no price, so its use is not counted, and a changed price is counted wrongly. `docker logs agentruntime-gateway` says `failed to fetch pricing from URL` after a start that couldn't reach the site.
+
+**With a [company proxy](#company-network)** that lets `getbifrost.ai` through, the download uses `AGENTRUNTIME_PROXY`. But Bifrost first looks the name up on this server, and gives up if that fails. If your server can't look up public names, give it any address; the proxy finds the real one. Save this as `deploy/gateway-names.yml` and add `-f deploy/gateway-names.yml` after the other `-f` in the start command, every time you run it:
+
+```yaml
+services:
+  gateway:
+    extra_hosts: ["getbifrost.ai:192.0.2.1"]
+```
+
+**Without any access,** renew the list by hand, about once a month and when a new model comes out. On a computer with internet access:
+
+```bash
+curl -fo prices.json https://getbifrost.ai/datasheet
+```
+
+Copy it over `deploy/gateway/prices.json` on the server, then:
+
+```bash
+chmod 644 deploy/gateway/prices.json
+docker restart agentruntime-gateway      # loads a changed list
+docker logs --since 2m agentruntime-gateway 2>&1 | grep unmarshal   # must show nothing, or the file is damaged
+```
+
+Before the next update of AgentRuntime, run `git checkout deploy/gateway/prices.json`, or `git pull` may refuse. Then copy your list there again if it is newer. For single models, **Pricing Overrides** on the gateway's page work too.
 
 ### What is stored about people
 
@@ -201,7 +229,7 @@ ChatGPT, Codex, Claude Pro or Max and Google AI Ultra are personal sign-ins, not
 
 - Instances, `edge` and the internet can't reach the gateway. Only `egress` is on its network.
 - The gateway has open internet access. **It can also reach your company network.** Only its admin can point it somewhere, so guard that password. According to its settings page, cloud metadata addresses are always blocked. We have not tested that.
-- It downloads prices and news from `getbifrost.ai`.
+- It downloads prices from `getbifrost.ai`, and news when its web page is open. It needs neither to run.
 - Back up its database together with `.env`:
 
 ```bash
@@ -460,7 +488,7 @@ ar instance restore <id> <file>
 Before updating from an older version, make sure no restore is running.
 
 1. Run the backup script above. It saves the database, the keys and every instance. Without it, back up every instance and copy the database and keys as it does.
-2. Note the current version with `git rev-parse HEAD`. Then `git pull`, run the start command again, and `docker restart agentruntime-caddy`: Caddy doesn't notice a changed settings file.
+2. Note the current version with `git rev-parse HEAD`. Then `git pull`, run the start command again, and `docker restart agentruntime-caddy`: Caddy doesn't notice a changed settings file. With the AI gateway, also `docker restart agentruntime-gateway`: it loads a changed price list only when it starts.
 3. Stop each running instance. It uses the new version when it's opened next.
 
 Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code (`git checkout <the version you noted>`, then the start command), restore the database and keys, and restore the instance backups.
@@ -576,7 +604,7 @@ AGENTRUNTIME_NO_PROXY=.company.com,10.0.0.0/8          # your own domains and ne
 - **List your own domains in `AGENTRUNTIME_NO_PROXY`.** `egress` keeps instances away from the company network. If this server can't look a name up, it leaves that name to the proxy, and most proxies can reach internal systems. Names on the list stay blocked for instances. So do endings like `.local`, `.internal`, `.lan` and `.corp`, always. Better still, have the proxy refuse internal targets for this server.
 - The proxy must allow `CONNECT` to port 443. If only certain sites are allowed, start with the AI provider and the company login. Building the images also downloads from Debian, npm, Go and `codeload.github.com`. Agents also want GitHub, npm, PyPI and the like.
 - Passwords work as "Basic". For a proxy that wants a Windows login (NTLM, Kerberos), have this server let through by its address, or run a small relay such as `cntlm`.
-- **AI gateway:** at each provider, set the proxy type to **Environment** (Edit Provider Config → Proxy). It accepts a provider address of your own only if this server can look the name up; if not, add it under `extra_hosts` in a Compose file of your own. Its price list is loaded without the proxy unless you also set it under Config → Proxy. We have not tested that page.
+- **AI gateway:** at each provider, set the proxy type to **Environment** (Edit Provider Config → Proxy). It accepts a provider address of your own only if this server can look the name up; if not, add it under `extra_hosts` in a Compose file of your own. Its price list comes through this proxy too, but has [the same condition](#prices-without-access-to-getbifrostai).
 - **Docker itself** downloads base images and needs its own setting, in `/etc/docker/daemon.json`, then `sudo systemctl restart docker`:
 
 ```json

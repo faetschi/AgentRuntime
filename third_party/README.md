@@ -22,6 +22,14 @@ Commit Mono, in Maui's `fonts.ts`, is under `OFL.txt` with these copyright lines
 
 "Caddy" is a registered trademark of Stack Holdings GmbH. The licences above give no right to use a project's name or logo for your own product.
 
+## Data
+
+| File | From | Licence | What we changed |
+|---|---|---|---|
+| [`deploy/gateway/prices.json`](../deploy/gateway/prices.json), prices of AI models | [LiteLLM](https://github.com/BerriAI/litellm), `model_prices_and_context_window.json` at commit `d6d629101a9d739ca75de4135f997ea46afc57d4` of 2026-12-31 | [MIT](litellm/LICENSE) | Only Anthropic, OpenAI and Gemini, only prices, token limits and kind of model, and the provider's field renamed |
+
+We found no licence stated for Bifrost's own list at `getbifrost.ai/datasheet`, so we don't ship it. **Renew ours with every release and whenever Bifrost's pin changes:** take the newest commit of [that file](https://github.com/BerriAI/litellm/commits/main/model_prices_and_context_window.json), run `node deploy/gateway/update-prices.mjs <commit>`, look at the diff, and write the commit and date in here.
+
 ## Base images
 
 | Image | Used for | Licences |
