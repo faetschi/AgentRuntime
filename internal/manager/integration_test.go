@@ -457,6 +457,34 @@ func TestIntegration(t *testing.T) {
 	if on(m.edge, a) || on(m.egress, a) {
 		t.Error("repair attached a stopped instance")
 	}
+	// twice the CPUs until it is ready, for one start at a time
+	mostCPUs := func() (most int64) {
+		t.Helper()
+		ready := make(chan struct{})
+		go func() { defer close(ready); api.Ensure(ctx, a) }()
+		for {
+			most = max(most, inspect(an).HostConfig.NanoCPUs)
+			select {
+			case <-ready:
+				if h := inspect(an); !h.State.Running || h.HostConfig.NanoCPUs != m.nanoCPUs {
+					t.Errorf("after the start: running %v, %d CPUs", h.State.Running, h.HostConfig.NanoCPUs)
+				}
+				if _, err := api.Stop(ctx, a); err != nil {
+					t.Fatal(err)
+				}
+				return most
+			default:
+			}
+		}
+	}
+	if got := mostCPUs(); got != 2*m.nanoCPUs {
+		t.Errorf("a start had %d CPUs", got)
+	}
+	m.boost.Lock()
+	if got := mostCPUs(); got != m.nanoCPUs {
+		t.Errorf("a second start had %d CPUs", got)
+	}
+	m.boost.Unlock()
 	// a manager that was cut off during a start leaves twice the CPUs
 	if err := m.limitCPUs(ctx, bn, 2*m.nanoCPUs); err != nil {
 		t.Fatal(err)

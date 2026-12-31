@@ -306,7 +306,14 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 		return none, err
 	}
 	if !isRunning {
-		if err := m.start(ctx, name, files); err != nil {
+		// Twice the CPUs until it is ready: Pi Roam builds its page at every start, and someone waits for that. One
+		// instance at a time: with more threads than CPUs, several take longer.
+		cpus := m.nanoCPUs
+		if m.boost.TryLock() {
+			defer m.boost.Unlock()
+			cpus *= 2
+		}
+		if err := m.start(ctx, name, files, cpus); err != nil {
 			return none, err
 		}
 	}
@@ -354,7 +361,7 @@ func (m *manager) reserve(id string) (release func()) {
 }
 
 // start copies the files in and starts the container, within the limit of running instances.
-func (m *manager) start(ctx context.Context, name string, files []file) error {
+func (m *manager) start(ctx context.Context, name string, files []file, nanoCPUs int64) error {
 	// Copied before every start, so a call that died between create and copy repairs itself.
 	content, err := archive(files)
 	if err != nil {
@@ -383,9 +390,8 @@ func (m *manager) start(ctx context.Context, name string, files []file) error {
 	if len(taken) >= m.maxRunning {
 		return unavailable(managerapi.CodeCapacity, "too many running instances")
 	}
-	// Twice the CPUs until it is ready: Pi Roam builds its page at every start, and someone waits for that.
-	if err := m.limitCPUs(ctx, name, 2*m.nanoCPUs); err != nil {
-		slog.Debug("starting within the CPU limit", "container", name, "error", err) // the server has fewer CPUs
+	if err := m.limitCPUs(ctx, name, nanoCPUs); err != nil {
+		slog.Debug("starting with the CPU limit it has", "container", name, "error", err) // the server has fewer CPUs
 	}
 	if _, err := m.docker.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("start: %w", err)
