@@ -30,7 +30,7 @@ const (
 	uncountable = 1 << 30 // in place of the looks: the one with its programs held failed too
 )
 
-// diskLow is the level at which the admin overview warns. The manager refuses starts and backups at half of it.
+// diskLow is the level at which the admin overview warns. The manager refuses starts, backups and restores at half of it.
 func diskLow(l managerapi.Limits) bool { return l.Low(10, 10<<30) }
 
 func (e *edge) lowDisk(ctx context.Context) bool {

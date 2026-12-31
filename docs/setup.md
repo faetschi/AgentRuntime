@@ -899,7 +899,7 @@ Each instance may hold 20 GB of data (its home, `/home/pi`) and 20 GB of tempora
 
 **Leaving the count.** XFS counts by a mark on each file, which the file's owner could change. Instances therefore run with Docker's default seccomp profile without the commands for that. An instance that ran during the update to this version gets it at its next start.
 
-In both cases, below 5% (at most 5 GB, or 655,000 files) free no instance starts and backups are refused, and running ones go on. So the disk must still be big enough, and watched. The limits don't cover backups and images.
+In both cases, below 5% (at most 5 GB, or 655,000 files) free no instance starts, and backups and restores are refused. Running ones go on. So the disk must still be big enough, and watched. The limits don't cover backups and images.
 
 **Which one you have:** once an instance was opened, `docker logs agentruntime-manager` says either `the server enforces the disk limit` or `can't limit volumes`. **Admin → Instances** shows it for each instance, with what it uses.
 

@@ -218,9 +218,9 @@ func (a *admin) overview() {
 	}
 	// Before the manager refuses starts, at half of this.
 	if diskLow(limits) {
-		text := "Below " + gb(min(limits.DiskTotal/20, 5<<30)) + " no instance starts and backups are refused. "
+		text := "Below " + gb(min(limits.DiskTotal/20, 5<<30)) + " no instance starts, and backups and restores are refused. "
 		if limits.Low(20, 5<<30) {
-			text = "No instance starts now, and backups are refused. "
+			text = "No instance starts now, and backups and restores are refused. "
 		}
 		if limits.FilesTotal > 0 {
 			text += fmt.Sprintf("There is room for %.1f million more files, of %.1f million. ", float64(limits.FilesFree)/1e6, float64(limits.FilesTotal)/1e6)
