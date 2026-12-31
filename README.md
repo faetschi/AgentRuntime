@@ -61,7 +61,7 @@ git clone https://github.com/faetschi/AgentRuntime.git
 cd AgentRuntime
 cp .env.example .env
 chmod 600 .env
-echo "AGENTRUNTIME_SECRET=$(openssl rand -hex 32)" >> .env
+sed -i.bak "s/^AGENTRUNTIME_SECRET=$/AGENTRUNTIME_SECRET=$(openssl rand -hex 32)/" .env && rm .env.bak
 ```
 
 For one OpenCode key for everyone, set `OPENCODE_API_KEY` in `.env`. Without it, each person adds their own provider in Pi Roam under **Models → Add provider**, and that key is stored in their instance. For an Anthropic key, see [Connect the AI](docs/setup.md#3-connect-the-ai).
