@@ -85,7 +85,7 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 	docker stop agentruntime-manager >/dev/null
 	refute "exit code 0 with failed instances" run
 	check "the last line names them" last 'FAILED.*instance it'
-	check "and the backup from the future" last 'future.*it-20990101'
+	check "and the backup from the future" last 'clock first.*future.*it-20990101'
 	check "the server's files are saved all the same" sh -c "[ \$(ls $to/_server-* | wc -l) = 1 ] && [ -z \"\$(find $to -name '_server-*' -mtime +1)\" ]"
 	docker start agentruntime-manager >/dev/null
 	check "healthy again" wait_until 90 healthy

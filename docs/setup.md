@@ -463,7 +463,7 @@ Without the database, people added again count as new people in Pi Roam. Both ki
 - **Disk space:** two weeks of backups are kept twice, in the folder and in the volume.
 - A backup has its final name only when it is complete. What ends in `.tmp` is not one.
 - To change the folder or the days, put `BACKUP_DIR=/mnt/other-disk/agentruntime` or `BACKUP_DAYS=30` before `sh`. The folder must be for these backups only. Make it yourself, inside the mounted disk and not the mount point itself: the script fails if it is missing, so it notices a disk that is not mounted.
-- If the server's clock was wrong, the last line names backups with a time in the future. They never count as newer. Rename them to the right time, in the folder and in the volume: `docker run --rm -v agentruntime-backups:/b alpine mv /b/<file> /b/<new name>`. Delete one only if there is another good one: with the clock in the future, older ones may be gone.
+- If the server's clock was wrong, the last line names backups with a time in the future. They never count as newer. First check the clock with `date`: if it is behind, all good backups seem to be from the future, so correct it and rename nothing. Otherwise give each file its right time (UTC), in exactly this form, and the same date to the file itself, in the folder and in the volume: `docker run --rm -v agentruntime-backups:/b alpine sh -c 'mv /b/<file> /b/it-20261210T023000.000Z.tar.gz && touch -d "2026-12-10 02:30" /b/it-20261210T023000.000Z.tar.gz'`. Delete one only if there is another good one: with the clock in the future, older ones may be gone.
 
 In the folder, `_server-<time>.tar.gz` has the database, the AI keys, `.env` and Caddy's certificates, `_gateway-<time>.tar.gz` the gateway's data, and `<id>-<time>.tar.gz` one instance.
 
@@ -513,7 +513,7 @@ docker start agentruntime-egress agentruntime-edge
 1. Make sure that the old server is off or can't be reached. Both would use the same name and the same secrets.
 2. Clone the repository. Copy the backups to `/var/backups/agentruntime` on the new server.
 3. If you use them, put your own certificate files and the files for `deploy/ca` back.
-4. Save this as `restore.sh` in the repository's folder and run `sudo sh restore.sh` there. It takes the newest backup of everything and shows its name, which has the date. It refuses if a backup has a time in the future: check the clock, then rename that file. People can't get in until the last command, which runs only if every backup was restored. You can run it again. It is for an empty server only: it replaces what is there.
+4. Save this as `restore.sh` in the repository's folder and run `sudo sh restore.sh` there. It takes the newest backup of everything and shows its name, which has the date. It refuses if a backup has a time in the future: check the clock, then rename that file. People can't get in until the last command, which runs only if every backup was restored. You can run it again. If one instance's backup is damaged, move that file out of the folder and run `restore.sh` again: it takes the one before. With none left, the instance opens empty. It is for an empty server only: it replaces what is there.
 
 ```bash
 set -eu

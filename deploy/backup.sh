@@ -98,9 +98,9 @@ for f in /from/*.tar.gz; do
 	t=/to/${f##*/}
 	[ -e "$t" ] || [ ! -e "$f" ] || { cp -p "$f" "$t.tmp" && finish "$t"; } || { rm -f "$t.tmp"; echo "damaged or not copied: ${f##*/}" >&2; }
 done
-now=$(date -u +%Y%m%dT%H%M%S.999Z)
 future() { t=${1##*-}; [ "${t%.tar.gz}" \> "$now" ]; }
 for d in /to /from; do
+	now=$(date -u +%Y%m%dT%H%M%S.999Z) # again for each: reading the first can take long, and people save by hand meanwhile
 	for f in "$d"/*-????????T??????.???Z.tar.gz; do
 		if [ -e "$f" ] && future "$f"; then echo "${f##*/}"; fi
 	done
@@ -111,7 +111,7 @@ for d in /to /from; do
 		done
 	done
 done' sh "$days") || lost "the copies of the instances"
-[ -z "$future" ] || lost "these have a time in the future, give them the right one in $to and in the volume $volume: $(echo "$future" | sort -u | tr '\n' ' ')"
+[ -z "$future" ] || lost "check the server's clock first (date). If it is right, these have a time in the future, give them the right one in $to and in the volume $volume: $(echo "$future" | sort -u | tr '\n' ' ')"
 for file in $files; do
 	[ -f "$to/$file" ] || lost "the copy of $file"
 done
