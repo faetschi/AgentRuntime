@@ -89,6 +89,10 @@ func TestAdminKeys(t *testing.T) {
 	if out := try(400, "/admin/new-key", "name", "team", "provider", aikeys.Anthropic, "secret", strings.Repeat(secret, 400)); !strings.Contains(out, "too long") {
 		t.Fatal(out)
 	}
+	// A key in the wrong field. The answer shows it, as it is what they typed; the logs, checked below, must not.
+	if status, out := v.post(ann, "/admin/new-key", "name", secret+"-X", "provider", aikeys.Anthropic, "secret", secret, "password", password); status != 400 {
+		t.Fatal(status, out)
+	}
 	// A key in the address is not taken.
 	try(400, "/admin/new-key?secret=in-the-address", "name", "team", "provider", aikeys.Anthropic, "secret", "")
 	if l, err := k.Store.List(); err != nil || len(l) != 0 {
