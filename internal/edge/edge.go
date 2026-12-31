@@ -107,13 +107,14 @@ func Run(ctx context.Context) error {
 		return err
 	}
 
+	api := &managerapi.Client{
+		BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
+		Token:   secret.Manager(),
+	}
 	e := newEdge(config{
 		secret: secret, host: host, idle: idle, store: db, front: "caddy",
 		company: settings, localOff: localOff, recheckEvery: 15 * time.Minute,
-		manager: &managerapi.Client{
-			BaseURL: cmp.Or(os.Getenv("AGENTRUNTIME_MANAGER_URL"), "http://manager:8081"),
-			Token:   secret.Manager(),
-		},
+		manager:  api,
 		keyStore: aikeys.Client{BaseURL: "http://" + managerapi.EgressAdminAlias + ":3129", Token: secret.KeyAdmin()},
 		backend: func(id string) string {
 			return fmt.Sprintf("http://%s:%d", managerapi.ContainerName(id), managerapi.InstancePort)
@@ -137,6 +138,7 @@ func Run(ctx context.Context) error {
 		e.findFront(background)
 		tick(background, time.Second, func() { e.findFront(background) })
 	}()
+	go askInstances(background, api, e.backend, askTransport)
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)

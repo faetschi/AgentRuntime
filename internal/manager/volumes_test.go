@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/moby/moby/api/types/volume"
 	"github.com/moby/moby/client"
 
+	"github.com/faetschi/agentruntime/internal/keys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
 )
 
@@ -584,6 +586,33 @@ func TestTakeOverOldVersion(t *testing.T) {
 			t.Errorf("removal %s: %q", state, got)
 		}
 		s.settled("removal", slices.Repeat([]string{"ar-v-it"}, map[string]int{"none": 0, "old": 1}[want])...)
+	}
+}
+
+// While one of these goes on, an instance that does not answer is no failure, and what was measured before is gone.
+func TestVolumeCallsAreNotedAsChanges(t *testing.T) {
+	for name, call := range map[string]func(*managerapi.Client) error{
+		"backup":  func(c *managerapi.Client) error { _, err := c.Backup(t.Context(), "it"); return err },
+		"restore": func(c *managerapi.Client) error { return c.Restore(t.Context(), "it", backupA) },
+		"removal": func(c *managerapi.Client) error { return c.RemoveVolume(t.Context(), "it", "ar-v-it--other") },
+	} {
+		s := newServer(t)
+		s.volumes["ar-v-it--other"] = "other"
+		m := s.manager()
+		m.secret = keys.Secret(strings.Repeat("s", 32))
+		must(t, m.discards.change("", "ar-v-it--other")) // so that there is one home
+		m.health.now = map[string]managerapi.Health{"it": {}}
+		noted := false
+		s.listed = func() {
+			m.health.mu.Lock()
+			defer m.health.mu.Unlock()
+			noted = m.health.changes[change{"it", false}].After(time.Now()) && len(m.health.now) == 0
+		}
+		api := httptest.NewServer(m.handler())
+		if err := call(&managerapi.Client{BaseURL: api.URL, Token: m.secret.Manager()}); err != nil || !noted {
+			t.Errorf("%s: noted %t, %v", name, noted, err)
+		}
+		api.Close()
 	}
 }
 

@@ -67,6 +67,8 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `POST /v1/instances/{id}/backup` | Stops, saves the whole home as `<id>-<UTC time>.tar.gz`, starts again if it was running. 503 `disk` when the disk is nearly full or gets there meanwhile, 503 `restore` like `ensure`. 400 when a path in the home is longer than 4,093 bytes: `tar` would save it but could not unpack it. |
 | `POST /v1/instances/{id}/restore` | Stops, fills a new volume and makes it the home. Removes the container. 503 `disk` like `backup`. An error means that nothing was changed. |
 | `DELETE /v1/instances/{id}/volumes/{name}` | Removes one of the instance's volumes for good, in the background. 400 if a container uses it. |
+| `GET /v1/health` | By ID, the running instances as measured last, see [Health](#health). Answers at once, asks neither Docker nor an instance. |
+| `POST /v1/instances/{id}/answer` `{"ok", "ms"}` | From `edge`: how the instance answered just now. Measures its memory. Waits for no other call. |
 | `GET /v1/limits` | `{"maxRunning", "diskFree", "diskTotal", "filesFree", "filesTotal"}`: bytes, and how many files the disk has room for. Both values of a pair are 0 when not known; btrfs has no number of files. |
 
 "Nearly full" is less than 5% free, at most 5 GB, or less than 5% of the files the disk has room for, at most 655,360 (one for each 8 KB of 5 GB). On XFS, which makes room for files out of free space, that total shrinks as the disk fills, but stays far above the level until the free space is below the other level too, or files have used up the share of the disk they may take (25% up to 1 TB).
@@ -92,6 +94,15 @@ XFS counts by project ID, and a new file gets its folder's. A file's owner may c
 **Scripts over a home.** Backup and restore run in a container `ar-h-…` with the same label, 4 GB of memory and 5 hours at most. They are stopped when the disk gets nearly full. What a backup had written when it was cut off (`*.tmp`) is deleted at once or when the manager starts.
 
 When a stopped instance starts and its image or settings changed, its container is recreated (volume kept). A running one is never replaced.
+
+### Health
+
+The manager is not on the instances' networks, so `edge` asks: `GET /` on port 8799 of every running instance, every 30 seconds, spread over that time, a new connection each, 10 seconds at most. An answer below 500 counts. It is no use of the instance: it starts nothing in it, is not in its log, and the idle stop does not see it. An exec would count as a program there. `edge` tells the manager, which then asks Docker for the start time and the memory. Nothing is restarted.
+
+- An instance does not answer if `checkedAt` is later than `answeredAt`, both of this run. Empty `checkedAt`: not known yet, up to 30 seconds after a start, and longer while it can't be asked. If `checkedAt` is more than about a minute old, nobody could ask: `edge` or its way to the instance is the trouble.
+- A stop, backup, restore, delete, removal of a volume or measurement with the programs held (`docker pause`) takes the instance out of the answer until it is asked again. During an `ensure` a missing answer counts only if this run has answered before.
+- `memory` is what the kernel counts for the container without its file cache (`inactive_file` and `active_file`; `docker stats` leaves out only the first). The kernel's own memory for files stays in. `memoryLimit` 0: not measured.
+- `outOfMemory` comes from Docker's `oom` events, so also when only a program in the instance was killed, not which one. Linux 7.0 often kills Pi Roam as well a few milliseconds later, and then the instance stops. It stays after a restart; compare it with `startedAt`. A manager that starts sees only what is left of Docker's last 256 events of any kind, so it may not know of an earlier one.
 
 ## What the manager puts into an instance
 
