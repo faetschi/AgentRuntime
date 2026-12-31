@@ -551,7 +551,7 @@ Pi Roam can't go back to an older version of its data. To undo an update, go bac
 
 Versions until 2026-12 keep an instance's data in a volume named exactly `ar-v-<id>` and don't know the ones with `--` in the name. If you go back to one of them, also do this, or the next update finds two volumes and keeps the instance closed:
 
-1. Right after the start command: `docker volume rm agentruntime_manager`. It holds the newer version's list of volumes to delete, which must not be used again later.
+1. Right after the start command: `docker volume rm agentruntime_manager`. It holds the newer version's list of volumes to delete, which must not be used again later. If you skip step 1, the next update can delete the work done in the older version.
 2. For each instance, after you restored its backup, opened it and checked its data, remove the volume of the newer version. The first command shows its name:
 
 ```bash
