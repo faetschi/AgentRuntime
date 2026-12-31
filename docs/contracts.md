@@ -214,6 +214,8 @@ On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name onl
 | `POST /_agentruntime/save` `{"name", "key": {"provider", "secret", "use"}, "replace"}` | Creates a key; 400 if the name exists. With `replace`, replaces it; 400 if it does not. |
 | `POST /_agentruntime/remove` `{"name", "inUse"}` | Deletes a key. `inUse` must name exactly the instances that use it, or it is 400 and nothing changes. They get `none`. |
 
+A change that `egress` refuses is 4xx. After 5xx or no clear answer it may have been made.
+
 ## Admin page
 
 On the portal host, under `/admin`, for platform admins (`users.admin`, set by command only). Anyone else, signed in or not, gets the same 404 as for an unknown page; the flag and "not disabled" are read on every request. The portal's rules apply: changes are `POST` with the portal's `Origin`, no scripts, `no-store`.
@@ -232,7 +234,7 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 
 The instance pages show each instance's disk use, limit and whether the server enforces it. They never wait for a measurement: `edge` shows the last one with its age, and starts a new one in the background if it is older than a minute.
 
-Creating or replacing a key needs the admin's own password, slowed down like a login, or for a company user a login at most 10 minutes old. `edge` hands the key to `egress` and keeps it nowhere. The audit log has `key create`, `key replace` and `key delete` with the name; the commands in `egress` are not in it.
+Creating or replacing a key needs the admin's own password, slowed down like a login, or for a company user a login at most 10 minutes old. `edge` hands the key to `egress` and keeps it nowhere. The audit log has `key create`, `key replace` and `key delete` with the name, and before each a `key try …`, so that a change whose answer got lost is not without an entry; the commands in `egress` are not in it.
 
 The keys page can release the assignment of an instance that no longer exists, and nothing else for it. Deleting on the page releases it too; if that fails the deletion still happens and says so. The command can't reach the key file and prints the command to run.
 

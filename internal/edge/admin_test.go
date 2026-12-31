@@ -657,6 +657,7 @@ func TestAuditInWords(t *testing.T) {
 		{"bob", "user passwd", "bob", "Bob B set a new password for Bob B"},
 		{"bob", "key assign team", "it", "Bob B gave IT the AI key team"},
 		{"bob", "key replace team", "", "Bob B replaced the AI key team"},
+		{"bob", "key try delete team", "", "Bob B tried to delete the AI key team"},
 		{"bob", "instance backup failed", "it", "Bob B could not back up IT"},
 		{"bob", "instance restart interrupted", "it", "Bob B was interrupted by a restart while trying to restart IT"},
 		{"bob", "instance restore it-1.tar.gz", "it", "Bob B restored IT from it-1.tar.gz"},

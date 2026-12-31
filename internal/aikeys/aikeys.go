@@ -90,8 +90,20 @@ func (s Store) read() (file, error) {
 
 var changing sync.Mutex // the admin page's assignments may arrive together
 
-// change reads, edits and writes the file, alone: the admin page (egress) and the command (another process) both do.
+// ErrFile is a failure of the file itself, and not a refusal of what was asked for.
+var ErrFile = errors.New("the AI key file can't be changed")
+
 func (s Store) change(edit func(*file) error) error {
+	var refused error
+	err := s.rewrite(func(f *file) error { refused = edit(f); return refused })
+	if err != nil && refused == nil {
+		return fmt.Errorf("%w: %w", ErrFile, err)
+	}
+	return err
+}
+
+// rewrite reads, edits and writes the file, alone: the admin page (egress) and the command (another process) both do.
+func (s Store) rewrite(edit func(*file) error) error {
 	changing.Lock()
 	defer changing.Unlock()
 	unlock, err := lockDir(s.Dir)
@@ -145,7 +157,7 @@ var validName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 
 // Set adds a key or replaces it for every instance that uses it.
 func (s Store) Set(name string, k Key) error {
-	if err := valid(name, k); err != nil {
+	if err := Valid(name, k); err != nil {
 		return err
 	}
 	return s.change(func(f *file) error { f.Keys[name] = k; return nil })
@@ -153,7 +165,7 @@ func (s Store) Set(name string, k Key) error {
 
 // Save is Set for someone who said which of the two they mean, so that nobody replaces a key by accident.
 func (s Store) Save(name string, k Key, replace bool) error {
-	if err := valid(name, k); err != nil {
+	if err := Valid(name, k); err != nil {
 		return err
 	}
 	return s.change(func(f *file) error {
@@ -167,8 +179,8 @@ func (s Store) Save(name string, k Key, replace bool) error {
 	})
 }
 
-// valid checks a key. Its errors never quote what was given: someone may type a key into the wrong field.
-func valid(name string, k Key) error {
+// Valid checks a new key. Its errors never quote what was given: someone may type a key into the wrong field.
+func Valid(name string, k Key) error {
 	if !validName.MatchString(name) || name == Default || name == None {
 		return errors.New("a key name has 1 to 40 of a-z 0-9 -, starts and ends with a letter or digit, and is not default or none")
 	}
@@ -196,7 +208,7 @@ func (s Store) Remove(name string, inUse ...string) error {
 			return fmt.Errorf("key %q is still used by %v, assign them another one first", name, users)
 		}
 		if !slices.Equal(users, slices.Sorted(slices.Values(inUse))) {
-			return fmt.Errorf("other instances use key %q by now, look again", name)
+			return errors.New("the instances that use it have changed, look again")
 		}
 		for _, instance := range users {
 			f.Instances[instance] = None

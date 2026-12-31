@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -79,6 +79,9 @@ func (c Client) Remove(ctx context.Context, name string, inUse []string) error {
 	return c.call(ctx, http.MethodPost, RemovePath, Removal{name, inUse}, &struct{}{})
 }
 
+// ErrNoAnswer means that nobody knows whether a change was made. People see it, so it names no address.
+var ErrNoAnswer = errors.New("the service that keeps the keys gave no clear answer. This may have been done, check the list")
+
 func (c Client) call(ctx context.Context, method, path string, in, out any) error {
 	var body bytes.Buffer
 	if in != nil {
@@ -91,17 +94,24 @@ func (c Client) call(ctx context.Context, method, path string, in, out any) erro
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
+	unclear := func(why any) error {
+		slog.Warn("no clear answer from egress", "path", path, "reason", why)
+		return ErrNoAnswer
+	}
 	res, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("egress: %w", err)
+		return unclear(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		var refusal struct{ Message string }
-		if json.NewDecoder(res.Body).Decode(&refusal) != nil || refusal.Message == "" {
-			return errors.New("egress: " + res.Status)
+		if res.StatusCode >= 500 || json.NewDecoder(res.Body).Decode(&refusal) != nil || refusal.Message == "" {
+			return unclear(res.Status)
 		}
 		return errors.New(refusal.Message)
 	}
-	return json.NewDecoder(res.Body).Decode(out)
+	if err := json.NewDecoder(res.Body).Decode(out); err != nil {
+		return unclear(err)
+	}
+	return nil
 }

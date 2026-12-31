@@ -303,7 +303,7 @@ var _ = template.Must(pages.Parse(`
 
 {{define "keys"}}{{template "head" "AI keys"}}{{template "admin" .}}
 {{template "heading" ((heading "AI keys" "A key pays for the AI. Each instance uses one, and a key can serve many instances. This page shows names only, never a real key.").Action "/admin/new-key" "Create a key")}}
-{{template "done" .Done}}
+{{template "done" .Done}}{{template "alert" .Error}}
 {{if .KeysDown}}<p class="error" role="alert">The AI keys can't be read right now. To see why, run this on the server: <code>docker logs agentruntime-egress</code></p>{{else}}
 <table>
 <thead><tr><th scope="col">Key</th><th scope="col">Provider</th><th scope="col">Used by</th></tr></thead>
@@ -314,7 +314,7 @@ var _ = template.Must(pages.Parse(`
 <td data-label="Used by"><div class="items">{{range .Instances}}{{if index $.Known .}}<a href="/admin/instances/{{.}}">{{index $.Known .}}</a> {{else}}<form method="post" action="/admin/keys" class="row"><span>{{.}} (no such instance)</span><input type="hidden" name="instance" value="{{.}}"><input type="hidden" name="key" value="default"><button class="quiet" aria-label="Release the key of {{.}}">Release</button></form>{{end}}{{else}}<span class="none">none</span>{{end}}</div></td>
 </tr>{{end}}</tbody>
 </table>
-{{template "sheet" (sheet "" "Assign a key")}}<p><strong>default</strong> gives an instance the shared key again. With <strong>none</strong>, it uses a plan of its own.</p>{{template "sheetBody"}}{{template "alert" .Error}}
+{{template "sheet" (sheet "" "Assign a key")}}<p><strong>default</strong> gives an instance the shared key again. With <strong>none</strong>, it uses a plan of its own.</p>{{template "sheetBody"}}
 {{if .Instances}}<form method="post" action="/admin/keys" class="row">
 <label>Instance <select name="instance">{{range .Instances}}<option value="{{.ID}}"{{if eq .ID ($.F.Get "instance")}} selected{{end}}>{{.Name}} ({{.ID}})</option>{{end}}</select></label>
 <label>Key <select name="key">{{template "keyoptions" (keyChoice .Listing.Keys "")}}</select></label>

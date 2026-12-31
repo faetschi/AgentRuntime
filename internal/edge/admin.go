@@ -56,7 +56,7 @@ var done = map[string]string{
 	"reopen":   "Key assigned. If the instance is running, stop it and open it again, so it shows the right models.",
 
 	"replaced":   "Key replaced. If you changed the provider or what it may use, stop its running instances and open them again.",
-	"keydeleted": "Key deleted. Instances that used it have no company key now.",
+	"keydeleted": "Key deleted. Instances that used it have no company key now. Assign another one, or let an admin of the instance add a plan in it. Then stop the running ones and open them again.",
 }
 
 // adminHandler serves /admin. Anyone but an enabled platform admin, checked on every request, sees an unknown page.
@@ -112,20 +112,28 @@ func (e *edge) adminHandler() http.Handler {
 	mux.HandleFunc("/", notFound)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var token string
-		if c, err := r.Cookie(portalCookie); err == nil {
-			token = c.Value
-		}
-		u, ok, err := e.store.PortalSession(token)
-		switch {
-		case err != nil:
-			fail(w, err)
-		case !ok || !u.Admin:
-			notFound(w, r)
-		default:
+		if u, ok := e.platformAdmin(w, r); ok {
 			mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), key{}, u)))
 		}
 	})
+}
+
+// platformAdmin is who sent the request, if they are a platform admin now, or ok false after answering.
+func (e *edge) platformAdmin(w http.ResponseWriter, r *http.Request) (u store.User, ok bool) {
+	var token string
+	if c, err := r.Cookie(portalCookie); err == nil {
+		token = c.Value
+	}
+	u, ok, err := e.store.PortalSession(token)
+	if err != nil {
+		fail(w, err)
+		return u, false
+	}
+	if !ok || !u.Admin {
+		notFound(w, r)
+		return u, false
+	}
+	return u, true
 }
 
 func notFound(w http.ResponseWriter, _ *http.Request) {

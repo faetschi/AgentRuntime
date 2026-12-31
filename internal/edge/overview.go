@@ -434,6 +434,9 @@ func inWords(action string) string {
 		if key, ok := strings.CutPrefix(action, "key "+verb+" "); ok {
 			return verb + "d the AI key " + key
 		}
+		if key, ok := strings.CutPrefix(action, "key try "+verb+" "); ok {
+			return "tried to " + verb + " the AI key " + key
+		}
 	}
 	if file, ok := strings.CutPrefix(action, "instance restore "); ok {
 		return "restored {i} from " + file
