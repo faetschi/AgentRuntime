@@ -457,6 +457,17 @@ func TestIntegration(t *testing.T) {
 	if on(m.edge, a) || on(m.egress, a) {
 		t.Error("repair attached a stopped instance")
 	}
+	// a manager that was cut off during a start leaves twice the CPUs
+	if err := m.limitCPUs(ctx, bn, 2*m.nanoCPUs); err != nil {
+		t.Fatal(err)
+	}
+	if h := inspect(bn).HostConfig; h.NanoCPUs != 2*m.nanoCPUs || h.Memory != m.memory || h.MemorySwap != m.memory || *h.PidsLimit != m.pids {
+		t.Errorf("only the CPU limit should change: %+v", h.Resources)
+	}
+	m.repair(ctx)
+	if h := inspect(bn).HostConfig; h.NanoCPUs != m.nanoCPUs {
+		t.Errorf("repair left %d CPUs", h.NanoCPUs)
+	}
 	if restarted := ensure(a); restarted.StartedAt == first.StartedAt || inspect(an).ID != id1 {
 		t.Errorf("restart: %+v", restarted)
 	}
