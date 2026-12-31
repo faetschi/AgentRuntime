@@ -8,12 +8,12 @@ import https from "node:https";
 const modules = "/opt/pi-roam/node_modules";
 const pi = `${modules}/@earendil-works/pi-roam`;
 const v1 = await import(`${pi}/dist/src/api/v1/index.js`);
-const sessions = await import(`${pi}/dist/plugins/sessions/contract.js`);
+export const sessions = await import(`${pi}/dist/plugins/sessions/contract.js`);
 const providers = await import(`${pi}/dist/plugins/providers/contract.js`);
 const catalog = await import(`${modules}/@earendil-works/pi-ai/dist/providers/opencode.models.js`);
 const chord = await import(`${modules}/@earendil-works/chord/dist/index.js`);
 const { WebSocket } = await import(`${modules}/ws/wrapper.mjs`);
-const ctx = v1.BACKGROUND_CONTEXT;
+export const ctx = v1.BACKGROUND_CONTEXT;
 
 export const DOMAIN = "agentruntime.localhost";
 export const PASSWORD = "correct horse battery";

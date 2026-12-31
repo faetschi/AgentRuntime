@@ -3,9 +3,9 @@
 # networks and firewall rules are its own. Everything AgentRuntime makes lives inside it.
 #   test/linux/run.sh                        everything on HEAD, then clean up
 #   test/linux/run.sh -v <commit> up setup   that version, only these steps; the server stays
-# Steps: up copy integration e2e setup isolation perms nftables restart kill disk logs down
+# Steps: up copy integration e2e setup isolation perms nftables restart kill backup disk logs down
 # AR_CPUS: the server's CPUs, 12 by default; Docker refuses more than the machine has.
-# disk runs in a second server of its own, <server>-disk, which it removes again.
+# disk runs in a second server of its own, <server>-disk, which it removes again. backup restores on one, <server>-new.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1 # Git Bash would rewrite the paths inside the server
 cd "$(dirname "$0")/../.."
@@ -117,6 +117,28 @@ disk() (
 	exit $ok
 )
 
+# The nightly backup, a power cut in the middle of it, and everything restored on an empty server.
+backup() (
+	old=$server
+	ok=0
+	inside backup rules || ok=1
+	inside backup cut || ok=1
+	reboot_server power-cut
+	inside backup saved || ok=1
+	server=$old-new
+	volume=$server-data
+	trap down EXIT
+	down
+	up
+	docker exec "$server" mkdir -p /var/backups
+	docker exec "$old" tar -cf - -C /var/backups agentruntime | docker exec -i "$server" tar -xpf - -C /var/backups
+	docker stop -t 120 "$old" >/dev/null
+	inside backup restored || ok=1
+	[ $ok = 0 ] || logs
+	docker start "$old" >/dev/null
+	exit $ok
+)
+
 # What to read after a failure. Not the instances' logs: they show a sign-in link.
 logs() {
 	docker exec "$server" sh -c 'df -h /var/lib/docker; df -i /var/lib/docker; docker ps -a
@@ -131,7 +153,7 @@ down() {
 
 steps=("$@")
 if [ ${#steps[@]} = 0 ]; then
-	steps=(up integration e2e setup isolation perms restart kill nftables disk down)
+	steps=(up integration e2e setup isolation perms restart kill nftables disk backup down)
 	trap down EXIT
 fi
 failed=0
@@ -139,7 +161,7 @@ for step in "${steps[@]}"; do
 	echo "=== $step"
 	case $step in
 	up | down | restart | nftables | copy | harness | logs) "$step" ;;
-	disk) disk || failed=1 ;;
+	disk | backup) "$step" || failed=1 ;;
 	integration | e2e) inside gotests "$step" || failed=1 ;;
 	*) inside "$step" || failed=1 ;;
 	esac
