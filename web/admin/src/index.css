@@ -1,0 +1,122 @@
+@import "tailwindcss" source(".");
+
+/* The names are shadcn/ui's, so its components work as they come. The colours are AgentRuntime's: anthracite frame,
+   light grey housing, and lamps for what is on. Colour other than blue always means a state, and a state has a word. */
+:root {
+	color-scheme: light dark;
+	--background: #eef0f0;
+	--foreground: #1f272b;
+	--card: #fdfefe;
+	--popover: #fdfefe;
+	--primary: #00567f;
+	--primary-foreground: #fff;
+	--link: #00567f;
+	--secondary: #edf0f1;
+	--accent: #e4e9ea;
+	--muted-foreground: #505c62;
+	--border: #dfe4e5;
+	--track: #cbd2d4;
+	--input: #7a878c;
+	--ring: #00567f;
+	--ok: #1a7a43;
+	--warn: #8a5000;
+	--destructive: #a8261c;
+	--sidebar: #293133;
+	--sidebar-accent: #3f4b4e;
+	--shadow: #1f272b14;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--background: #1b1f21;
+		--foreground: #e6eaeb;
+		--card: #242a2d;
+		--popover: #2a3135;
+		--primary: #1d6c97;
+		--link: #86c5ea;
+		--secondary: #30383b;
+		--accent: #3a4448;
+		--muted-foreground: #a9b5ba;
+		--border: #333b3f;
+		--track: #3e484c;
+		--input: #7f8d93;
+		--ring: #86c5ea;
+		--ok: #4cc57f;
+		--warn: #eeb04e;
+		--destructive: #ff9588;
+		--sidebar: #14181a;
+		--sidebar-accent: #2f383b;
+		--shadow: #0006;
+	}
+}
+
+@theme inline {
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-popover: var(--popover);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-link: var(--link);
+	--color-secondary: var(--secondary);
+	--color-accent: var(--accent);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-border: var(--border);
+	--color-track: var(--track);
+	--color-input: var(--input);
+	--color-ring: var(--ring);
+	--color-ok: var(--ok);
+	--color-warn: var(--warn);
+	--color-destructive: var(--destructive);
+	--color-sidebar: var(--sidebar);
+	--color-sidebar-accent: var(--sidebar-accent);
+	--font-sans: "Segoe UI", system-ui, sans-serif;
+	--font-heading: Bahnschrift, "DIN Alternate", "DIN 2014", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
+	--text-sm: 0.875rem;
+	--text-base: 0.9375rem;
+	--shadow-float: 0 0 0 1px var(--border), 0 2px 4px var(--shadow), 0 12px 32px var(--shadow);
+}
+
+@layer base {
+	* {
+		border-color: var(--border);
+	}
+	body {
+		background: var(--background);
+		color: var(--foreground);
+		font-size: 0.9375rem;
+		overflow-wrap: anywhere;
+	}
+	#root {
+		isolation: isolate; /* what floats is above it */
+	}
+	button:not(:disabled),
+	[role="option"],
+	[role="menuitem"] {
+		cursor: pointer;
+	}
+	:focus-visible {
+		outline: 2px solid var(--ring);
+		outline-offset: 2px;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		*,
+		::before,
+		::after {
+			transition-duration: 0s !important;
+			animation-iteration-count: 1 !important;
+		}
+	}
+}
+
+/* How everything that floats appears and goes. */
+@utility pop {
+	transition:
+		opacity 120ms,
+		scale 120ms;
+	transform-origin: var(--transform-origin);
+	&[data-starting-style],
+	&[data-ending-style] {
+		opacity: 0;
+		scale: 0.97;
+	}
+}

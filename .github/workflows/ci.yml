@@ -39,6 +39,15 @@ jobs:
       # TestIoctlRules tries all 2^32 commands, too slow with -race; the integration job runs it without.
       - name: go test -race
         run: go test -race -gcflags=golang.org/x/crypto/...=-race=false -skip '^TestIoctlRules$' ./...
+      # The same Chrome as on the runner: nothing is downloaded for it.
+      - name: admin pages
+        working-directory: web/admin
+        run: |
+          npm ci
+          npm run build
+          npm test
+          npm audit --omit=dev
+          cd ../.. && CHROME_TEST=1 go test -count=1 -run '^TestPageInChrome$' -v ./internal/edge
       - name: bridge plugin
         working-directory: plugins/bridge
         run: node --test "test/*.test.ts"

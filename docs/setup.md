@@ -944,7 +944,16 @@ go test -tags integration ./internal/manager/               # needs Docker
 go test -tags e2e -count=1 -timeout 40m -v ./test/e2e       # whole system, about 9 minutes
 ```
 
-They need Go (Ubuntu 24.04's `golang-go` fetches the right version itself). The last two refuse to run while AgentRuntime is running on the same machine, so run them one after the other. **Never run them on a server that already holds data.** GitHub Actions runs them on every pull request, and `test/linux/run.sh` every night (`.github/workflows`).
+The page of an instance is a React app in `web/admin`. `deploy/Dockerfile` builds it, so a server needs no Node. `go build` and `go test` work without it too; the page is then drawn by the server. To work on it, with Node 24 or newer:
+
+```bash
+cd web/admin && npm ci && npm run build && npm test                          # types, files for the binary, quick tests
+CHROME_TEST=1 go test -count=1 -run TestPageInChrome -v ./internal/edge      # the page in a real Chrome; SHOTS=<folder> also takes pictures
+```
+
+New packages must be two weeks old, and none may run install scripts (`web/admin/.npmrc`).
+
+The Go tests need Go (Ubuntu 24.04's `golang-go` fetches the right version itself). The integration and e2e tests refuse to run while AgentRuntime is running on the same machine, so run them one after the other. **Never run them on a server that already holds data.** GitHub Actions runs them on every pull request, and `test/linux/run.sh` every night (`.github/workflows`).
 
 ## Remove everything
 

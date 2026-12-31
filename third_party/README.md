@@ -22,6 +22,22 @@ Commit Mono, in Maui's `fonts.ts`, is under `OFL.txt` with these copyright lines
 
 "Caddy" is a registered trademark of Stack Holdings GmbH. The licences above give no right to use a project's name or logo for your own product.
 
+## The admin pages in the browser
+
+| What | Version | Licence | Modified? |
+|---|---|---|---|
+| [shadcn/ui](https://github.com/shadcn-ui/ui), the components for Base UI (`base-nova`), copied into `web/admin/src/components/ui` | registry of 2026-12-31 | [MIT](shadcn/LICENSE) | Yes: only the parts we use, our colours and sizes, no animation package. `meter.tsx` is its progress bar as a meter |
+
+These npm packages end up in the script that `edge` serves, all from [the lock file](../web/admin/package-lock.json):
+
+| Licence | Packages |
+|---|---|
+| MIT | `react`, `react-dom`, `scheduler`, `use-sync-external-store`, `@base-ui/react`, `@base-ui/utils`, `@floating-ui/*`, `reselect`, `@babel/runtime`, `clsx`, `tailwind-merge` |
+| ISC | `lucide-react` (icons; some come from Feather, MIT) |
+| Apache-2.0 | `class-variance-authority` |
+
+The style sheet is made by Tailwind CSS (MIT) and holds its base styles. The other packages in the lock file only build or test. `lightningcss` (MPL-2.0) is among them, and nothing of it is in the result.
+
 ## Data
 
 | File | From | Licence | What we changed |
@@ -36,7 +52,7 @@ We found no licence stated for Bifrost's own list at `getbifrost.ai/datasheet`, 
 |---|---|---|
 | Alpine 3 | Our control image; also under Caddy | Mixed: among others BusyBox and apk-tools (GPL-2.0), the CA certificates (MPL-2.0 and MIT), musl (MIT). The Caddy image also has curl (curl licence), libidn2 and libunistring (GPL or LGPL) |
 | Debian bookworm (`node:26-bookworm-slim`) | Instance image | Mixed, per package in `/usr/share/doc/*/copyright`, much of it GPL and LGPL. We add, among others, git (GPL-2.0), the GNU compiler and make (GPL), Python (PSF), OpenSSH (BSD), GitHub CLI and ripgrep (MIT) |
-| Node.js 26 | Instance image | MIT, with bundled parts listed in `/usr/local/LICENSE` |
+| Node.js 26 | Instance image; building the admin pages | MIT, with bundled parts listed in `/usr/local/LICENSE` |
 | Go 1.27 | Building; the toolchain is also copied into the instance image | BSD-3-Clause (`/usr/local/go/LICENSE` and `PATENTS`) |
 
 GPL and LGPL ask whoever passes on an image to provide, or offer, the source of those programs. MPL-2.0 asks to say where the source of its files is. These are separate programs next to ours, so they don't change the licence of our code.

@@ -231,7 +231,7 @@ A change that `egress` refuses is 4xx. After 5xx or no clear answer it may have 
 
 ## Admin page
 
-On the portal host, under `/admin`, for platform admins (`users.admin`, set by command only). Anyone else, signed in or not, gets the same 404 as for an unknown page; the flag and "not disabled" are read on every request. The portal's rules apply: changes are `POST` with the portal's `Origin`, no scripts, `no-store`.
+On the portal host, under `/admin`, for platform admins (`users.admin`, set by command only). Anyone else, signed in or not, gets the same 404 as for an unknown page; the flag and "not disabled" are read on every request. The portal's rules apply: changes are `POST` with the portal's `Origin`, no scripts, `no-store`. The page of an instance is the exception, see below.
 
 | Page (`GET`) | Changes (`POST`) |
 |---|---|
@@ -244,6 +244,13 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 | `/admin/keys` | `/admin/keys` (assign) |
 | `/admin/new-key`, `/admin/keys/{name}/replace`, `…/delete` (confirm) | the same address |
 | `/admin/audit?person=&instance=&page=` | |
+
+**Pages in the browser.** `/admin/instances/{id}` is built from `web/admin` into the binary (`internal/edge/app/dist`). A binary built without those files draws the page on the server, as it does for a deleted instance. Only this page's policy has `script-src 'self'` and `connect-src 'self'`; inline scripts, inline style tags and other servers stay forbidden. The files are at `/_agentruntime/app/`, without login, as they hold no data.
+
+| JSON for that page | |
+|---|---|
+| `GET /admin/api/instances/{id}` | All it shows: `jsonInstance` in `internal/edge/api.go`. Times are RFC 3339. Never a key, only names |
+| `POST /admin/api/instances/{id}/…` | The changes in the table above, and the two confirmed ones, by the same handlers. They take the same forms, with the same `Origin` check, and answer `{"done"}`, `{"error"}` or `{"ask": [warnings]}`: not done, send it again with `confirm=yes` |
 
 The instance pages show each instance's disk use, limit and whether the server enforces it. They never wait for a measurement: `edge` shows the last one with its age, and starts a new one in the background if it is older than a minute.
 
