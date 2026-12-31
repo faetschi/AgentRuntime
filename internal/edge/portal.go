@@ -70,7 +70,7 @@ func render(w http.ResponseWriter, status int, name string, data any) {
 
 func fail(w http.ResponseWriter, err error) {
 	slog.Error("portal", "error", err)
-	render(w, http.StatusServiceUnavailable, "error", "Something went wrong. Try again in a moment.")
+	render(w, http.StatusServiceUnavailable, "error", tryAgain)
 }
 
 func (e *edge) portalHandler() http.Handler {
@@ -177,6 +177,43 @@ func (e *edge) startSession(w http.ResponseWriter, r *http.Request, u store.User
 	return e.store.NewSession(u.ID)
 }
 
+const tryAgain = "Something went wrong. Try again in a moment."
+
+// checkPassword checks a local user's password, slowed down the same wherever it is asked for. message is empty if it
+// is right; otherwise it says why not, with the status to answer.
+func (e *edge) checkPassword(w http.ResponseWriter, r *http.Request, name, password string) (u store.User, status int, message string) {
+	const busy = "Too many logins from your network at once. Try again in a moment."
+	// One client never gets all the password checks at once, so it can't keep the others waiting behind it.
+	release, ok := e.clients.acquire(r.Context(), clientAddress(r))
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		return u, http.StatusTooManyRequests, busy
+	}
+	defer release()
+	if wait := e.throttle.attempt(name); wait > 0 {
+		seconds := strconv.Itoa(int(math.Ceil(wait.Seconds())))
+		w.Header().Set("Retry-After", seconds)
+		return u, http.StatusTooManyRequests, "Too many attempts. Try again in " + seconds + " seconds."
+	}
+	select {
+	case e.hashing <- struct{}{}:
+	case <-r.Context().Done():
+		return u, http.StatusTooManyRequests, busy // nobody reads it
+	}
+	u, ok, err := e.store.Login(name, password)
+	<-e.hashing
+	if err != nil {
+		slog.Error("checking a password", "error", err)
+		return u, http.StatusServiceUnavailable, tryAgain
+	}
+	if !ok {
+		slog.Info("login failed")
+		return u, http.StatusUnauthorized, "Wrong user name or password."
+	}
+	e.throttle.reset(name)
+	return u, http.StatusOK, ""
+}
+
 func (e *edge) login(w http.ResponseWriter, r *http.Request) {
 	if e.localOff {
 		e.loginPage(w, http.StatusForbidden, "Logging in with a password is turned off.")
@@ -186,37 +223,11 @@ func (e *edge) login(w http.ResponseWriter, r *http.Request) {
 	if len(name) > 64 {
 		name = name[:64]
 	}
-	// One client never gets all the password checks at once, so it can't keep the others waiting behind it.
-	release, ok := e.clients.acquire(r.Context(), clientAddress(r))
-	if !ok {
-		w.Header().Set("Retry-After", "5")
-		e.loginPage(w, http.StatusTooManyRequests, "Too many logins from your network at once. Try again in a moment.")
+	u, status, message := e.checkPassword(w, r, name, password)
+	if message != "" {
+		e.loginPage(w, status, message)
 		return
 	}
-	defer release()
-	if wait := e.throttle.attempt(name); wait > 0 {
-		seconds := strconv.Itoa(int(math.Ceil(wait.Seconds())))
-		w.Header().Set("Retry-After", seconds)
-		e.loginPage(w, http.StatusTooManyRequests, "Too many attempts. Try again in "+seconds+" seconds.")
-		return
-	}
-	select {
-	case e.hashing <- struct{}{}:
-	case <-r.Context().Done():
-		return
-	}
-	u, ok, err := e.store.Login(name, password)
-	<-e.hashing
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	if !ok {
-		slog.Info("login failed")
-		e.loginPage(w, http.StatusUnauthorized, "Wrong user name or password.")
-		return
-	}
-	e.throttle.reset(name)
 	token, err := e.startSession(w, r, u)
 	if err == nil {
 		err = e.store.Audit(u.Name, "login", "")

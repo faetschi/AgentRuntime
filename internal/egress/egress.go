@@ -61,6 +61,10 @@ type egress struct {
 
 	namesMu sync.Mutex
 	names   map[netip.Addr]name
+
+	toGateway http.RoundTripper
+	budgetsMu sync.Mutex
+	budgets   map[string]budgetAnswer // by virtual key
 }
 
 type name struct {
@@ -73,6 +77,7 @@ func newEgress(secret keys.Secret, aiKeys aikeys.Store, upstreamOverride string,
 		secret: secret, keys: aiKeys, idle: tunnelIdle,
 		lookup: lookup, reverse: net.DefaultResolver.LookupAddr,
 		dial: publicDialer(lookup, dial), raw: dial, names: map[netip.Addr]name{},
+		toGateway: transport(dial), budgets: map[string]budgetAnswer{},
 		parent:   func(*http.Request) (*url.URL, error) { return nil, nil },
 		tunnels:  limit.Counter{Max: maxTunnels},
 		requests: limit.Counter{Max: maxRequests},
@@ -407,7 +412,7 @@ func (e *egress) isContainer(ctx context.Context, instance string, addr netip.Ad
 }
 
 func (e *egress) ai() http.Handler {
-	openCode, direct, private := e.transport(e.aiDial, nil), e.transport(e.dial, nil), http.RoundTripper(transport(e.raw))
+	openCode, direct := e.transport(e.aiDial, nil), e.transport(e.dial, nil)
 	gateway, err := url.Parse(gatewayURL)
 	if err != nil {
 		panic(err)
@@ -482,7 +487,7 @@ func (e *egress) ai() http.Handler {
 		case aikeys.Anthropic:
 			upstream, tr = anthropic, direct
 		case aikeys.Gateway:
-			upstream, tr = gateway, private
+			upstream, tr = gateway, e.toGateway
 		}
 		log = log.With("key", name, "host", upstream.Host)
 		forward := &httputil.ReverseProxy{

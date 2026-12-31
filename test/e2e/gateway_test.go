@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/faetschi/agentruntime/internal/aikeys"
+	"github.com/faetschi/agentruntime/internal/keys"
 )
 
 const (
@@ -132,6 +135,31 @@ func testGateway(t *testing.T, ada *person) {
 			cost[l.Model] += l.Cost
 		}
 		return cost["claude-sonnet-4-6"] > 0 && cost["gpt-5.4"] > 0 && cost["gemini-2.5-pro"] > 0 && cost["local-model"] == 0
+	})
+	// What the admin page gets, asked the way edge does. poor-gateway has not been used yet.
+	secret, err := docker("", "exec", "agentruntime-edge", "printenv", "AGENTRUNTIME_SECRET")
+	if err != nil {
+		t.Fatal("no secret in edge")
+	}
+	eventually(t, 60*time.Second, "the key's budget shows what was spent", func() bool {
+		out, err := docker("", "exec", "agentruntime-edge", "sh", "-c", `wget -T 10 -qO- --header "Authorization: Bearer $1" http://egress-admin:3129/_agentruntime/keys`, "sh", keys.Secret(secret).KeyAdmin())
+		if err != nil {
+			t.Fatal(out)
+		}
+		var list aikeys.Listing
+		if err := json.Unmarshal([]byte(out), &list); err != nil {
+			t.Fatal(err)
+		}
+		budgets := map[string]aikeys.Budget{}
+		for _, k := range list.Keys {
+			if k.Budget != nil {
+				budgets[k.Name] = *k.Budget
+			}
+		}
+		used, poor := budgets["team-gateway"], budgets["poor-gateway"]
+		now := time.Now().UTC()
+		next := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+		return used.Limit == 100 && used.Spent > 0 && used.Spent < 1 && used.Period == "1M" && used.Resets == next && poor.Limit == 0.0005 && poor.Spent == 0
 	})
 	if out, _ := docker("", "exec", "agentruntime-gateway", "sh", "-c", "grep -l -a -F 'Run the check command' /app/data/*"); out != "" {
 		t.Error("a prompt is stored:", out)
