@@ -125,6 +125,17 @@ func (u Usage) Unmeasured() bool {
 	return u.Home.Used < 0 && u.Home.Limit > 0 || u.Tmp.Used < 0 && u.Tmp.Limit > 0
 }
 
+// Health is how a running instance does. The zero value means not measured yet.
+type Health struct {
+	CheckedAt   string `json:"checkedAt,omitempty"`  // RFC 3339, when it was last asked
+	AnsweredAt  string `json:"answeredAt,omitempty"` // when Pi Roam last answered
+	AnswerMS    int64  `json:"answerMs"`             // how long that answer took
+	Memory      int64  `json:"memory"`               // bytes in use, without the page cache Linux can free
+	MemoryLimit int64  `json:"memoryLimit"`
+	StartedAt   string `json:"startedAt,omitempty"`
+	OutOfMemory string `json:"outOfMemory,omitempty"` // when memory last ran out and something was killed, if known
+}
+
 // Error codes.
 const (
 	CodeCapacity = "capacity" // too many running instances
@@ -193,6 +204,11 @@ func (c *Client) Usage(ctx context.Context, ids ...string) (map[string]Usage, er
 // other calls it takes the instance's turn.
 func (c *Client) UsageStill(ctx context.Context, id string) (Usage, error) {
 	return call[Usage](ctx, c, http.MethodPost, "/v1/instances/"+id+"/usage", nil)
+}
+
+// Health returns how the running instances do, by ID, as measured last. It answers at once.
+func (c *Client) Health(ctx context.Context) (map[string]Health, error) {
+	return call[map[string]Health](ctx, c, http.MethodGet, "/v1/health", nil)
 }
 
 // Remove deletes the instance's container, network and temporary files. Its data stays.
