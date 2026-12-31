@@ -80,7 +80,7 @@ func cleanup() {
 const caFile = "../../deploy/ca/e2e-test.pem"
 
 // companyCA puts a certificate authority of its own where an administrator would, and returns the settings with which
-// the fake AI uses a certificate from it. Its key is thrown away.
+// the fake AI and Keycloak use a certificate from it. Its key is thrown away.
 func companyCA() string {
 	must := func(err error) {
 		if err != nil {
@@ -98,7 +98,7 @@ func companyCA() string {
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	must(err)
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), DNSNames: []string{"fakeai"}, NotBefore: ca.NotBefore, NotAfter: ca.NotAfter}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), DNSNames: []string{"fakeai", "keycloak"}, NotBefore: ca.NotBefore, NotAfter: ca.NotAfter}
 	cert, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, caKey)
 	must(err)
 	secret, err := x509.MarshalPKCS8PrivateKey(key)
@@ -165,7 +165,7 @@ func TestMain(m *testing.M) {
 		code = m.Run()
 	}
 	if code != 0 {
-		out, _ := compose("logs", "--tail", "60", "edge", "manager", "egress", "gateway")
+		out, _ := compose("logs", "--tail", "60", "edge", "manager", "egress", "gateway", "keycloak")
 		fmt.Println(out)
 	}
 	if os.Getenv("E2E_KEEP") == "" {
@@ -207,7 +207,12 @@ type person struct {
 
 var tlsConfig = &tls.Config{InsecureSkipVerify: true} // Caddy's own authority
 
-func dial(ctx context.Context, _, _ string) (net.Conn, error) {
+// Every name leads to this machine: Caddy and Keycloak differ in the port.
+func dial(ctx context.Context, _, address string) (net.Conn, error) {
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
 	return (&net.Dialer{}).DialContext(ctx, "tcp", "127.0.0.1:"+port)
 }
 
@@ -742,4 +747,5 @@ func TestStack(t *testing.T) {
 			t.Error("a disabled user still sees the list")
 		}
 	})
+	t.Run("company login", func(t *testing.T) { testCompanyLogin(t, pi) })
 }

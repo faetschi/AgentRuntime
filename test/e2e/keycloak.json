@@ -1,0 +1,43 @@
+{
+	"realm": "company",
+	"enabled": true,
+	"clients": [
+		{
+			"clientId": "agentruntime",
+			"secret": "e2e-only-client-secret",
+			"publicClient": false,
+			"standardFlowEnabled": true,
+			"redirectUris": ["https://agentruntime.localhost:8443/oidc/callback"]
+		}
+	],
+	"users": [
+		{
+			"username": "bob",
+			"firstName": "Bob",
+			"lastName": "Company",
+			"email": "bob@company.test",
+			"enabled": true,
+			"credentials": [{ "type": "password", "value": "correct horse battery" }],
+			"realmRoles": ["default-roles-company"]
+		},
+		{
+			"id": "6f0c1d1e-5a55-4c3b-9d0a-0e2e0e2e0e2e",
+			"username": "eve",
+			"firstName": "Eve",
+			"lastName": "Company",
+			"email": "eve@company.test",
+			"enabled": true,
+			"credentials": [{ "type": "password", "value": "correct horse battery" }],
+			"realmRoles": ["default-roles-company"]
+		},
+		{
+			"username": "tess",
+			"firstName": "Tess",
+			"lastName": "Company",
+			"email": "tess@company.test",
+			"enabled": true,
+			"credentials": [{ "type": "password", "value": "correct horse battery" }],
+			"realmRoles": ["default-roles-company"]
+		}
+	]
+}
