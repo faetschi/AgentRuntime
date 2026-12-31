@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
+	"github.com/faetschi/agentruntime/internal/managerapi"
 	"github.com/faetschi/agentruntime/internal/store"
 )
 
@@ -405,6 +406,7 @@ func TestAdminEscaping(t *testing.T) {
 func TestOverviewNotices(t *testing.T) {
 	v := setup(t)
 	ann := v.boss()
+	v.manager.set(func() { v.manager.limits = roomNow })
 	shows := func(all bool, texts ...string) {
 		t.Helper()
 		page := v.view(ann, "/admin", 200)
@@ -430,10 +432,41 @@ func TestOverviewNotices(t *testing.T) {
 	failed(8 * 24 * time.Hour)
 	shows(true)
 	failed(time.Hour)
-	shows(false, "The last action failed on 1 instance", "IT: backup, 1 h ago")
+	shows(false, "1 action failed", "IT: backup, 1 h ago")
+	// A stop that works says nothing about the backup. The next backup does.
 	v.done(ann, "/admin/instances/it/stop")
 	v.settled()
+	shows(false, "IT: backup, 1 h ago")
+	if page := v.view(ann, "/admin/instances/it", 200); !strings.Contains(page, "The last backup started here failed, 1 h ago") {
+		t.Error("the instance's page does not say what failed", page)
+	}
+	v.done(ann, "/admin/instances/it/backup")
+	v.settled()
 	shows(true)
+
+	// A deletion that failed leads back to where it can be tried again.
+	v.manager.set(func() { v.manager.err = errors.New("no answer") })
+	v.done(ann, "/admin/instances/legal/delete", "confirm", "legal")
+	v.settled()
+	v.manager.set(func() { v.manager.err = nil })
+	shows(false, `<a href="/admin/instances/legal">legal: delete, just now</a>`)
+	if page := v.view(ann, "/admin/instances/legal", 200); !strings.Contains(page, "The last delete started here failed") {
+		t.Error("the deleted instance's page does not say what failed", page)
+	}
+	v.done(ann, "/admin/instances/legal/delete", "confirm", "legal")
+	v.settled()
+	shows(true)
+
+	v.manager.set(func() { v.manager.limits = managerapi.Limits{} })
+	shows(false, "It is not known how full the server&#39;s disk is")
+	v.manager.set(func() { v.manager.limits = roomNow })
+
+	v.manager.set(func() { v.manager.running["other"], v.manager.max, v.manager.lacks = "x", 1, managerapi.CodeDisk })
+	v.must(v.db.SetKeepRunning("it", true))
+	shows(false, "1 instance is stopped, but set to keep running")
+	v.must(v.db.SetKeepRunning("it", false))
+	v.manager.set(func() { clear(v.manager.running); v.manager.max = 0 })
+	shows(true, "0 of 7 places taken")
 
 	v.manager.set(func() {
 		for n := range 7 { // as many as may run
@@ -445,12 +478,41 @@ func TestOverviewNotices(t *testing.T) {
 	shows(false, "All 7 places")
 	v.manager.set(func() { v.manager.err = errors.New("no answer") })
 	shows(false, "does not answer", "docker logs agentruntime-manager")
+	if strings.Contains(v.view(ann, "/admin", 200), "places taken") {
+		t.Error("says how many places are taken, which nobody knows")
+	}
 	v.manager.set(func() { v.manager.err = nil; clear(v.manager.running) })
 	keys := v.e.keyStore.(*fakeKeys)
 	keys.mu.Lock()
 	keys.err = errors.New("no answer")
 	keys.mu.Unlock()
 	shows(false, "The AI keys can&#39;t be read right now")
+}
+
+// Nobody is said to be able to log in whose way to log in is turned off.
+func TestLoginTurnedOff(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	carl, _, err := v.db.CompanyLogin(store.Identity{Issuer: "x", Subject: "carl", Names: []string{"carl"}}, false)
+	v.must(err)
+	for _, c := range []struct {
+		off  bool
+		name string
+	}{{false, "bob"}, {true, "bob"}, {true, carl.Name}} { // there is no company login here
+		v.e.localOff = c.off
+		off := c.off || c.name != "bob"
+		if page := v.view(ann, "/admin/people/"+c.name, 200); strings.Contains(page, "<small>can log in") == off || strings.Contains(page, "login is turned off") != off {
+			t.Error(c, page)
+		}
+		if page := v.view(ann, "/admin/people?q="+c.name, 200); strings.Contains(page, "They can log in") == off || strings.Contains(page, "Login turned off") != off {
+			t.Error(c, page)
+		}
+		_, notice, _ := strings.Cut(v.view(ann, "/admin", 200), "in no instance yet")
+		notice, _, _ = strings.Cut(notice, "</li>")
+		if strings.Contains(notice, personHref(c.name)) == off {
+			t.Error(c, notice)
+		}
+	}
 }
 
 func TestAuditInWords(t *testing.T) {
@@ -476,6 +538,17 @@ func TestAuditInWords(t *testing.T) {
 		}
 		if got != c[3] {
 			t.Errorf("%q, want %q", got, c[3])
+		}
+	}
+	// People may have names that read like the system.
+	users = []store.User{{Name: "edge", Display: "AgentRuntime"}}
+	for action, want := range map[string]piece{
+		"stop idle":       {Text: "AgentRuntime", Tag: "system"},
+		"login":           {Text: "AgentRuntime", Href: "/admin/people/edge"},
+		"instance create": {Text: "edge"}, // it could be either
+	} {
+		if got := tell([]store.Entry{{Actor: "edge", Action: action}}, users, nil)[0].Who; got != want {
+			t.Errorf("%s: %v, want %v", action, got, want)
 		}
 	}
 }

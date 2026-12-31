@@ -22,18 +22,21 @@ import (
 
 // What the admin overview shows: what needs the admin, what runs, and the audit log in sentences.
 
-// failedFor is how long the overview names an instance whose last action failed.
+// failedFor is how long the admin pages name an action that failed.
 const failedFor = 7 * 24 * time.Hour
 
 // piece is a part of a sentence, a link if it has an address.
-type piece struct{ Text, Href string }
+type piece struct {
+	Text, Href string
+	Tag        string // tells AgentRuntime and the command line from a person who has such a name
+}
 
 // notice is something the admin should know. Level is "bad" when something does not work, "warn" when it soon may
 // not, and "hint" when something waits for them.
 type notice struct {
 	Level, Title, Text string
 	Run                string // a command on the server that says more
-	Links              []piece
+	Links, More        []piece
 }
 
 func count(n int, one, many string) string {
@@ -43,13 +46,19 @@ func count(n int, one, many string) string {
 	return strconv.Itoa(n) + " " + many
 }
 
-// some shortens a long list of links; the rest is one link to where they all are.
-func some(links []piece, all string) []piece {
-	const most = 6
-	if len(links) <= most {
-		return links
+// failedJobs are the recent actions that failed and can be tried again: deleting for an instance that was deleted, and
+// everything else for one that is there.
+func (e *edge) failedJobs(names map[string]string) ([]store.Job, error) {
+	jobs, err := e.store.FailedJobs(time.Now().Add(-failedFor))
+	return slices.DeleteFunc(jobs, func(j store.Job) bool { return (names[j.Instance] == "") != (j.Action == "delete") }), err
+}
+
+// loginOff reports whether the way this person logs in is turned off for everyone.
+func (e *edge) loginOff(u store.User) bool {
+	if u.Company {
+		return e.sso == nil
 	}
-	return append(slices.Clone(links[:most]), piece{fmt.Sprintf("%d more", len(links)-most), all})
+	return e.localOff
 }
 
 func instanceHref(id string) string { return "/admin/instances/" + url.PathEscape(id) }
@@ -67,7 +76,9 @@ func (a *admin) overview() {
 	memberships, err3 := a.store.Memberships()
 	latest, err4 := a.store.AuditEntries("", "", 0, 12)
 	unfinished, err5 := a.store.UnfinishedJobs()
-	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
+	names := instanceNames(instances)
+	failures, err6 := a.failedJobs(names)
+	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
 		fail(a.w, err)
 		return
 	}
@@ -88,10 +99,10 @@ func (a *admin) overview() {
 	})
 	wg.Wait()
 
-	names := instanceNames(instances)
-	link := func(id string) piece { return piece{cmp.Or(names[id], id), instanceHref(id)} }
+	link := func(id string) piece { return piece{Text: cmp.Or(names[id], id), Href: instanceHref(id)} }
 	doing := jobTexts(unfinished)
 	var running, busy []place
+	var down []piece // though they should run
 	unknown := 0
 	for _, i := range byName(instances) {
 		if states[i.ID] == unknownState {
@@ -102,18 +113,25 @@ func (a *admin) overview() {
 			running = append(running, p)
 		case p.Job != "":
 			busy = append(busy, p)
+		case i.KeepRunning && states[i.ID] == managerapi.Stopped:
+			down = append(down, link(i.ID))
 		}
 	}
 
 	var notices []notice
 	add := func(level, title, text string, links ...piece) {
-		notices = append(notices, notice{Level: level, Title: title, Text: text, Links: some(links, "/admin/instances")})
+		most := min(len(links), 6)
+		notices = append(notices, notice{Level: level, Title: title, Text: text, Links: links[:most], More: links[most:]})
 	}
 	if limitErr != nil || unknown > 0 {
 		add("bad", "The part that runs the instances does not answer", "Instances can't be opened, stopped or backed up until it does. To see why, run this on the server:")
 		notices[len(notices)-1].Run = "docker logs " + managerapi.ManagerContainer
 	}
 	disk := data(nil)
+	if limitErr == nil && limits.DiskTotal == 0 {
+		add("warn", "It is not known how full the server's disk is", "So nobody is warned before it is full, and instances over their disk limit are not stopped. Look at it on the server:")
+		notices[len(notices)-1].Run = "df -h"
+	}
 	if limits.DiskTotal > 0 {
 		disk = data{"Free": limits.DiskFree >> 30, "Total": limits.DiskTotal >> 30,
 			"Bar": size{Percent: int(100 - limits.DiskFree*100/limits.DiskTotal), Over: diskLow(limits)}}
@@ -135,19 +153,18 @@ func (a *admin) overview() {
 		}
 	}
 	var failed []piece
-	for _, i := range instances {
-		jobs, err := a.store.Jobs(i.ID)
-		if err != nil {
-			fail(a.w, err)
-			return
-		}
-		if len(jobs) > 0 && jobs[0].State == store.JobFailed && since(jobs[0].At) < failedFor {
-			p := link(i.ID)
-			failed = append(failed, piece{p.Text + ": " + jobs[0].Action + ", " + ago(jobs[0].At), p.Href})
-		}
+	for _, j := range failures {
+		p := link(j.Instance)
+		p.Text += ": " + j.Action + ", " + ago(j.At)
+		failed = append(failed, p)
 	}
 	if len(failed) > 0 {
-		add("bad", "The last action failed on "+count(len(failed), "instance", "instances"), "The instance's page says why, and lets you try again.", failed...)
+		add("bad", count(len(failed), "action", "actions")+" failed", "The instance's page says why, and lets you try again. This goes away when it works there, or after 7 days.", failed...)
+	}
+	if len(down) > 0 {
+		add("warn", count(len(down), "instance is", "instances are")+" stopped, but set to keep running",
+			"AgentRuntime keeps trying to start them. If that goes on, for example because the disk is low or all places are taken, this says why, on the server:", down...)
+		notices[len(notices)-1].Run = "docker logs " + managerapi.EdgeContainer
 	}
 	switch withDefault := len(instances) - assigned(listing, names); {
 	case keyErr != nil:
@@ -155,19 +172,24 @@ func (a *admin) overview() {
 		notices[len(notices)-1].Run = "docker logs " + managerapi.EgressContainer
 	case listing.DefaultProvider == "" && withDefault > 0:
 		add("warn", "No default AI key is set, and "+count(withDefault, "instance uses it", "instances use it"),
-			"There is no AI in them until you give them another key, or set a default one on the server.", piece{"AI keys", "/admin/keys"})
+			"There is no AI in them until you give them another key, or set a default one on the server.", piece{Text: "AI keys", Href: "/admin/keys"})
 	}
 	sizes, at := a.sizes(nil) // what there is: looking at this page measures nothing
 	var over []piece
 	for _, i := range instances {
 		if v, is := sizes[i.ID].Over(); is {
 			p := link(i.ID)
-			over = append(over, piece{p.Text + ": " + overLimit(v).holds(), p.Href})
+			p.Text += ": " + overLimit(v).holds()
+			over = append(over, p)
 		}
 	}
 	if len(over) > 0 {
+		text := "Its members can delete files they don't need. If the server's disk runs low, such an instance is stopped and does not start."
+		if diskLow(limits) {
+			text = "While the server's disk is low, such an instance is stopped and does not start. Make room on the server first: then its members can open it and delete files."
+		}
 		add("warn", count(len(over), "instance holds", "instances hold")+" more than the disk limit",
-			"Measured "+ago(at.UTC().Format(time.RFC3339))+". While the server's disk is low, such an instance is stopped and does not start. Its members can delete files they don't need.", over...)
+			"Measured "+ago(at.UTC().Format(time.RFC3339))+". "+text, over...)
 	}
 	if limitErr == nil && len(running) >= limits.MaxRunning {
 		add("warn", fmt.Sprintf("All %d places for running instances are taken", limits.MaxRunning),
@@ -175,13 +197,12 @@ func (a *admin) overview() {
 	}
 	var waiting []piece
 	for _, u := range users {
-		if !u.Disabled && !u.Admin && !slices.ContainsFunc(memberships, func(m store.Membership) bool { return m.User == u.Name }) {
-			waiting = append(waiting, piece{u.Display, personHref(u.Name)})
+		if !u.Disabled && !u.Admin && !a.loginOff(u) && !slices.ContainsFunc(memberships, func(m store.Membership) bool { return m.User == u.Name }) {
+			waiting = append(waiting, piece{Text: u.Display, Href: personHref(u.Name)})
 		}
 	}
 	if len(waiting) > 0 {
-		notices = append(notices, notice{Level: "hint", Title: count(len(waiting), "person is", "people are") + " in no instance yet",
-			Text: "They can log in, but see nothing until you add them to one.", Links: some(waiting, "/admin/people")})
+		add("hint", count(len(waiting), "person is", "people are")+" in no instance yet", "They can log in, but see nothing until you add them to one.", waiting...)
 	}
 	order := []string{"bad", "warn", "hint"}
 	slices.SortStableFunc(notices, func(a, b notice) int { return slices.Index(order, a.Level) - slices.Index(order, b.Level) })
@@ -197,7 +218,11 @@ func (a *admin) overview() {
 	if limitErr == nil {
 		limit = strconv.Itoa(limits.MaxRunning)
 	}
-	a.page(http.StatusOK, "overview", data{"People": len(users), "Disabled": disabled, "Instances": len(instances), "Unknown": unknown,
+	places := 0 // as many as there are, when it is known how many are taken
+	if limitErr == nil && unknown == 0 {
+		places = limits.MaxRunning
+	}
+	a.page(http.StatusOK, "overview", data{"Places": places, "People": len(users), "Disabled": disabled, "Instances": len(instances), "Unknown": unknown,
 		"Running": running, "Free": max(limits.MaxRunning-len(running), 0), "Limit": limit, "Busy": busy,
 		"Notices": notices, "Problems": problems, "Disk": disk, "Log": tell(latest, users, instances), "Idle": a.idleText()})
 }
@@ -359,7 +384,7 @@ func tell(entries []store.Entry, users []store.User, instances []store.Instance)
 	for n, e := range entries {
 		person := func(name string) piece {
 			if display, ok := people[name]; ok {
-				return piece{display, personHref(name)}
+				return piece{Text: display, Href: personHref(name)}
 			}
 			return piece{Text: name}
 		}
@@ -370,7 +395,7 @@ func tell(entries []store.Entry, users []store.User, instances []store.Instance)
 		}
 		about["{u}"], about["{i}"] = person(user), piece{Text: instance}
 		if name, ok := places[instance]; ok {
-			about["{i}"] = piece{name, instanceHref(instance)}
+			about["{i}"] = piece{Text: name, Href: instanceHref(instance)}
 		}
 		var what []piece
 		text := inWords(e.Action)
@@ -381,11 +406,15 @@ func tell(entries []store.Entry, users []store.User, instances []store.Instance)
 		}
 		what = append(what, piece{Text: text[at:]})
 		who := person(e.Actor)
-		switch e.Actor {
-		case "edge":
-			who.Text = "AgentRuntime"
-		case "command line":
-			who.Text = "Someone on the server"
+		// A person may have the user name edge. Then it is not always known who it was.
+		_, taken := people["edge"]
+		switch {
+		case e.Actor == "command line":
+			who = piece{Text: "Someone on the server", Tag: "command"}
+		case e.Actor == "edge" && (!taken || e.Action == "start" || strings.HasPrefix(e.Action, "stop ") || e.Action == "sessions ended by provider"):
+			who = piece{Text: "AgentRuntime", Tag: "system"}
+		case e.Actor == "edge" && (e.Action == "instance create" || e.Action == "member add admin=true"):
+			who = piece{Text: "edge"}
 		}
 		lines[n] = line{e, ago(e.At), who, what}
 		lines[n].At = when(e.At)

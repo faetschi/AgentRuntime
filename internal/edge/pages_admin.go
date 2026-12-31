@@ -22,10 +22,12 @@ var _ = template.Must(pages.Parse(`
 
 {{define "done"}}{{with .}}<p class="done" role="status">{{.}}</p>{{end}}{{end}}
 {{define "err"}}{{with .}}<p class="error">{{.}}</p>{{end}}{{end}}
+{{define "alert"}}{{with .}}<p class="error" role="alert">{{.}}</p>{{end}}{{end}}
+{{define "failed"}}{{range .}}<div class="error"><strong>The last {{.Action}} started here failed, {{.Ago}}.</strong> {{.Message}}</div>{{end}}{{end}}
 {{define "errs"}}{{range $at, $message := .}}<p class="error" role="alert"><strong>That did not work.</strong> {{$message}} <a href="#{{$at}}">Go to the form</a></p>{{end}}{{end}}
 {{define "warnings"}}{{with .}}<div class="warn" role="alert"><strong>Careful:</strong>{{range .}}<p>{{.}}</p>{{end}}</div>{{end}}{{end}}
 {{define "bar"}}<svg class="bar{{if .Over}} over{{end}}" aria-hidden="true"><rect width="{{.Percent}}%" height="100%"/></svg>{{end}}
-{{define "piece"}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}
+{{define "piece"}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{with .Tag}} <span class="tag">{{.}}</span>{{end}}{{end}}{{end}}
 {{define "what"}}{{range .}}{{template "piece" .}}{{end}}{{end}}
 {{define "roles"}}<option value="member">member</option><option value="admin">instance admin</option>{{end}}
 
@@ -41,18 +43,20 @@ var _ = template.Must(pages.Parse(`
 <div>
 <section class="plate">
 {{if .Problems}}<h2>Needs your attention</h2>{{else}}<h2 class="state running">Everything is all right</h2>
-<p>The parts of AgentRuntime answer, the disk has room, and no recent action failed.</p>{{end}}
+<p>The parts of AgentRuntime answer, the disk has room, and no recent action started on these pages failed.</p>{{end}}
 {{with .Notices}}<ul class="notices">{{range .}}
 <li class="{{.Level}}"><strong>{{.Title}}</strong><p>{{.Text}}{{with .Run}} <code>{{.}}</code>{{end}}</p>
-{{with .Links}}<p class="links">{{range .}}{{template "piece" .}} {{end}}</p>{{end}}</li>{{end}}
+{{with .Links}}<p class="links">{{range .}}{{template "piece" .}} {{end}}</p>{{end}}
+{{with .More}}<details><summary>{{len .}} more</summary><p class="links">{{range .}}{{template "piece" .}} {{end}}</p></details>{{end}}</li>{{end}}
 </ul>{{end}}
 </section>
 
 {{if .Instances}}<section class="plate">
 <h2>Running now</h2>
 {{if .Busy}}<p class="links">{{range .Busy}}<a href="/admin/instances/{{.ID}}"><span class="state busy">{{.Job}}: {{.Name}}</span></a> {{end}}</p>{{end}}
-{{if or .Running .Free}}<p class="sockets" aria-hidden="true">{{range .Running}}<i class="lit"></i>{{end}}{{range .Free}}<i></i>{{end}}</p>
-<p class="hint">{{len .Running}} of {{.Limit}} places taken. An instance takes one while it runs. It starts when someone opens it, and stops by itself after {{.Idle}} without use.</p>{{end}}
+{{if .Unknown}}<p>Which instances run is not known right now.</p>{{end}}
+{{if .Places}}<p class="sockets" aria-hidden="true">{{range .Running}}<i class="lit"></i>{{end}}{{range .Free}}<i></i>{{end}}</p>
+<p class="hint">{{len .Running}} of {{.Places}} places taken. An instance takes one while it runs. It starts when someone opens it, and stops by itself after {{.Idle}} without use.</p>{{end}}
 {{with .Running}}<ul class="board">{{range .}}
 <li><a href="/admin/instances/{{.ID}}">{{.Name}}</a><small>{{if .Job}}<span class="state busy">{{.Job}}</span>{{else if .KeepRunning}}kept running{{else}}{{.ID}}{{end}}</small></li>{{end}}
 </ul>{{end}}
@@ -81,8 +85,8 @@ var _ = template.Must(pages.Parse(`
 <h2>What the words mean</h2>
 <dl class="words">
 <div><dt>Instance</dt><dd>A workspace for a team or one person, where people and AI agents work together. Its members share everything in it. Other instances can't see it.</dd></div>
-<div><dt>Running and stopped</dt><dd>A running instance uses memory on the server. It stops by itself after {{.Idle}} without use, and starts when a member opens it, in about 20 seconds. Files and chats stay.</dd></div>
-<div><dt>Keep running</dt><dd>The instance no longer stops by itself, and starts again after a crash. Turn it on only if something in it must work around the clock: it always takes a place.</dd></div>
+<div><dt>Running and stopped</dt><dd>A running instance uses memory on the server. It stops by itself after {{.Idle}} without use, and starts when a member opens it, which takes a moment. Files and chats stay.</dd></div>
+<div><dt>Keep running</dt><dd>The instance also runs when nobody uses it, and starts again after a crash. Only while the server's disk is low and the instance is over its disk limit does it stop. Turn it on only if something in it must work around the clock: it always takes a place.</dd></div>
 <div><dt>AI key</dt><dd>What pays for the AI. <strong>default</strong> is the company's shared key. A <strong>named key</strong> is for some teams. <strong>none</strong> means no company key: the instance uses a plan of its own.</dd></div>
 <div><dt>Member, instance admin, platform admin</dt><dd>A member can open the instance. An instance admin can also change its settings, such as an own AI plan. A platform admin sees these admin pages.</dd></div>
 <div><dt>Disable and delete</dt><dd>A disabled person can't log in, and can be enabled again. A deleted instance is gone from here, but its files and backups stay on the server.</dd></div>
@@ -91,7 +95,7 @@ var _ = template.Must(pages.Parse(`
 
 {{define "people"}}{{template "head" "People"}}{{template "admin" .}}
 <div class="title"><h1>People</h1> <a class="button" href="/admin/new-person">Create a local user</a></div>
-<p class="lead">Everyone who can log in. People with a company account appear by themselves after their first login.</p>
+<p class="lead">Everyone with an account here. People with a company account appear by themselves after their first login.</p>
 {{template "done" .Done}}
 <form method="get" action="/admin/people" role="search" class="row">
 <label>Search by name <input type="search" name="q" value="{{.Q}}"></label><button class="quiet">Search</button>{{if .Q}} <a href="/admin/people">Show everyone</a>{{end}}
@@ -115,7 +119,7 @@ var _ = template.Must(pages.Parse(`
 <p class="lead">For someone without a company account. They log in with this user name and password. Afterwards, add them to an instance: until then they see nothing.</p>
 {{if .LocalOff}}<p class="warn">Password login is turned off, so a local user can't log in.</p>{{end}}
 <form method="post" action="/admin/people" class="narrow">
-{{template "err" .Error}}
+{{template "alert" .Error}}
 <label>User name <input name="name" value="{{.F.Get "name"}}" required maxlength="64" autocapitalize="none" autocomplete="off" aria-describedby="name-help"></label>
 <p class="hint" id="name-help">Letters without accents, digits and . _ @ + - only. It can't be changed later.</p>
 <label>Display name (optional) <input name="display" value="{{.F.Get "display"}}" maxlength="80" autocomplete="off"></label>
@@ -130,7 +134,7 @@ var _ = template.Must(pages.Parse(`
 <p class="lead">User name <strong>{{.P.Name}}</strong></p>
 {{template "done" .Done}}{{template "errs" .Err}}
 <dl class="facts">
-<div><dt>State</dt><dd><span class="state {{if .P.Disabled}}disabled{{else}}enabled{{end}}">{{if .P.Disabled}}Disabled{{else}}Enabled{{end}}</span><small>{{if .P.Disabled}}can't log in{{else}}can log in{{end}}</small></dd></div>
+<div><dt>State</dt><dd><span class="state {{if or .P.Disabled .LoginOff}}disabled{{else}}enabled{{end}}">{{if .P.Disabled}}Disabled{{else}}Enabled{{end}}</span><small>{{if .P.Disabled}}can't log in{{else if .LoginOff}}can't log in: {{if .P.Company}}company{{else}}password{{end}} login is turned off{{else}}can log in{{end}}</small></dd></div>
 <div><dt>Login</dt><dd>{{if .P.Company}}Company<small>with the company account</small>{{else}}Local<small>with a password set here</small>{{end}}</dd></div>
 <div><dt>Instances</dt><dd>{{len .P.In}}</dd></div>
 <div><dt>Platform admin</dt><dd>{{if .P.Admin}}Yes<small>sees these admin pages</small>{{else}}No{{end}}</dd></div>
@@ -146,7 +150,7 @@ var _ = template.Must(pages.Parse(`
 <td data-label="Role">{{if .Admin}}instance admin{{else}}member{{end}}</td>
 <td class="act"><a class="danger" href="/admin/instances/{{.Instance}}/members/{{.User}}/remove?from=person" aria-label="Remove from {{index $.Names .Instance}}">Remove…</a></td>
 </tr>{{end}}</tbody>
-</table>{{else}}<p class="empty"><strong>In no instance yet.</strong> {{.P.Display}} sees an empty page after logging in.</p>{{end}}
+</table>{{else}}<p class="empty"><strong>In no instance yet.</strong> There is nothing here that {{.P.Display}} can open.</p>{{end}}
 {{template "err" (index .Err "add")}}
 {{if .Others}}<form method="post" action="/admin/people/{{.P.Name}}/instances" class="row">
 <label>Add to instance <select name="instance">{{range .Others}}<option value="{{.ID}}">{{.Name}} ({{.ID}})</option>{{end}}</select></label>
@@ -157,7 +161,7 @@ var _ = template.Must(pages.Parse(`
 </section>
 
 {{if not .P.Company}}<section class="sheet" id="password">
-<div><h2>New password</h2><p>{{if .P.Admin}}So that a stolen browser session can't take over an admin, this is done on the server.{{else}}They are logged out at once and need the new password to come back.{{end}}</p></div>
+<div><h2>New password</h2><p>{{if .P.Admin}}So that a stolen browser session can't take over an admin, this is done on the server.{{else}}They are logged out at once and need the new password to come back.{{if .LoginOff}} Password login is turned off, so they can't log in with it now.{{end}}{{end}}</p></div>
 <div>{{template "err" (index .Err "password")}}
 {{if .P.Admin}}<p>A platform admin's password is set by command only: <code>agentruntime user passwd {{.P.Name}}</code></p>{{else}}
 <form method="post" action="/admin/people/{{.P.Name}}/password" class="narrow">
@@ -175,7 +179,7 @@ var _ = template.Must(pages.Parse(`
 <section class="sheet{{if not .P.Disabled}} grave{{end}}" id="state">
 <div><h2>Access</h2></div>
 <div>{{template "err" (index .Err "state")}}
-{{if .P.Disabled}}<p>{{.P.Display}} can't log in. Once enabled, they can open the instances above again.</p>
+{{if .P.Disabled}}<p>{{.P.Display}} can't log in. {{if .LoginOff}}Also once enabled, until {{if .P.Company}}company{{else}}password{{end}} login is turned on.{{else}}Once enabled, they can open the instances above again.{{end}}</p>
 {{if .P.Admin}}<p>A disabled platform admin is enabled by command only: <code>agentruntime user enable {{.P.Name}}</code></p>
 {{else}}<form method="post" action="/admin/people/{{.P.Name}}/enable"><button class="quiet">Enable</button></form>{{end}}
 {{else if .Self}}<p>This is you. You can't disable yourself.</p>
@@ -192,7 +196,7 @@ var _ = template.Must(pages.Parse(`
 {{template "warnings" .Warnings}}
 <dl class="after">
 <div><dt>Ends</dt><dd>{{.P.Display}} is logged out at once and can't log in.</dd></div>
-<div><dt>Restarts</dt><dd>Their running instances restart, so nothing they left running goes on. Others there are back after about 20 seconds, but running agent tasks are interrupted.</dd></div>
+<div><dt>Restarts</dt><dd>Their running instances restart, so nothing they left running goes on. Others there are back after a moment, but running agent tasks are interrupted.</dd></div>
 <div><dt>Stays</dt><dd>Their files, chats and memberships. You can enable them again{{if .P.Admin}} by command{{end}}.</dd></div>
 </dl>
 <label class="check"><input type="checkbox" name="no-restart" value="1"> Don't restart. What they left running then goes on.</label>
@@ -207,7 +211,7 @@ var _ = template.Must(pages.Parse(`
 <input type="hidden" name="from" value="{{.From}}">
 <dl class="after">
 <div><dt>Ends</dt><dd>{{.User}} can't open this instance any more.</dd></div>
-<div><dt>Restarts</dt><dd>The instance restarts if it is running, so nothing they left running goes on. The others are back after about 20 seconds, but running agent tasks are interrupted.</dd></div>
+<div><dt>Restarts</dt><dd>The instance restarts if it is running, so nothing they left running goes on. The others are back after a moment, but running agent tasks are interrupted.</dd></div>
 <div><dt>Stays</dt><dd>All files and chats in the instance, also theirs. You can add them again.</dd></div>
 </dl>
 <label class="check"><input type="checkbox" name="no-restart" value="1"> Don't restart, for someone who just changes teams. What they left running then goes on.</label>
@@ -249,7 +253,7 @@ var _ = template.Must(pages.Parse(`
 <h1>Create an instance</h1>
 <p class="lead">A new, empty workspace. Afterwards, add its members on its page. It uses the default AI key until you change that.</p>
 <form method="post" action="/admin/instances" class="narrow">
-{{template "err" .Error}}
+{{template "alert" .Error}}
 <label>ID <input name="id" value="{{.F.Get "id"}}" required maxlength="30" autocapitalize="none" autocomplete="off" aria-describedby="id-help"></label>
 <p class="hint" id="id-help">Short, such as legal: a-z, 0-9 and -, at most 30. It becomes part of the address and can't be changed.</p>
 <label>Name (optional) <input name="name" value="{{.F.Get "name"}}" maxlength="80" autocomplete="off" aria-describedby="shown-help"></label>
@@ -275,7 +279,7 @@ var _ = template.Must(pages.Parse(`
 <h1>{{.I.Name}}</h1>
 <p class="lead">ID <strong>{{.I.ID}}</strong>, address <span class="address">{{.I.ID}}.{{.Host}}</span></p>
 {{template "done" .Done}}{{template "errs" .Err}}{{template "working" .}}
-{{if and .Jobs (not .Busy)}}{{with index .Jobs 0}}{{if eq .State "failed"}}<div class="error"><strong>The last {{.Action}} failed, {{.Ago}}.</strong> {{.Message}}</div>{{end}}{{end}}{{end}}
+{{template "failed" .Failed}}
 <dl class="facts">
 <div><dt>State</dt><dd>{{if .I.Job}}<span class="state busy">{{.I.Job}}</span>{{else}}{{template "state" .I.State}}<small>{{if .I.KeepRunning}}keep running is on{{else if eq .I.State "running"}}stops after {{.Idle}} without use{{else if eq .I.State "stopped"}}starts when a member opens it{{else}}the server does not answer{{end}}</small>{{end}}</dd></div>
 <div><dt>Members</dt><dd><a href="#member">{{len .I.Members}}</a></dd></div>
@@ -323,7 +327,7 @@ var _ = template.Must(pages.Parse(`
 <div><dt>Files and chats</dt><dd>{{.I.Disk.Home.Text}}{{with .I.Disk.Limit}} of {{.}}{{end}}</dd>{{if .I.Disk.Limit}}<dd aria-hidden="true">{{template "bar" .I.Disk.Home}}</dd>{{end}}</div>
 {{if .I.Disk.Tmp.Text}}<div><dt>Temporary files (/tmp)</dt><dd>{{.I.Disk.Tmp.Text}}{{with .I.Disk.Limit}} of {{.}}{{end}}</dd>{{if .I.Disk.Limit}}<dd aria-hidden="true">{{template "bar" .I.Disk.Tmp}}</dd>{{end}}</div>{{end}}
 </dl>
-{{with .I.Disk.Enforced}}<p class="hint">The limit is {{.}}. {{if eq . "not enforced"}}Writing more works, but if the server's disk runs low, an instance over its limit is stopped.{{else}}Writing more fails.{{end}} To make room, its members delete files in it.</p>{{end}}</div>
+{{with .I.Disk.Enforced}}<p class="hint">The limit is {{.}}. {{if eq . "not enforced"}}Writing more works, but if the server's disk runs low, an instance over its limit is stopped.{{else}}Writing more fails.{{end}} To make room, its members delete files in it. If it does not start because the server's disk is low, make room on the server first.</p>{{end}}</div>
 </section>
 
 <section class="sheet" id="job">
@@ -335,7 +339,7 @@ var _ = template.Must(pages.Parse(`
 <div><dt><form method="post" action="/admin/instances/{{.I.ID}}/backup"><button class="quiet">Back up now</button></form></dt>
 <dd>Stops the instance while it saves all its files, then starts it again if it was running. The backup stays on this server until you copy it away.</dd></div>
 <div><dt><form method="post" action="/admin/instances/{{.I.ID}}/keep-running"><input type="hidden" name="on" value="{{if .I.KeepRunning}}off{{else}}on{{end}}"><button class="quiet">Turn keep running {{if .I.KeepRunning}}off{{else}}on{{end}}</button></form></dt>
-<dd>{{if .I.KeepRunning}}It is on: the instance never stops by itself, starts again after a stop or crash, and always takes one of the places for running instances.{{else}}It is off: the instance stops after {{.Idle}} without use. Turned on, it always runs, for work around the clock, and always takes one of the places for running instances.{{end}}</dd></div>
+<dd>{{if .I.KeepRunning}}It is on: the instance also runs when nobody uses it, starts again after a stop or crash, and always takes one of the places for running instances. Only while the server's disk is low and it is over its disk limit is it stopped.{{else}}It is off: the instance stops after {{.Idle}} without use. Turned on, it also runs when nobody uses it, for work around the clock, and always takes one of the places for running instances.{{end}}</dd></div>
 </dl>
 <p class="hint">To restore a backup, run this on the server with the backup's file name. It replaces what is in the instance now.<br><code>docker exec -it agentruntime-edge agentruntime instance restore {{.I.ID}} &lt;file&gt;</code></p></div>
 </section>
@@ -360,7 +364,7 @@ var _ = template.Must(pages.Parse(`
 {{define "deleted"}}{{template "head" "Deleted"}}{{template "admin" .}}
 <p class="crumb"><a href="/admin/instances">Instances</a></p>
 <h1>The instance “{{.ID}}” was deleted</h1>
-{{template "done" .Done}}{{template "working" .}}
+{{template "done" .Done}}{{template "working" .}}{{template "failed" .Failed}}
 <p>Its data and backups are still on the server.</p>
 {{if not .Busy}}<p>If its container is still there, <a href="/admin/instances/{{.ID}}/delete">delete it again</a>.</p>{{end}}
 {{template "jobs" .}}{{end}}
@@ -369,7 +373,7 @@ var _ = template.Must(pages.Parse(`
 <p class="crumb"><a href="/admin/instances">Instances</a> <a href="/admin/instances/{{.ID}}">{{.ID}}</a></p>
 <h1>Delete the instance “{{.ID}}”?</h1>
 <form method="post" action="/admin/instances/{{.ID}}/delete" class="plate narrow">
-{{template "err" .Error}}
+{{template "alert" .Error}}
 <dl class="after">
 <div><dt>Ends</dt><dd>The instance, its list of members, its AI key assignment and its container are removed. Whatever runs in it stops.</dd></div>
 <div><dt>Stays</dt><dd>Its data, in the Docker volume <code>ar-v-{{.ID}}</code>, and its backups. To get at them again, create an instance with the same ID.</dd></div>
@@ -394,7 +398,7 @@ var _ = template.Must(pages.Parse(`
 </table>
 <section class="sheet">
 <div><h2>Assign a key</h2><p><strong>default</strong> gives an instance the shared key again. With <strong>none</strong>, it uses a plan of its own.</p></div>
-<div>{{template "err" .Error}}
+<div>{{template "alert" .Error}}
 {{if .Instances}}<form method="post" action="/admin/keys" class="row">
 <label>Instance <select name="instance">{{range .Instances}}<option value="{{.ID}}"{{if eq .ID ($.F.Get "instance")}} selected{{end}}>{{.Name}} ({{.ID}})</option>{{end}}</select></label>
 <label>Key <select name="key"><option value="default">default</option><option value="none">none (own plan)</option>

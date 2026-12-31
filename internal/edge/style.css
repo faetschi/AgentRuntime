@@ -39,6 +39,10 @@
 * { box-sizing: border-box; }
 html { scroll-padding-top: 1rem; }
 body { margin: 0; background: var(--ground); color: var(--ink); font: .9375rem/1.5 "Segoe UI", system-ui, sans-serif; overflow-wrap: break-word; }
+/* A name may be 80 characters without a space. */
+h1, .name, .items, .links, .board, .latest, .lead, .facts, .crumb, .me, .warn, .error, a.button, [data-label="AI key"], [data-label=What], [data-label=Result], [data-label=By], [data-label=Key] { overflow-wrap: anywhere; }
+@media (min-width: 40.01rem) { td.name, td:has(> .items), td[data-label="AI key"] { min-width: 6.5rem; } }
+@media (min-width: 72rem) { td[data-label="AI key"] { min-width: 8.5rem; } }
 h1, h2, p, ul, ol, dl, dd { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
 h1 { font: 600 1.875rem/1.2 var(--din); }
@@ -95,6 +99,7 @@ form.narrow > label:first-child { margin-top: 0; }
 .done { border-color: var(--on); }
 .error { border-color: var(--bad); }
 .warn, .working { border-color: var(--warn); }
+main > p:not([class]) { margin-top: 1rem; }
 .lead { margin-top: .4rem; color: var(--soft); max-width: 44rem; }
 .lead strong { color: var(--ink); }
 .hint { margin-top: .75rem; color: var(--soft); font-size: .8125rem; max-width: 44rem; }
@@ -154,6 +159,7 @@ main { padding: 1.75rem 2.25rem 4rem; max-width: 80rem; min-width: 0; }
 .notices .hint::before { color: var(--link); }
 .notices p { color: var(--soft); max-width: 44rem; }
 .links, .items { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem 1rem; }
+summary { color: var(--link); cursor: pointer; }
 .sockets { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .9rem; }
 .sockets i { width: .95rem; height: .95rem; border: 2px solid var(--edge); border-radius: 50%; }
 .sockets .lit { background: var(--on); border-color: var(--on); }
@@ -210,7 +216,6 @@ tbody:not(:has(.group)) tr:last-child td { border-bottom: 0; }
 .sheet td { vertical-align: middle; }
 td .bar { max-width: 9rem; }
 td[data-label=When], td[data-label=Limit] { white-space: nowrap; }
-@media (min-width: 72rem) { td[data-label="AI key"] { white-space: nowrap; } }
 td[data-label=Recorded] { font: .8125rem/1.6 Consolas, ui-monospace, monospace; color: var(--soft); }
 .pages { display: flex; gap: 1.25rem; margin-top: 1rem; }
 

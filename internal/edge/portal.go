@@ -60,7 +60,7 @@ var pages = template.Must(template.New("").Parse(`
 <h1>Hello, {{.User}}</h1>
 {{if .Instances}}<p class="lead">These are your instances. An instance is a workspace where you and AI agents work together. Files and chats stay when it stops.</p>{{end}}
 <ul>{{range .Instances}}
-<li><div><strong>{{.Name}}</strong>{{template "state" .State}}<small>{{if eq .State "running"}}Opens at once{{else if eq .State "stopped"}}Starts when you open it, in about 20 seconds{{else}}Try to open it, or come back in a moment{{end}}</small></div>
+<li><div><strong>{{.Name}}</strong>{{template "state" .State}}<small>{{if eq .State "running"}}Opens at once{{else if eq .State "stopped"}}Starts when you open it, which takes a moment{{else}}Try to open it, or come back in a moment{{end}}</small></div>
 <form method="post" action="/open/{{.ID}}"><button aria-label="Open {{.Name}}">Open</button></form></li>{{else}}
 <li class="empty"><div><strong>You have no instances yet</strong>An instance is a workspace where you and AI agents work together. Ask your administrator to add you to one, then reload this page.</div></li>{{end}}
 </ul>{{end}}
@@ -72,7 +72,7 @@ var pages = template.Must(template.New("").Parse(`
 <p class="brand">{{template "brand"}}</p>
 <h1>Starting the instance…</h1>
 <p role="status"><span class="state busy">Starting</span></p>
-<p>This usually takes 20 seconds, and longer after an update. This page goes on by itself.</p>{{end}}
+<p>This usually takes a moment, and longer after an update. This page goes on by itself.</p>{{end}}
 
 {{define "enter"}}{{template "gate" "Opening"}}
 <h1>Opening the instance…</h1>

@@ -206,10 +206,13 @@ func (a *admin) people() {
 	slices.SortStableFunc(rows, func(a, b personRow) int {
 		return strings.Compare(strings.ToLower(a.Display), strings.ToLower(b.Display))
 	})
-	groups := []personGroup{{Title: "In no instance yet", Text: "They can log in, but see nothing until you add them to one."}, {Title: "Can log in"}, {Title: "Disabled", Text: "They can't log in."}}
+	groups := []personGroup{{Title: "In no instance yet", Text: "They can log in, but see nothing until you add them to one."}, {Title: "Can log in"},
+		{Title: "Login turned off", Text: "They can't log in, because password or company login is turned off on the server."}, {Title: "Disabled", Text: "They can't log in."}}
 	for _, p := range rows {
 		n := 1
 		if p.Disabled {
+			n = 3
+		} else if a.loginOff(p.User) {
 			n = 2
 		} else if len(p.In) == 0 && !p.Admin {
 			n = 0
@@ -270,7 +273,7 @@ func (a *admin) person(status int, errs map[string]string) {
 	others = slices.DeleteFunc(byName(others), func(i store.Instance) bool {
 		return slices.ContainsFunc(p.In, func(m store.Membership) bool { return m.Instance == i.ID })
 	})
-	a.page(status, "person", data{"P": p, "Others": others, "Self": p.Name == a.me.Name, "Err": errs, "Names": names})
+	a.page(status, "person", data{"P": p, "Others": others, "Self": p.Name == a.me.Name, "LoginOff": a.loginOff(p.User), "Err": errs, "Names": names})
 }
 
 // personError shows the person's page again with message next to one of its forms.
@@ -550,7 +553,8 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 	memberships, err4 := a.store.Memberships()
 	users, err5 := a.store.Users()
 	unfinished, err6 := a.store.UnfinishedJobs()
-	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
+	failures, err7 := a.failedJobs(instanceNames(instances))
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
 		fail(a.w, err)
 		return
 	}
@@ -563,6 +567,12 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 		rows[n] = job{j, ago(j.At)}
 		rows[n].At = when(j.At)
 	}
+	var failed []job
+	for _, j := range failures {
+		if j.Instance == id {
+			failed = append(failed, job{j, ago(j.At)})
+		}
+	}
 	busy := slices.ContainsFunc(jobs, func(j store.Job) bool { return j.State == store.JobWaiting || j.State == store.JobRunning })
 	n := slices.IndexFunc(instances, func(i store.Instance) bool { return i.ID == id })
 	if n < 0 {
@@ -570,7 +580,7 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 			notFound(a.w, a.r)
 			return
 		}
-		a.page(status, "deleted", data{"ID": id, "Jobs": rows, "Busy": busy})
+		a.page(status, "deleted", data{"ID": id, "Jobs": rows, "Failed": failed, "Busy": busy})
 		return
 	}
 	listing, keyErr := a.listKeys()
@@ -585,7 +595,7 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 	if a.r.PostForm.Has("name") {
 		name = a.r.PostForm.Get("name")
 	}
-	a.page(status, "instance", data{"I": row, "Name": name, "Jobs": rows, "Names": names, "Host": a.host, "Idle": a.idleText(), "Busy": busy, "Others": others,
+	a.page(status, "instance", data{"I": row, "Name": name, "Jobs": rows, "Failed": failed, "Names": names, "Host": a.host, "Idle": a.idleText(), "Busy": busy, "Others": others,
 		"Keys": listing.Keys, "KeysDown": keyErr != nil, "Err": errs, "Measured": measuredAgo(at)})
 }
 

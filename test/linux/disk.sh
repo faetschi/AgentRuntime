@@ -183,7 +183,7 @@ hard() {
 	echo "$file" >/root/file
 
 	echo "--- the admin page"
-	check "shows use, limit and who enforces it" admin_shows "enforced by the server" "not enforced"
+	check "shows use, limit and who enforces it" admin_shows "<small>enforced by the server</small>" "<small>not enforced</small>"
 	sed 's/^/  /' /root/admin.txt
 	finish
 }
@@ -223,7 +223,7 @@ again() {
 	echo "      after $(($(date +%s) - start)) s"
 	check "open ops" use ops /root/alice.jar
 	echo "      /home/pi is now $(size_of ops /home/pi) bytes, the volume says: $(docker volume inspect -f '{{.Options}}' ar-v-ops)"
-	check "the admin page does not call it enforced" admin_shows "not enforced"
+	check "the admin page does not call it enforced" admin_shows "<small>not enforced</small>"
 	sed 's/^/  /' /root/admin.txt
 	check "/tmp of a new container is limited all the same" sh -c "docker rm -f ar-i-ops >/dev/null; . /src/test/linux/lib.sh; open_instance ops /root/alice.jar && [ \$(docker exec ar-i-ops df -B1 --output=size /tmp | tail -1) = $GB ]"
 
@@ -255,7 +255,7 @@ soft() {
 	page=$(refusal it)
 	echo "      opening it says: $(echo "$page" | sed -n 's/.*<h1>\(.*\)<\/h1>.*/\1/p')"
 	check "it is not started while the disk is low" sh -c "echo \"\$1\" | grep -q 'disk limit' && ! docker inspect -f '{{.State.Running}}' ar-i-it | grep -q true" sh "$page"
-	check "the admin page says so" admin_shows "not enforced"
+	check "the admin page says so" admin_shows "<small>not enforced</small>"
 	sed 's/^/  /' /root/admin.txt
 	rm /disk/filler # XFS frees the space in the background
 	check "with room again it opens" wait_until 90 use it /root/alice.jar

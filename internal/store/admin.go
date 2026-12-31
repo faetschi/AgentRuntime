@@ -78,6 +78,13 @@ func (s *Store) Jobs(instance string) ([]Job, error) {
 	return query(s.db, scanJob, jobColumns+` WHERE instance = ? ORDER BY id DESC LIMIT 5`, instance)
 }
 
+// FailedJobs are the actions that failed after since and did not work since then, newest first, also those of deleted
+// instances. A backup and any other action are apart: a stop that worked says nothing about the backup.
+func (s *Store) FailedJobs(since time.Time) ([]Job, error) {
+	return query(s.db, scanJob, jobColumns+` WHERE state = ?1 AND id IN (SELECT max(id) FROM jobs
+		WHERE state IN (?1, ?2) AND at > ?3 GROUP BY instance, action = 'backup') ORDER BY id DESC`, JobFailed, JobDone, since.UTC().Format(time.RFC3339))
+}
+
 // UnfinishedJobs are those an earlier edge did not see to the end, oldest first.
 func (s *Store) UnfinishedJobs() ([]Job, error) {
 	return query(s.db, scanJob, jobColumns+` WHERE state IN (?, ?) ORDER BY id`, JobWaiting, JobRunning)
