@@ -167,9 +167,8 @@ func TestStartFails(t *testing.T) {
 
 // The workers of an instance can't be read: it is stopped after several idle periods, not the first.
 func TestIdleStopUnreadWorkers(t *testing.T) {
-	v := setup(t)
+	v := setup(t, idle(300*time.Millisecond))
 	v.manager.set(func() { v.manager.workers = -1; v.manager.running["it"] = "x" })
-	v.e.idle = 300 * time.Millisecond
 	start := time.Now()
 	eventually(t, func() bool { return v.manager.count(&v.manager.stops) == 1 })
 	if took := time.Since(start); took < 2*v.e.idle {
@@ -179,8 +178,7 @@ func TestIdleStopUnreadWorkers(t *testing.T) {
 
 // Stopped instances are asked about together, not one by one.
 func TestNoQuestionsAboutStopped(t *testing.T) {
-	v := setup(t)
-	v.e.idle = 100 * time.Millisecond
+	v := setup(t, idle(100*time.Millisecond))
 	eventually(t, func() bool { return v.manager.count(&v.manager.lists) > 2 })
 	if n := v.manager.count(&v.manager.asked); n != 0 {
 		t.Fatal("asked one by one:", n)

@@ -6,6 +6,8 @@ services:
   egress:
     environment:
       AGENTRUNTIME_OPENCODE_URL: https://fakeai:8000
+    # Only Docker Desktop knows this name by itself; without it "host via egress" would test nothing on Linux.
+    extra_hosts: ["host.docker.internal:host-gateway"]
   gateway:
     networks: !override [gateway, gateway-page]
     extra_hosts: ["fakeai:192.0.2.1"] # it only accepts addresses it can look up; this one leads nowhere

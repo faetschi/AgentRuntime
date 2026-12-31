@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: gofmt
+        run: |
+          files=$(gofmt -l .)
+          [ -z "$files" ] || { echo "not formatted: $files"; exit 1; }
+      - name: go vet
+        run: |
+          go vet ./...
+          go vet -tags integration ./...
+          go vet -tags e2e ./...
+      # x/crypto is left uninstrumented: with -race, password hashing takes seconds and the tests' time limits fail.
+      # TestIoctlRules tries all 2^32 commands, too slow with -race; the integration job runs it without.
+      - name: go test -race
+        run: go test -race -gcflags=golang.org/x/crypto/...=-race=false -skip '^TestIoctlRules$' ./...
+      - name: bridge plugin
+        working-directory: plugins/bridge
+        run: node --test "test/*.test.ts"
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: the server
+        run: docker version && docker info && nproc && free -h && df -h /
+      - name: integration test
+        run: go test -tags integration -count=1 -timeout 20m -v ./internal/manager/
+      - name: after a failure
+        if: failure()
+        run: docker ps -a; docker network ls; df -h /; df -i /
+
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: the server
+        run: docker version && docker info && docker compose version && df -h /
+      - name: end-to-end test
+        env:
+          E2E_KEEP: "1" # for the logs below; the runner is thrown away
+        run: go test -tags e2e -count=1 -timeout 35m -v ./test/e2e
+      # Not the instances' logs: they show a sign-in link.
+      - name: after a failure
+        if: failure()
+        run: |
+          docker ps -a; df -h /
+          for c in caddy edge manager egress; do
+            echo "::group::agentruntime-$c"
+            docker logs --tail 500 "agentruntime-$c" 2>&1 || true
+            echo "::endgroup::"
+          done
