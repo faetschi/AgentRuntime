@@ -248,6 +248,18 @@ func (f file) users(name string) []string {
 	return users
 }
 
+// GatewaySecrets are the virtual keys by name, for asking the gateway about them.
+func (s Store) GatewaySecrets() (map[string]string, error) {
+	f, err := s.read()
+	out := map[string]string{}
+	for name, k := range f.Keys {
+		if k.Provider == Gateway {
+			out[name] = k.Secret
+		}
+	}
+	return out, err
+}
+
 // Entry is one line of List. It never holds the key itself.
 type Entry struct {
 	Name      string   `json:"name"`

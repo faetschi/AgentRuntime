@@ -25,6 +25,9 @@ func (e *egress) admin(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == aikeys.ListPath:
 		list, err := e.keys.List()
+		if err == nil {
+			err = e.addBudgets(list)
+		}
 		if err != nil {
 			slog.Error("reading the AI keys", "error", err)
 			refuse(http.StatusServiceUnavailable, "the AI keys cannot be read")

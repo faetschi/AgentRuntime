@@ -209,7 +209,7 @@ On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name onl
 
 | Call | Does |
 |---|---|
-| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. |
+| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use", "budget", "budgetError"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. For `budget` see [AI gateway](#ai-gateway). |
 | `POST /_agentruntime/assign` `{"instance", "key"}` | Assigns a key, `default` or `none`. Answers `{"reopen"}`: whether a running instance must be stopped and opened again. |
 | `POST /_agentruntime/save` `{"name", "key": {"provider", "secret", "use"}, "replace"}` | Creates a key; 400 if the name exists. With `replace`, replaces it; 400 if it does not. |
 | `POST /_agentruntime/remove` `{"name", "inUse"}` | Deletes a key. `inUse` must name exactly the instances that use it, or it is 400 and nothing changes. They get `none`. |
@@ -253,6 +253,20 @@ A key of provider `gateway` holds a virtual key of the gateway (Bifrost) and `us
 The key's `use` is enforced, and a streamed Chat Completions request needs `stream_options.include_usage`, so that its use is counted. Everything else is 404, as are WebSockets. `x-bf-*` headers from an instance are removed. This allowlist matters: by default the gateway's passthrough would forward any provider path, admin ones too, with the real key.
 
 `models.json` gets one entry for each of `anthropic`, `openai`, `google` (Pi Roam's own providers, so its whole model list), and one `gw-<name>` entry per other gateway provider, with the named models and the header `x-model-provider: <name>`.
+
+For the key list, `egress` asks the gateway `GET /api/governance/virtual-keys/quota` for each gateway key, with that key in `x-bf-vk`. It asks for all at once, waits 2 seconds at most and keeps each answer, also a failure, for 30 seconds. Asking is no AI request: it costs nothing and is not in the request log. No instance can ask.
+
+| In `budget` | Meaning |
+|---|---|
+| `limit`, `spent` | US dollars, as the gateway estimates them, at most about 40 seconds old. `limit` includes an amount added for a time. With `limit` 0 the key has no budget and **`spent` is unknown, not zero**. |
+| `period` | As the gateway gives it: `1d`, `1w`, `1M`, `1Q`, `1Y`, `7d`, `never` and so on. |
+| `resets` | When it starts again; missing if unknown or never. |
+
+`budgetError` is true, without a `budget`, when the gateway did not answer in time or refused the key (deleted, expired).
+
+- **Several budgets:** the gateway gives those of the whole key, of its providers and of single models. `budget` is the one of the whole key that is nearest to its limit. Only if there is none, it is the nearest of the others, which does not count all the key's requests. A provider's budget can therefore be used up while `budget` is not.
+- **Not given:** budgets of the team or customer the key belongs to, although they can stop it too.
+- **`resets`:** with "Align to calendar cycle" on, a budget starts again at midnight UTC on the first day of the month, week, quarter or year. Without it, which is the gateway's default, `1M` is **30 days counted from the budget's creation**. The gateway doesn't say which one applies, so `egress` tells by the budget's last start. Just after that setting is turned off, `resets` can be wrong for one period.
 
 ## Admin commands
 

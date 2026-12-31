@@ -1,0 +1,166 @@
+package egress
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/faetschi/agentruntime/internal/aikeys"
+)
+
+func TestBudgets(t *testing.T) {
+	logs := captureLogs(t)
+	var mu sync.Mutex
+	asked := map[string]int{}
+	hang := make(chan struct{})
+	e, f := setup(t, realKey, "", func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("X-Bf-Vk")
+		mu.Lock()
+		asked[key]++
+		mu.Unlock()
+		if r.Method != "GET" || r.URL.RequestURI() != "/api/governance/virtual-keys/quota" || r.Host != "agentruntime-gateway:8080" {
+			t.Errorf("asked %s %s %s", r.Method, r.Host, r.URL)
+		}
+		switch key {
+		case "sk-bf-good":
+			io.WriteString(w, `{"budgets":[{"max_limit":100,"current_usage":12.5,"reset_duration":"1M"}]}`)
+		case "sk-bf-free":
+			io.WriteString(w, `{"budgets":[]}`)
+		case "sk-bf-hangs":
+			<-hang
+		case "sk-bf-moved":
+			http.Redirect(w, r, "http://example.com/", http.StatusTemporaryRedirect)
+		case "sk-bf-other":
+			io.WriteString(w, `{}`)
+		default:
+			http.Error(w, "no key "+key, 401)
+		}
+	})
+	defer close(hang)
+	set := func(name, provider, secret string) {
+		k := aikeys.Key{Provider: provider, Secret: secret}
+		if provider == aikeys.Gateway {
+			k.Use = []string{"openai"}
+		}
+		if err := e.keys.Set(name, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("plain", aikeys.Anthropic, "plain-secret")
+	for _, name := range []string{"good", "free", "hangs", "moved", "other", "gone"} {
+		set(name, aikeys.Gateway, "sk-bf-"+name)
+	}
+	url := aiServer(t, e)
+
+	// An instance's token opens none of it, and doesn't make egress ask.
+	for _, path := range []string{aikeys.ListPath, "/gateway/api/governance/virtual-keys/quota", "/api/governance/virtual-keys/quota"} {
+		if status, out := send(t, url, "GET", path, "Authorization", "Bearer "+secret.LLMToken("it")); status != 401 && status != 404 || len(asked) != 0 {
+			t.Fatal(path, status, out, asked)
+		}
+	}
+
+	c := aikeys.Client{BaseURL: url, Token: secret.KeyAdmin()}
+	start := time.Now()
+	list, err := c.List(context.Background())
+	if took := time.Since(start); err != nil || took > 2*budgetWait {
+		t.Fatal(took, err)
+	}
+	for _, k := range list.Keys {
+		switch k.Name {
+		case "plain":
+			if k.Budget != nil || k.BudgetError {
+				t.Errorf("%+v", k)
+			}
+		case "good":
+			if k.Budget == nil || *k.Budget != (aikeys.Budget{Limit: 100, Spent: 12.5, Period: "1M"}) || k.BudgetError {
+				t.Errorf("%+v %+v", k, k.Budget)
+			}
+		case "free":
+			if k.Budget == nil || *k.Budget != (aikeys.Budget{}) || k.BudgetError {
+				t.Errorf("%+v %+v", k, k.Budget)
+			}
+		default:
+			if k.Budget != nil || !k.BudgetError {
+				t.Errorf("%+v %+v", k, k.Budget)
+			}
+		}
+	}
+	// The next list has the same answers without asking, failures too.
+	start = time.Now()
+	again, err := c.List(context.Background())
+	if err != nil || time.Since(start) > budgetWait/2 || len(again.Keys) != 7 {
+		t.Fatal(time.Since(start), err)
+	}
+	set("good", aikeys.Gateway, "sk-bf-free") // but a replaced key has no old answer
+	if again, err = c.List(context.Background()); err != nil || again.Keys[2].Name != "good" || again.Keys[2].Budget == nil || again.Keys[2].Budget.Limit != 0 {
+		t.Fatal(again, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 6 {
+		t.Error("asked for", asked)
+	}
+	for key, n := range asked {
+		if n != 1 {
+			t.Error(key, "asked", n, "times")
+		}
+	}
+	if slices.ContainsFunc(f.dialed, func(a string) bool { return a != "agentruntime-gateway:8080" }) {
+		t.Error("dialed", f.dialed)
+	}
+	if strings.Contains(logs.String(), "sk-bf-") || strings.Contains(logs.String(), "plain-secret") {
+		t.Error("the log shows a key")
+	}
+	for secret, answer := range e.budgets {
+		answer.until = time.Now().Add(-time.Second)
+		e.budgets[secret] = answer
+	}
+	if err := e.addBudgets(nil); err != nil || len(e.budgets) != 0 {
+		t.Error("old answers are kept", err)
+	}
+}
+
+func TestShownBudget(t *testing.T) {
+	now := time.Date(2027, 1, 20, 12, 0, 0, 0, time.UTC)
+	const made = `"created_at":"2026-12-31T17:25:19.8Z"`
+	for name, c := range map[string]struct {
+		answer string
+		want   aikeys.Budget
+	}{
+		"the nearest of the whole key's, not a provider's": {
+			`{"budgets":[{"max_limit":100,"current_usage":50,"reset_duration":"1M"},{"max_limit":5,"current_usage":4,"reset_duration":"1d"},{"max_limit":9,"current_usage":1,"reset_duration":"1w"}],
+			"provider_configs":[{"budgets":[{"max_limit":1,"current_usage":1}]}]}`, aikeys.Budget{Limit: 5, Spent: 4, Period: "1d"}},
+		"only for parts": {
+			`{"budgets":[],"provider_configs":[{},{"budgets":[{"max_limit":10,"current_usage":1}]}],"model_configs":[{"budgets":[{"max_limit":2,"current_usage":1}]}]}`, aikeys.Budget{Limit: 2, Spent: 1}},
+		"more for a time": {
+			`{"budgets":[{"max_limit":10,"current_usage":11,"override_amount":5,"override_mode":"cycles","override_cycles_remaining":1}]}`, aikeys.Budget{Limit: 15, Spent: 11}},
+		"that time is over": {
+			`{"budgets":[{"max_limit":10,"override_amount":5,"override_mode":"cycles"}]}`, aikeys.Budget{Limit: 10}},
+		"calendar month": {
+			`{"budgets":[{"max_limit":10,"reset_duration":"1M","last_reset":"2027-01-01T00:00:00Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "1M", Resets: "2027-02-01T00:00:00Z"}},
+		"calendar week": {
+			`{"budgets":[{"max_limit":10,"reset_duration":"1w","last_reset":"2027-01-18T00:00:00Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "1w", Resets: "2027-01-25T00:00:00Z"}},
+		"30 days from its creation": {
+			`{"budgets":[{"max_limit":10,"reset_duration":"1M","last_reset":"2026-12-31T17:25:19.8Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "1M", Resets: "2027-01-30T17:25:19Z"}},
+		"the third period": {
+			`{"budgets":[{"max_limit":10,"reset_duration":"7d","last_reset":"2027-01-14T17:25:19.8Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "7d", Resets: "2027-01-21T17:25:19Z"}},
+		"never": {
+			`{"budgets":[{"max_limit":10,"reset_duration":"never","last_reset":"2026-12-31T17:25:19.8Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "never"}},
+		"not started again yet": {
+			`{"budgets":[{"max_limit":10,"reset_duration":"1M","last_reset":"2026-12-01T00:00:00Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "1M"}},
+	} {
+		var q quota
+		if err := json.Unmarshal([]byte(c.answer), &q); err != nil {
+			t.Fatal(name, err)
+		}
+		if got := q.show(now); *got != c.want {
+			t.Errorf("%s: %+v", name, *got)
+		}
+	}
+}
