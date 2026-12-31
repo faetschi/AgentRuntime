@@ -544,7 +544,7 @@ func TestIntegration(t *testing.T) {
 	_, err = api.Backup(ctx, a)
 	m.backupVolume = normal
 	var refused *managerapi.Error
-	if !errors.As(err, &refused) || !strings.Contains(refused.Message, "disk space") {
+	if !errors.As(err, &refused) || !strings.Contains(refused.Message, "fit on the disk") {
 		t.Errorf("backup to a full volume: %v", err)
 	}
 	if s, _ := api.Status(ctx, a); s.State != managerapi.Running {

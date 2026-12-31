@@ -463,7 +463,9 @@ One instance, from a backup that is in the volume:
 ar instance restore it <file>
 ```
 
-It needs free space for a second copy of the instance, also within the instance's [disk limit](#disk), and leaves the instance stopped.
+It leaves the instance stopped. The backup goes into a new volume, and only when that is complete does it take the place of the old data, which is then deleted. So a restore that fails or is interrupted changes nothing, and the server needs free space for a second copy of the instance. The data has to fit the instance's [disk limit](#disk).
+
+A backup is refused if the instance has folders so deep in each other that a path is longer than 4,093 bytes, because it could not be restored. The message shows where; delete or move them in the instance.
 
 The database and the AI keys, from one night's folder. This replaces what is there now. People you removed since then are members again: check after it.
 
@@ -485,7 +487,7 @@ ar instance restore <id> <file>
 
 ## Update
 
-Before updating from an older version, make sure no restore is running.
+Before updating from an older version, make sure no restore is running. One that is cut off by the update is done again from the same backup, and the instance stays closed until then.
 
 1. Run the backup script above. It saves the database, the keys and every instance. Without it, back up every instance and copy the database and keys as it does.
 2. Note the current version with `git rev-parse HEAD`. Then `git pull`, run the start command again, and `docker restart agentruntime-caddy`: Caddy doesn't notice a changed settings file. With the AI gateway, also `docker restart agentruntime-gateway`: it loads a changed price list only when it starts.
@@ -854,20 +856,24 @@ Remove `/var/lib/docker.old` once everything runs. Keep `pquota` from then on: w
 
 **A full instance** still opens, so that its members can delete files. For that it holds back up to 64 MB of its home in `.agentruntime-spare`: Pi Roam can't start without room. A full `/tmp` is emptied at the next start, and `/tmp` is new whenever the container is (after an update or a changed setting).
 
-**The limit is fixed when a volume is made.** A new value reaches `/tmp` with the next new container, and an instance's data only as below. So an instance from before there were limits has no enforced one. To give it one, or a larger one:
+**The limit is fixed when a volume is made.** A new value reaches `/tmp` with the next new container, and an instance's data with a backup and a restore. So an instance from before there were limits has no enforced one until then. To give it one, or a larger or smaller one:
 
-1. Check its size on the admin page. It has to fit the limit.
+1. Check its size on the admin page. It has to fit the new limit; if it doesn't, the restore says so and changes nothing.
 2. Keep people out until the end. **What someone does in the instance after the backup is lost**, and AgentRuntime can't close a single instance: opening it starts it. Tell its members, or close AgentRuntime to everyone with `docker stop agentruntime-caddy`. Programs in the other instances go on.
 3. `ar instance keep-running <id> off`, `ar instance stop <id>`, and only then `ar instance backup <id>`: one that is running starts again after its backup. Go on only if the backup worked.
-4. `docker rm ar-i-<id>` and `docker exec agentruntime-manager agentruntime volume rm ar-v-<id>`. If Docker refuses because the container is running, someone has opened it: go back to step 3.
-5. Only if the volume had a limit before: `sudo systemctl restart docker`. Docker gives no limit to a volume with the name of a limited one it had since it started. **This stops everyone's instances** and what runs in them; they start again when they are opened.
-6. `ar instance restore <id> <file>`. Then `docker start agentruntime-caddy`, and turn keep running on again if it was.
+4. `ar instance restore <id> <file>`. Then `docker start agentruntime-caddy`, and turn keep running on again if it was.
 
-Restoring over existing data needs room for a second copy inside the limit. If there is none, the restore says so and changes nothing, and steps 2 to 6 are the way, with the file you want in step 6.
+**The volumes of an instance.** Its data is in one whose name begins with `ar-v-<id>`, and each restore makes a new one. This shows the names, `ar-t-` is `/tmp`:
 
-**An instance that is not started because it is over its limit:** make room on the server (below), or raise the limit. If it is its `/tmp`, remove that together with the container, as the old one counts until it is gone: `docker rm ar-i-<id>`, then `docker volume ls -q -f label=agentruntime.instance=<id> -f name=ar-t-` for its name, and `docker exec agentruntime-manager agentruntime volume rm <name>`. The next start gives it an empty one. To delete some of its data yourself: `docker run --rm -it -v ar-v-<id>:/data alpine sh`.
+```bash
+docker volume ls -f label=agentruntime.instance=<id>
+```
 
-**Removing a volume.** Use `docker exec agentruntime-manager agentruntime volume rm <volume>`, not `docker volume rm`. It refuses a volume that a container still uses, and it empties the volume before Docker removes it. A member can nest so many folders that Docker would be busy with them for minutes or longer, and no instance could start meanwhile. Ctrl-C or a lost connection does not stop the emptying. Until an instance's data (`ar-v-<id>`) is all gone, nobody can open, back up or restore the instance: the container `ar-i-<id>` does the emptying meanwhile, so leave it alone. If the command failed or was cut off, run it again; the manager also goes on with it when it starts.
+While AgentRuntime removes an old one, it is still shown. Don't use `docker volume prune -a`: it deletes the data of every instance that has no container at the moment, for example after a restore.
+
+**An instance that is not started because it is over its limit:** make room on the server (below), or raise the limit. If it is its `/tmp`, remove the container, `docker rm ar-i-<id>`, and then that volume, as below. The next start gives it an empty one. To delete some of its data yourself: `docker run --rm -it -v <volume>:/data alpine sh`.
+
+**Removing a volume.** Use `docker exec agentruntime-manager agentruntime volume rm <volume>`, not `docker volume rm`. **It deletes the data for good.** It refuses a volume that a container still uses; `docker rm ar-i-<id>` removes a stopped instance's container. The volume is emptied before Docker removes it: a member can nest so many folders that Docker would be busy with them for minutes or longer, and no instance could start meanwhile. That goes on in the background, also after the manager was restarted, and its log says if it fails. The instance can be opened at once and is empty then, or restored from a backup.
 
 **Room on the server:**
 
@@ -880,7 +886,7 @@ df -i /var/lib/docker      # how many files it has room for
 docker system df -v        # size of each volume; limited ones are left out, see the admin page
 ```
 
-To free space: delete old backups, remove the volumes of deleted instances for good (`docker exec agentruntime-manager agentruntime volume rm ar-v-<id>`), and remove old images after updates (`docker image prune`).
+To free space: delete old backups, remove the volumes of deleted instances for good ([how](#disk)), and remove old images after updates (`docker image prune`).
 
 Logs can't fill the disk: each service keeps at most 100 MB and each instance 30 MB, then the oldest lines go.
 
@@ -919,8 +925,7 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 | "Too many instances are running" | Raise `AGENTRUNTIME_MAX_RUNNING` or stop one |
 | "The server's disk is almost full" | See [Disk](#disk) |
 | "The server has no free network" | Every instance, also a stopped one, keeps a network from `AGENTRUNTIME_SUBNET_POOL`. Delete instances nobody needs, or set a larger pool. |
-| "This instance was being restored from a backup" | The restore was interrupted, and finishing it failed. The manager's log says why. Remove the cause and open the instance again: each opening tries to finish it. Until then its data stays closed. Leave the container `ar-h-<id>` (or `ar-h-<id>-...`) alone, also with `docker container prune`: it marks the unfinished restore. Don't change `AGENTRUNTIME_BACKUP_VOLUME` meanwhile: the rest of the data would be lost. To give up on it and use another backup instead, delete that container and `ar-i-<id>` (`docker rm -f`), then the volume `ar-v-<id>` ([how](#disk)), and restore. What was in the volume is gone then. If the server enforces [disk limits](#disk), run `sudo systemctl restart docker` before restoring, or the new volume has none. That stops everyone's instances. |
-| "The data of this instance is being deleted" | `agentruntime volume rm ar-v-<id>` is still at work, or failed halfway. See [Disk](#disk); `docker logs ar-i-<id>` shows why it failed. |
+| "This instance was being restored from a backup" | A restore or a removal was interrupted, and AgentRuntime can't tell which volume has the whole data. Either the list of volumes to remove was lost with the volume `agentruntime_manager`, or an update cut off a restore and it could not be done again. Nothing was deleted. The manager's log names the volumes and says why. The safe way is `ar instance restore <id> <file>`, which replaces them all. If you have no good backup, look into each volume (`docker run --rm -it -v <volume>:/data:ro alpine sh`) and copy what you need. Only when you are sure which one is whole, remove the other ([how](#disk)): what you remove is gone for good. |
 | "Too many logins from your network" | Many logins at once from one address. Where Caddy sees one address for everyone (Docker Desktop), this counts all of them. |
 | A tool inside can't reach the internet | It ignores the proxy settings, or isn't using port 80 or 443. Git works over HTTPS, not SSH. |
 | Models are listed but answers fail | The OpenCode key is wrong, out of credit, or was changed to another provider: see the egress log |
@@ -943,8 +948,8 @@ This deletes all data. `docker volume ls` and `docker network ls` show the names
 docker compose -f deploy/docker-compose.yml --env-file .env down -v
 docker rm -f ar-i-it ar-i-alice
 docker network rm ar-n-it ar-n-alice
-docker volume rm ar-v-it ar-v-alice agentruntime-backups
-docker volume ls -q | grep '^ar-t-' | xargs -r docker volume rm    # temporary files
+docker volume rm agentruntime-backups
+docker volume ls -q -f label=agentruntime.instance | xargs -r docker volume rm    # the instances' data and temporary files
 ```
 
-Do the same for every other instance that `docker volume ls` shows. With your own certificate, an empty `agentruntime_caddy-certs` is left over; remove it the same way.
+Remove the container and network of every other instance the same way. With your own certificate, an empty `agentruntime_caddy-certs` is left over; remove it the same way.
