@@ -59,6 +59,9 @@ ENV NPM_CONFIG_PREFIX=/home/pi/.local \
 	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/pi/.local/bin:/home/pi/go/bin \
 	SHELL=/bin/bash \
 	LANG=C.UTF-8
+# Go programs use as many threads as the instance has CPUs, not as many as the server has. New ones do so by themselves,
+# but not esbuild, with which Pi Roam builds its page at each start: with too many threads it took twice as long.
+ENV GODEBUG=containermaxprocs=1
 USER 1000:1000
 WORKDIR /home/pi
 EXPOSE 8799

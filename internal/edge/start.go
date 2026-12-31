@@ -3,14 +3,16 @@ package edge
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"time"
 )
 
 // start is one attempt to get an instance ready for a person who opens it. It goes on when their request ends.
 type start struct {
-	done chan struct{} // closed when err and at are set
-	err  error
-	at   time.Time
+	began time.Time
+	done  chan struct{} // closed when err and at are set
+	err   error
+	at    time.Time
 }
 
 func (s *start) finished() bool {
@@ -30,7 +32,7 @@ func (e *edge) startInstance(id string, keep time.Duration) *start {
 	if s := e.starts[id]; s != nil && (!s.finished() || s.err != nil && time.Since(s.at) < keep) {
 		return s
 	}
-	s := &start{done: make(chan struct{})}
+	s := &start{began: time.Now(), done: make(chan struct{})}
 	e.starts[id] = s
 	e.jobs.wg.Go(func() {
 		defer close(s.done)
@@ -54,12 +56,17 @@ func (e *edge) lastStart(id string) *start {
 	return nil
 }
 
-// await reports whether the attempt finished while this request was willing to wait.
-func (e *edge) await(ctx context.Context, s *start) bool {
+// await reports whether the attempt finished while this request was willing to wait. The starting page's reload waits
+// longer: the browser shows that page until the answer comes, so the person gets in as soon as the instance is ready.
+func (e *edge) await(ctx context.Context, r *http.Request, s *start) bool {
+	wait := e.startWait
+	if r.Method == http.MethodGet && time.Since(s.began) > wait {
+		wait = e.startHold
+	}
 	select {
 	case <-s.done:
 		return true
-	case <-time.After(e.startWait):
+	case <-time.After(wait):
 	case <-ctx.Done():
 	}
 	return false
