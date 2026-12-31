@@ -46,7 +46,7 @@ ar instance create alice --name "Alice" # personal: one member
 ar member add alice alice --admin
 ```
 
-Then open <https://agentruntime.localhost>. The browser warns about the certificate, once per instance address, because Caddy made it itself. That's expected for local testing.
+Then open <https://agentruntime.localhost>. The browser says the connection is not private. That's expected at first: [HTTPS without the browser warning](#https-without-the-browser-warning) gets rid of it.
 
 Opening a stopped instance takes 15 to 20 seconds, and longer after an update. A page says that it is starting and goes on by itself.
 
@@ -481,6 +481,76 @@ This plans 1 GB per instance for real work. Measured on 2026-12-29: 20 running i
 
 So count everyone who has a tab open, also a forgotten one, plus running agent tasks, open terminals and programs left running.
 
+## HTTPS without the browser warning
+
+By default Caddy signs the certificate with a certificate authority of its own, and no browser knows it. Each instance has its own address, so the warning comes back for each one.
+
+### In a company
+
+| Way | Take it when | On the PCs |
+|---|---|---|
+| A [certificate](#certificate) from a public authority for `ai.company.com` and `*.ai.company.com` | You have a public domain and can set its DNS records | Nothing |
+| A certificate for the same two names from your company's own authority. Set it up [the same way](#certificate), with the intermediate certificates in `fullchain.pem` | A public certificate is not possible or not wanted | Usually nothing: company PCs trust that authority already |
+| Caddy's own authority, with its root certificate on every PC | You can get neither | The root has to be distributed |
+
+Take one of the first two. With the third, the root's key lies on the server in the Docker volume `agentruntime_caddy-data`. Whoever gets it can make certificates for **any** website, and every PC that has the root trusts them. If the volume is deleted, Caddy makes a new root, and you have to distribute that one.
+
+For the third way, [export the root](#on-your-own-test-pc) and send it out:
+
+- **Windows, Group Policy:** Computer Configuration → Policies → Windows Settings → Security Settings → Public Key Policies → Trusted Root Certification Authorities → Import.
+- **Windows, Intune:** a **Trusted certificate** profile with the destination **Computer certificate store - Root**. It wants a `.cer` file in DER format: `certutil -decode root.crt root.cer`.
+- **macOS:** a Certificates payload from your MDM. A root installed that way is trusted.
+- **Linux:** browsers keep their own list. Have your configuration tool run the Linux command below for each user.
+- **Firefox:** on Windows and macOS it takes over what the system trusts, unless someone turned that off. The policy `Certificates` → `ImportEnterpriseRoots` makes sure of it. On Linux use the policy `Certificates` → `Install`.
+
+### On your own test PC
+
+To trust nothing, click **Advanced**, then **Proceed** (Firefox: **Accept the Risk and Continue**), once for each address. The browser may ask again later.
+
+To get rid of the warning, trust Caddy's root. On the machine that runs AgentRuntime, export it, in PowerShell or a macOS or Linux shell (Git Bash changes the path):
+
+```bash
+docker exec agentruntime-caddy cat /data/caddy/pki/authorities/local/root.crt > root.crt
+```
+
+Show its fingerprint. If you copied the file from another machine, it must be the same on both. Windows writes it without colons.
+
+```bash
+certutil -dump root.crt                                     # Windows: the line "Cert Hash(sha256)"
+openssl x509 -in root.crt -noout -fingerprint -sha256       # macOS and Linux
+```
+
+Then trust it for your user, and close the browser completely.
+
+**Windows** (PowerShell). Windows asks you to confirm.
+
+```powershell
+certutil -user -addstore Root root.crt
+```
+
+**macOS.** It asks for your password.
+
+```bash
+security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db root.crt
+```
+
+**Linux**, Chrome and Chromium. `certutil` is in `libnss3-tools` (Debian, Ubuntu) or `nss-tools` (Fedora).
+
+```bash
+db=~/.pki/nssdb; [ -d $db ] || db=~/.local/share/pki/nssdb
+certutil -d sql:$db -A -t "C,," -n agentruntime -i root.crt
+```
+
+In Firefox on Linux, or a browser installed as a snap or Flatpak, import `root.crt` in the browser's certificate settings, under **Authorities**.
+
+Remove it when you are done testing. Until then, whoever controls that server can make certificates your PC trusts.
+
+| System | Remove it with |
+|---|---|
+| Windows | `certutil -user -delstore Root <hash>`, with the `Cert Hash(sha1)` that `certutil -dump root.crt` shows |
+| macOS | `security remove-trusted-cert root.crt` |
+| Linux | `certutil -d sql:$db -D -n agentruntime`, with `db` as above |
+
 ## A real server
 
 - Point `ai.company.com` and `*.ai.company.com` at the server and set `AGENTRUNTIME_DOMAIN=ai.company.com`.
@@ -640,7 +710,7 @@ docker restart agentruntime-gateway      # only if you use the AI gateway
 - It is added to the public authorities, not instead of them. Git ignores the files in the folder.
 - A Windows export is often not PEM. The build then stops and shows the command to convert it. It also stops if a private key is in the folder.
 - To replace or remove one, change the folder and run the same commands.
-- **Two places are outside AgentRuntime.** Docker itself downloads the base images, so if the firewall re-signs that traffic, the server must trust the authority too. On Ubuntu and Debian: copy the file to `/usr/local/share/ca-certificates/` with the ending `.crt`, run `sudo update-ca-certificates`, then `sudo systemctl restart docker`, which stops everyone's instances. And people's browsers must trust the authority of the [certificate](#certificate) you use, which company computers normally do.
+- **Two places are outside AgentRuntime.** Docker itself downloads the base images, so if the firewall re-signs that traffic, the server must trust the authority too. On Ubuntu and Debian: copy the file to `/usr/local/share/ca-certificates/` with the ending `.crt`, run `sudo update-ca-certificates`, then `sudo systemctl restart docker`, which stops everyone's instances. And people's browsers must trust the authority of your certificate: see [HTTPS without the browser warning](#https-without-the-browser-warning).
 - Programs with a fixed list of their own, such as Java or a browser inside an instance, need their own setting.
 
 ### Disk
@@ -738,6 +808,7 @@ docker logs ar-i-it                # Pi Roam in the instance "it"
 
 | You see | Likely cause |
 |---|---|
+| "Your connection is not private", `NET::ERR_CERT_AUTHORITY_INVALID` | The browser doesn't know who signed the certificate. With Caddy's own authority that is expected. With yours, the PC doesn't trust it, or `fullchain.pem` lacks the intermediate certificates. See [HTTPS without the browser warning](#https-without-the-browser-warning). |
 | `the company proxy answered 407` or `403` in the egress log | 407: wrong or missing password in `AGENTRUNTIME_PROXY`. 403: the proxy doesn't allow that site. |
 | `certificate signed by unknown authority`, `self-signed certificate in certificate chain` or `unable to get local issuer certificate` | Your company's authority is missing, see [Company certificate authority](#company-certificate-authority) |
 | "The instance is not available right now" | See the manager's log. Often the instance image wasn't built. |
