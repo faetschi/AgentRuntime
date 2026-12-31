@@ -295,7 +295,9 @@ soft() {
 	echo "--- a member hides a folder by moving it around, another instance's folders come and go in honest work"
 	inst it 'mkdir -p ~/a/x ~/b && mv ~/big ~/a/x'
 	docker exec -d ar-i-it perl -e 'chdir "/home/pi"; while (1) { rename "a/x", "b/x"; rename "b/x", "a/x" }'
-	docker exec -d ar-i-alice sh -c 'mkdir /tmp/cache && cd /tmp/cache && seq 50000 | xargs touch; cd /tmp; while :; do for i in 1 2 3 4 5 6 7 8; do mkdir -p w$i/a/b; done; date >now; rm -r w*; done'
+	# Eight folders at any time, each for a moment only and never with an old name: so every count breaks off, as the test needs
+	# three. With folders that were gone for part of the time, about half of the counts came to their end.
+	docker exec -d ar-i-alice sh -c 'mkdir /tmp/cache && cd /tmp/cache && seq 50000 | xargs touch; cd /tmp; n=8; mkdir w1 w2 w3 w4 w5 w6 w7 w8; while :; do n=$((n+1)); mkdir -p w$n/a/b; date >now; rm -r w$((n-8)); done'
 	leave_room 8
 	start=$(date +%s)
 	check "edge stops the one that hides it" wait_until 900 is_stopped it
