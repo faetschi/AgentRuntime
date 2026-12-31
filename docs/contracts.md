@@ -276,12 +276,14 @@ For the key list, `egress` asks the gateway `GET /api/governance/virtual-keys/qu
 | `limit`, `spent` | US dollars, as the gateway estimates them, at most about 40 seconds old. `limit` includes an amount added for a time. With `limit` 0 the key has no budget and **`spent` is unknown, not zero**. |
 | `period` | As the gateway gives it: `1d`, `1w`, `1M`, `1Q`, `1Y`, `7d`, `never` and so on. |
 | `resets` | When it starts again; missing if unknown or never. |
+| `resetsExpected` | `resets` is what to expect, not certain, see below. |
+| `partial` | The key has no budget for all its requests. This one is for a single provider or model, so the key may have spent more than `spent`. |
 
-`budgetError` is true, without a `budget`, when the gateway did not answer in time or refused the key (deleted, expired).
+`budgetError` is true, without a `budget`, when the gateway did not answer in time or refused the key (deleted, expired), or its answer was longer than 256 KB.
 
-- **Several budgets:** the gateway gives those of the whole key, of its providers and of single models. `budget` is the one of the whole key that is nearest to its limit. Only if there is none, it is the nearest of the others, which does not count all the key's requests. A provider's budget can therefore be used up while `budget` is not.
+- **Several budgets:** the gateway gives those of the whole key, of its providers and of single models. `budget` is the one of the whole key that is nearest to its limit. Only if there is none, it is the nearest of the others, and `partial` is true. A provider's budget can therefore be used up while `budget` is not.
 - **Not given:** budgets of the team or customer the key belongs to, although they can stop it too.
-- **`resets`:** with "Align to calendar cycle" on, a budget starts again at midnight UTC on the first day of the month, week, quarter or year. Without it, which is the gateway's default, `1M` is **30 days counted from the budget's creation**. The gateway doesn't say which one applies, so `egress` tells by the budget's last start. Just after that setting is turned off, `resets` can be wrong for one period.
+- **`resets`:** with "Align to calendar cycle" on, a budget starts again at midnight UTC on the first day of the month, week, quarter or year. Without it, which is the gateway's default, `1M` is **30 days counted from the budget's creation**. The gateway doesn't say which one applies, so `egress` tells by the budget's last start. If someone turns that setting **on or off** for an existing budget, `resets` can therefore be wrong until the budget's next start. For turned on, `resetsExpected` is true whenever that is possible, so also for each budget that never followed the calendar. For turned off, nothing marks it.
 
 ## Admin commands
 

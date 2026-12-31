@@ -126,6 +126,33 @@ func TestBudgets(t *testing.T) {
 	}
 }
 
+// A broken gateway must not use up the memory egress needs for everyone's AI.
+func TestBudgetAnswerSize(t *testing.T) {
+	captureLogs(t)
+	const budget = `{"id":"b92bb8e5-8f13-42ff-878f-2f3c8272e8bb","max_limit":2,"reset_duration":"1M","last_reset":"2026-12-31T17:25:20.192085559Z","current_usage":0.018000000000000002,"model_config_id":"ff4ef301-f223-48a7-8e71-d1dfc981219e","config_hash":"","created_at":"2026-12-31T17:25:20.192085559Z","updated_at":"2026-12-31T17:25:20.192085559Z"`
+	list := func(n int, s string) string { return "[" + strings.TrimSuffix(strings.Repeat(s+",", n), ",") + "]" }
+	// 100 models, each with its own budget and used: the gateway gives model budgets twice, and each model's use in
+	// each of the key's budgets.
+	model := `{"model_name":"claude-sonnet-4-6-20260101","provider":"anthropic","budgets":[` + budget + `}]}`
+	used := budget + `,"per_model_usage":` + list(100, `{"model":"claude-sonnet-4-6-20260101","provider":"anthropic","total_requests":123456,"total_tokens":1234567890,"total_cost":1234.567890123456,"input_cost":1234.567890123456,"output_cost":1234.567890123456,"additional_cost":0}`) + "}"
+	big := `{"budgets":` + list(2, used) + `,"provider_configs":[{"model_budgets":` + list(100, model) + `}],"model_configs":` + list(100, model) + `}`
+	for name, c := range map[string]struct {
+		answer string
+		ok     bool
+	}{
+		"many models":     {big, true},
+		"longest":         {`{"budgets":[]}` + strings.Repeat(" ", maxQuota-14), true},
+		"longer":          {`{"budgets":[]}` + strings.Repeat(" ", maxQuota-13), false},
+		"4 MB of nothing": {`{"budgets":` + list(4<<20/3, "{}") + `}`, false},
+	} {
+		e, _ := setup(t, realKey, "", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, c.answer) })
+		if b, reason := e.askBudget(context.Background(), "sk-bf-x"); (b != nil) != c.ok {
+			t.Errorf("%s, %d KB: %+v %s", name, len(c.answer)>>10, b, reason)
+		}
+	}
+	t.Log("a real answer with 100 models has", len(big)>>10, "KB")
+}
+
 func TestShownBudget(t *testing.T) {
 	now := time.Date(2027, 1, 20, 12, 0, 0, 0, time.UTC)
 	const made = `"created_at":"2026-12-31T17:25:19.8Z"`
@@ -137,7 +164,7 @@ func TestShownBudget(t *testing.T) {
 			`{"budgets":[{"max_limit":100,"current_usage":50,"reset_duration":"1M"},{"max_limit":5,"current_usage":4,"reset_duration":"1d"},{"max_limit":9,"current_usage":1,"reset_duration":"1w"}],
 			"provider_configs":[{"budgets":[{"max_limit":1,"current_usage":1}]}]}`, aikeys.Budget{Limit: 5, Spent: 4, Period: "1d"}},
 		"only for parts": {
-			`{"budgets":[],"provider_configs":[{},{"budgets":[{"max_limit":10,"current_usage":1}]}],"model_configs":[{"budgets":[{"max_limit":2,"current_usage":1}]}]}`, aikeys.Budget{Limit: 2, Spent: 1}},
+			`{"budgets":[],"provider_configs":[{},{"budgets":[{"max_limit":10,"current_usage":1}]}],"model_configs":[{"budgets":[{"max_limit":2,"current_usage":1}]}]}`, aikeys.Budget{Limit: 2, Spent: 1, Partial: true}},
 		"more for a time": {
 			`{"budgets":[{"max_limit":10,"current_usage":11,"override_amount":5,"override_mode":"cycles","override_cycles_remaining":1}]}`, aikeys.Budget{Limit: 15, Spent: 11}},
 		"that time is over": {
@@ -146,8 +173,10 @@ func TestShownBudget(t *testing.T) {
 			`{"budgets":[{"max_limit":10,"reset_duration":"1M","last_reset":"2027-01-01T00:00:00Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "1M", Resets: "2027-02-01T00:00:00Z"}},
 		"calendar week": {
 			`{"budgets":[{"max_limit":10,"reset_duration":"1w","last_reset":"2027-01-18T00:00:00Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "1w", Resets: "2027-01-25T00:00:00Z"}},
+		"calendar turned on since, or never": {
+			`{"budgets":[{"max_limit":10,"reset_duration":"1M","last_reset":"2027-01-10T08:00:00Z","created_at":"2027-01-10T08:00:00Z"}]}`, aikeys.Budget{Limit: 10, Period: "1M", Resets: "2027-02-09T08:00:00Z", ResetsExpected: true}},
 		"30 days from its creation": {
-			`{"budgets":[{"max_limit":10,"reset_duration":"1M","last_reset":"2026-12-31T17:25:19.8Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "1M", Resets: "2027-01-30T17:25:19Z"}},
+			`{"budgets":[{"max_limit":10,"reset_duration":"1M","last_reset":"2026-12-31T17:25:19.8Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "1M", Resets: "2027-01-30T17:25:19Z", ResetsExpected: true}},
 		"the third period": {
 			`{"budgets":[{"max_limit":10,"reset_duration":"7d","last_reset":"2027-01-14T17:25:19.8Z",` + made + `}]}`, aikeys.Budget{Limit: 10, Period: "7d", Resets: "2027-01-21T17:25:19Z"}},
 		"never": {

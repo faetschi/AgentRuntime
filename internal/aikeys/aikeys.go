@@ -293,6 +293,10 @@ type Budget struct {
 	Spent  float64 `json:"spent"`
 	Period string  `json:"period"`           // as the gateway gives it, such as 1M
 	Resets string  `json:"resets,omitempty"` // RFC 3339, if known
+	// ResetsExpected means that Resets is wrong if the budget was made to follow the calendar after its last start.
+	ResetsExpected bool `json:"resetsExpected,omitempty"`
+	// Partial means that the key has no budget of its own; this one is for a part of its models.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // List returns the keys, and instances with None.
