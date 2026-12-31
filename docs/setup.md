@@ -57,7 +57,7 @@ Each instance uses **one** AI key, for OpenCode or Anthropic. A key can serve on
 | You want | Do this |
 |---|---|
 | One key for everyone | Set `OPENCODE_API_KEY` in `.env` and run the start command again |
-| A key for one team, or shared by some teams | Add a named key and assign it, see below |
+| A key for one team, or shared by some teams | Add a named key and assign it: on the [admin page](#admin-page) under **AI keys**, or by command, see below |
 | An instance with its own plan | `ark assign <instance> none`. An instance admin adds the plan in Pi Roam under **Models → Add provider**. |
 | OpenAI, Gemini, Azure or your own AI server, budgets and costs per team | Start the AI gateway, see [AI gateway](#ai-gateway-optional) |
 
@@ -101,7 +101,9 @@ They then see an **Admin** link after logging in. To everyone else the page does
 - **Overview:** what needs your attention (a nearly full disk, a failed backup, instances over their disk limit, a missing AI key, people without an instance), what runs, what happened last, and what the words on these pages mean.
 - **People:** who is in no instance yet comes first. Search, create a local user, disable and enable, set a new password, add to or remove from instances.
 - **Instances:** running ones first, then the stopped ones. Create, rename, members and their roles, stop, keep running, back up, delete.
-- **AI keys:** see which instance uses which key, and assign one, `default` or `none`.
+- **AI keys:** see which instance uses which key, and assign one, `default` or `none`. Create, replace and delete keys. For the first two the page asks for your own password; if you use the company login, you must have logged in during the last 10 minutes. No page shows a key again. Instances whose key you delete get `none`, not the default key, as that could cost money.
+
+A key typed there passes through Caddy and `edge`, the public services, once. They don't store or log it. If you don't want that, or your browser offers to save it, use `ark add <name>` on the server instead.
 - **Audit log:** each entry in words and as it was recorded. Filter by person or instance.
 
 Restarting, stopping, backing up and deleting go on if you close the browser. The instance's page shows how they went. If AgentRuntime is restarted meanwhile, restarts and deletions are done again, and a stop or backup is marked interrupted: check it.
@@ -115,9 +117,8 @@ Run these on the server:
 | Make or remove a platform admin | `ar user admin <name> on` or `off` |
 | Set a platform admin's password, or enable a disabled one | `ar user passwd <name>`, `ar user enable <name>` |
 | Restore a backup (the instance's page shows the command) | `ar instance restore <id> <file>` |
-| Add or remove AI keys, so a real key never passes through the public service | `ark add <name>`, `ark remove <name>` |
 
-You can't disable yourself there. It never shows or changes `.env`, provider settings or secrets.
+You can't disable yourself there. It never shows a secret, and never changes `.env` or provider settings.
 
 A platform admin can make themselves a member of any instance and then read it. The audit log records that.
 

@@ -9,7 +9,7 @@ import (
 	"github.com/faetschi/agentruntime/internal/aikeys"
 )
 
-// admin lists and assigns AI keys for edge. Instances reach this port too, so only edge's token opens it.
+// admin manages the AI keys for edge. It never gives one out. Instances reach this port too, so only edge's token opens it.
 func (e *egress) admin(w http.ResponseWriter, r *http.Request) {
 	reply := func(status int, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -49,6 +49,33 @@ func (e *egress) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		slog.Info("AI key assigned", "instance", in.Instance, "key", in.Key)
 		reply(http.StatusOK, aikeys.Assigned{Reopen: reopen})
+	case r.Method == http.MethodPost && r.URL.Path == aikeys.SavePath:
+		var in aikeys.Saving
+		// The error is dropped: it could quote a key. So are names in the log, until they are known to be names.
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil {
+			refuse(http.StatusBadRequest, "invalid request")
+			return
+		}
+		if err := e.keys.Save(in.Name, in.Key, in.Replace); err != nil {
+			slog.Warn("saving an AI key", "error", err)
+			refuse(http.StatusBadRequest, err.Error())
+			return
+		}
+		slog.Info("AI key saved", "key", in.Name, "provider", in.Key.Provider, "replaced", in.Replace)
+		reply(http.StatusOK, struct{}{})
+	case r.Method == http.MethodPost && r.URL.Path == aikeys.RemovePath:
+		var in aikeys.Removal
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in); err != nil {
+			refuse(http.StatusBadRequest, "invalid request")
+			return
+		}
+		if err := e.keys.Remove(in.Name, in.InUse...); err != nil {
+			slog.Warn("deleting an AI key", "error", err)
+			refuse(http.StatusBadRequest, err.Error())
+			return
+		}
+		slog.Info("AI key deleted", "key", in.Name, "usedBy", in.InUse)
+		reply(http.StatusOK, struct{}{})
 	default:
 		refuse(http.StatusNotFound, "not found")
 	}

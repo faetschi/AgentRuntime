@@ -183,7 +183,7 @@ networks:
   control:
     internal: true
   outbound:
-  keyadmin: # edge asks egress to list and assign AI keys; no instance is on it
+  keyadmin: # edge manages the AI keys in egress; no instance is on it
     internal: true
   gateway:
 

@@ -17,7 +17,7 @@ import (
 	"github.com/faetschi/agentruntime/internal/keys"
 )
 
-// Providers, by Pi Roam's names for them. Each is also the first part of the path at egress.
+// The providers, by Pi Roam's names for them. Each is also the first part of the path at egress.
 const (
 	OpenCode   = "opencode"
 	OpenCodeGo = "opencode-go"
@@ -25,6 +25,9 @@ const (
 	// Gateway is the optional AI gateway behind egress; the key's secret is a virtual key of it.
 	Gateway = "gateway"
 )
+
+// Providers are all a key can have.
+var Providers = []string{OpenCode, OpenCodeGo, Anthropic, Gateway}
 
 // FromPlan is the provider for the value of AGENTRUNTIME_OPENCODE_PLAN.
 func FromPlan(plan string) (string, error) {
@@ -142,29 +145,61 @@ var validName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 
 // Set adds a key or replaces it for every instance that uses it.
 func (s Store) Set(name string, k Key) error {
-	if !validName.MatchString(name) || name == Default || name == None {
-		return errors.New("a key name has 1 to 40 of a-z 0-9 -, starts and ends with a letter or digit, and is not default or none")
-	}
-	if k.Provider != OpenCode && k.Provider != OpenCodeGo && k.Provider != Anthropic && k.Provider != Gateway {
-		return errors.New("the provider is opencode, opencode-go, anthropic or gateway")
-	}
-	if (k.Provider == Gateway) != (len(k.Use) > 0) || slices.ContainsFunc(k.Use, func(u string) bool { return !validUse.MatchString(u) }) {
-		return errors.New("a gateway key, and only it, needs --use anthropic, openai, google or <gateway provider>/<model>")
-	}
-	if k.Secret == "" || regexp.MustCompile(`[^!-~]`).MatchString(k.Secret) {
-		return errors.New("that is not an API key")
+	if err := valid(name, k); err != nil {
+		return err
 	}
 	return s.change(func(f *file) error { f.Keys[name] = k; return nil })
 }
 
-// Remove deletes a key nobody uses.
-func (s Store) Remove(name string) error {
+// Save is Set for someone who said which of the two they mean, so that nobody replaces a key by accident.
+func (s Store) Save(name string, k Key, replace bool) error {
+	if err := valid(name, k); err != nil {
+		return err
+	}
+	return s.change(func(f *file) error {
+		if _, exists := f.Keys[name]; exists && !replace {
+			return fmt.Errorf("there is a key %q already, replace it or choose another name", name)
+		} else if !exists && replace {
+			return fmt.Errorf("no key %q", name)
+		}
+		f.Keys[name] = k
+		return nil
+	})
+}
+
+// valid checks a key. Its errors never quote what was given: someone may type a key into the wrong field.
+func valid(name string, k Key) error {
+	if !validName.MatchString(name) || name == Default || name == None {
+		return errors.New("a key name has 1 to 40 of a-z 0-9 -, starts and ends with a letter or digit, and is not default or none")
+	}
+	if !slices.Contains(Providers, k.Provider) {
+		return errors.New("the provider is opencode, opencode-go, anthropic or gateway")
+	}
+	if (k.Provider == Gateway) != (len(k.Use) > 0) || slices.ContainsFunc(k.Use, func(u string) bool { return !validUse.MatchString(u) }) {
+		return errors.New("a gateway key, and only it, needs to say what it may use: anthropic, openai, google or <gateway provider>/<model>")
+	}
+	if k.Secret == "" || regexp.MustCompile(`[^!-~]`).MatchString(k.Secret) {
+		return errors.New("that is not an API key")
+	}
+	return nil
+}
+
+// Remove deletes a key. inUse are the instances known to use it, which get None: the default key could cost money
+// nobody agreed to. If others use it by now, nothing is changed.
+func (s Store) Remove(name string, inUse ...string) error {
 	return s.change(func(f *file) error {
 		if _, ok := f.Keys[name]; !ok {
 			return fmt.Errorf("no key %q", name)
 		}
-		if users := f.users(name); len(users) > 0 {
+		users := f.users(name)
+		if len(inUse) == 0 && len(users) > 0 {
 			return fmt.Errorf("key %q is still used by %v, assign them another one first", name, users)
+		}
+		if !slices.Equal(users, slices.Sorted(slices.Values(inUse))) {
+			return fmt.Errorf("other instances use key %q by now, look again", name)
+		}
+		for _, instance := range users {
+			f.Instances[instance] = None
 		}
 		delete(f.Keys, name)
 		return nil

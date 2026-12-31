@@ -25,14 +25,14 @@ func TestKeyAdmin(t *testing.T) {
 		{"Authorization", secret.KeyAdmin()},
 		{"X-Api-Key", secret.KeyAdmin()},
 	} {
-		for _, call := range [][2]string{{"GET", aikeys.ListPath}, {"POST", aikeys.AssignPath}, {"GET", "/_agentruntime/x"}} {
+		for _, call := range [][2]string{{"GET", aikeys.ListPath}, {"POST", aikeys.AssignPath}, {"POST", aikeys.SavePath}, {"POST", aikeys.RemovePath}, {"GET", "/_agentruntime/x"}} {
 			if status, out := send(t, url, call[0], call[1], header...); status != 401 || strings.Contains(out, "team") {
 				t.Errorf("%v %v: %d %s", header, call, status, out)
 			}
 		}
 	}
-	// Nothing but listing and assigning: keys can't be added or read.
-	for _, call := range [][2]string{{"POST", aikeys.ListPath}, {"GET", aikeys.AssignPath}, {"PUT", aikeys.ListPath}, {"GET", "/_agentruntime/keys/team"}} {
+	// Nothing gives a key out.
+	for _, call := range [][2]string{{"POST", aikeys.ListPath}, {"GET", aikeys.AssignPath}, {"GET", aikeys.SavePath}, {"GET", aikeys.RemovePath}, {"PUT", aikeys.ListPath}, {"GET", "/_agentruntime/keys/team"}} {
 		if status, _ := send(t, url, call[0], call[1], "Authorization", auth); status != 404 {
 			t.Errorf("%v: %d", call, status)
 		}
@@ -58,6 +58,36 @@ func TestKeyAdmin(t *testing.T) {
 	}
 	if _, out := send(t, url, "GET", aikeys.ListPath, "Authorization", auth); strings.Contains(out, "secret") {
 		t.Fatal("the list shows a key:", out)
+	}
+
+	// Saving and deleting.
+	lab := aikeys.Key{Provider: aikeys.Gateway, Secret: "lab-secret", Use: []string{"openai"}}
+	if err := c.Save(ctx, "lab", lab, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range []error{
+		c.Save(ctx, "lab", lab, false),
+		c.Save(ctx, "nope", lab, true),
+		c.Save(ctx, "x", aikeys.Key{Provider: aikeys.OpenCode, Secret: "x lab-secret"}, false),
+		c.Save(ctx, "Pasted lab-secret", lab, false),
+		c.Remove(ctx, "team", nil),
+		c.Remove(ctx, "team", []string{"it", "legal"}),
+	} {
+		if refused == nil || strings.Contains(refused.Error(), "lab-secret") {
+			t.Fatal(refused)
+		}
+	}
+	if _, out := send(t, url, "POST", aikeys.SavePath, "Authorization", auth); !strings.Contains(out, "invalid request") {
+		t.Fatal(out)
+	}
+	if err := c.Remove(ctx, "team", []string{"it"}); err != nil {
+		t.Fatal(err)
+	}
+	if name, _, ok, err := e.keys.For("it"); name != aikeys.None || ok || err != nil {
+		t.Fatal("after deleting its key:", name, ok, err)
+	}
+	if strings.Contains(logs.String(), "lab-secret") {
+		t.Fatal("the log shows a key")
 	}
 	if strings.Contains(logs.String(), "team-secret") || strings.Contains(logs.String(), secret.KeyAdmin()) {
 		t.Fatal("the log shows a secret")

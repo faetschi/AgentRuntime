@@ -37,7 +37,7 @@ What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md)
 | `agentruntime-caddy` | 80, 443 (published) | `public` |
 | `agentruntime-edge` | 8080; the portal only for Caddy | `public`, `control`, `keyadmin` (internal), every instance network |
 | `agentruntime-manager` | 8081 | `control` (internal) |
-| `agentruntime-egress` | 3128 (proxy), 3129 (AI and key list) | `outbound`, `gateway`, `keyadmin` as `egress-admin`, every instance network as `egress` |
+| `agentruntime-egress` | 3128 (proxy), 3129 (AI and key management) | `outbound`, `gateway`, `keyadmin` as `egress-admin`, every instance network as `egress` |
 | `agentruntime-gateway` (optional) | 8080, published on `127.0.0.1:8090` | `gateway` only |
 | `ar-i-<id>` | 8799 | `ar-n-<id>` only |
 
@@ -203,14 +203,16 @@ An instance uses one key at most, and a key may serve many instances (`internal/
 
 The provider in `models.json` is also the first part of the path. `opencode-go` goes to `https://opencode.ai/inference/go` in the same way. `anthropic` goes to `https://api.anthropic.com`, for `/v1/messages` and `/v1/messages/count_tokens` only.
 
-### AI key list and assignment
+### AI key management
 
-On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name only the `keyadmin` network has. `Authorization: Bearer <Secret.KeyAdmin()>`, JSON; anything else gets 401, as instances reach this port too. Types and client in `internal/aikeys`. No call takes or returns a key.
+On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name only the `keyadmin` network has. `Authorization: Bearer <Secret.KeyAdmin()>`, JSON; anything else gets 401, as instances reach this port too. Types and client in `internal/aikeys`. No call returns a key.
 
 | Call | Does |
 |---|---|
 | `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. |
 | `POST /_agentruntime/assign` `{"instance", "key"}` | Assigns a key, `default` or `none`. Answers `{"reopen"}`: whether a running instance must be stopped and opened again. |
+| `POST /_agentruntime/save` `{"name", "key": {"provider", "secret", "use"}, "replace"}` | Creates a key; 400 if the name exists. With `replace`, replaces it; 400 if it does not. |
+| `POST /_agentruntime/remove` `{"name", "inUse"}` | Deletes a key. `inUse` must name exactly the instances that use it, or it is 400 and nothing changes. They get `none`. |
 
 ## Admin page
 
@@ -224,10 +226,13 @@ On the portal host, under `/admin`, for platform admins (`users.admin`, set by c
 | `/admin/instances`, `/admin/new-instance` | `/admin/instances` |
 | `/admin/instances/{id}` | `…/rename`, `…/members`, `…/stop`, `…/backup`, `…/keep-running`, `…/key` |
 | `…/members/{name}/remove`, `…/delete` (confirm) | the same address |
-| `/admin/keys` | `/admin/keys` |
+| `/admin/keys` | `/admin/keys` (assign) |
+| `/admin/new-key`, `/admin/keys/{name}/replace`, `…/delete` (confirm) | the same address |
 | `/admin/audit?person=&instance=&page=` | |
 
 The instance pages show each instance's disk use, limit and whether the server enforces it. They never wait for a measurement: `edge` shows the last one with its age, and starts a new one in the background if it is older than a minute.
+
+Creating or replacing a key needs the admin's own password, slowed down like a login, or for a company user a login at most 10 minutes old. `edge` hands the key to `egress` and keeps it nowhere. The audit log has `key create`, `key replace` and `key delete` with the name; the commands in `egress` are not in it.
 
 The keys page can release the assignment of an instance that no longer exists, and nothing else for it. Deleting on the page releases it too; if that fails the deletion still happens and says so. The command can't reach the key file and prints the command to run.
 

@@ -10,10 +10,12 @@ import (
 	"time"
 )
 
-// egress's API for the admin page. It names keys and never carries one.
+// egress's API for the admin page. It takes keys and never gives one out.
 const (
 	ListPath   = "/_agentruntime/keys"   // GET
 	AssignPath = "/_agentruntime/assign" // POST Assignment
+	SavePath   = "/_agentruntime/save"   // POST Saving
+	RemovePath = "/_agentruntime/remove" // POST Removal
 )
 
 // Listing is what there is to assign.
@@ -31,6 +33,19 @@ type Assignment struct {
 // Assigned answers an Assignment.
 type Assigned struct {
 	Reopen bool `json:"reopen"` // see Store.Reassign
+}
+
+// Saving creates a key, or replaces one.
+type Saving struct {
+	Name    string `json:"name"`
+	Key     Key    `json:"key"`
+	Replace bool   `json:"replace"`
+}
+
+// Removal deletes a key that these instances use, see Store.Remove.
+type Removal struct {
+	Name  string   `json:"name"`
+	InUse []string `json:"inUse"`
 }
 
 // Client calls the API.
@@ -52,6 +67,16 @@ func (c Client) Assign(ctx context.Context, instance, key string) (reopen bool, 
 	var out Assigned
 	err = c.call(ctx, http.MethodPost, AssignPath, Assignment{instance, key}, &out)
 	return out.Reopen, err
+}
+
+// Save creates a key, or replaces one.
+func (c Client) Save(ctx context.Context, name string, k Key, replace bool) error {
+	return c.call(ctx, http.MethodPost, SavePath, Saving{name, k, replace}, &struct{}{})
+}
+
+// Remove deletes a key that only these instances use. They get None.
+func (c Client) Remove(ctx context.Context, name string, inUse []string) error {
+	return c.call(ctx, http.MethodPost, RemovePath, Removal{name, inUse}, &struct{}{})
 }
 
 func (c Client) call(ctx context.Context, method, path string, in, out any) error {

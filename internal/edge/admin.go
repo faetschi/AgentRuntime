@@ -19,10 +19,12 @@ import (
 	"github.com/faetschi/agentruntime/internal/store"
 )
 
-// keyAdmin is the part of aikeys.Client that edge uses. Real keys never pass through edge.
+// keyAdmin is the part of aikeys.Client that edge uses. A real key passes through edge only on its way in, to Save.
 type keyAdmin interface {
 	List(ctx context.Context) (aikeys.Listing, error)
 	Assign(ctx context.Context, instance, key string) (reopen bool, err error)
+	Save(ctx context.Context, name string, k aikeys.Key, replace bool) error
+	Remove(ctx context.Context, name string, inUse []string) error
 }
 
 const auditPage = 50
@@ -52,6 +54,9 @@ var done = map[string]string{
 	"started":  "Started. It goes on if you close this page.",
 	"assigned": "Key assigned.",
 	"reopen":   "Key assigned. If the instance is running, stop it and open it again, so it shows the right models.",
+
+	"replaced":   "Key replaced. If you changed the provider or what it may use, stop its running instances and open them again.",
+	"keydeleted": "Key deleted. Instances that used it have no company key now.",
 }
 
 // adminHandler serves /admin. Anyone but an enabled platform admin, checked on every request, sees an unknown page.
@@ -97,6 +102,12 @@ func (e *edge) adminHandler() http.Handler {
 	handle("POST /admin/keys", func(a *admin) {
 		a.assign(a.r.PostFormValue("instance"), "/admin/keys", func(message string) { a.keys(http.StatusBadRequest, message) })
 	})
+	handle("GET /admin/new-key", func(a *admin) { a.newKey(http.StatusOK, "") })
+	handle("POST /admin/new-key", func(a *admin) { a.setKey(false, a.newKey) })
+	handle("GET /admin/keys/{name}/replace", func(a *admin) { a.replaceKey(http.StatusOK, "") })
+	handle("POST /admin/keys/{name}/replace", func(a *admin) { a.setKey(true, a.replaceKey) })
+	handle("GET /admin/keys/{name}/delete", func(a *admin) { a.confirmDeleteKey(http.StatusOK, "") })
+	handle("POST /admin/keys/{name}/delete", (*admin).deleteKey)
 	handle("GET /admin/audit", (*admin).audit)
 	mux.HandleFunc("/", notFound)
 

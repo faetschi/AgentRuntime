@@ -430,6 +430,11 @@ func inWords(action string) string {
 	if key, ok := strings.CutPrefix(action, "key assign "); ok {
 		return "gave {i} the AI key " + key
 	}
+	for _, verb := range []string{"create", "replace", "delete"} {
+		if key, ok := strings.CutPrefix(action, "key "+verb+" "); ok {
+			return verb + "d the AI key " + key
+		}
+	}
 	if file, ok := strings.CutPrefix(action, "instance restore "); ok {
 		return "restored {i} from " + file
 	}

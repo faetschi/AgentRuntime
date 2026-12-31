@@ -45,6 +45,10 @@ func (k *fakeKeys) Assign(_ context.Context, instance, key string) (bool, error)
 	return false, k.err
 }
 
+func (k *fakeKeys) Save(context.Context, string, aikeys.Key, bool) error { return k.err }
+
+func (k *fakeKeys) Remove(context.Context, string, []string) error { return k.err }
+
 // boss is ann, made a platform admin.
 func (v *env) boss() string {
 	v.t.Helper()
@@ -125,7 +129,7 @@ func (v *env) job(id string) store.Job {
 var adminPages = []string{
 	"/admin", "/admin/people", "/admin/people?q=a", "/admin/new-person", "/admin/people/bob", "/admin/people/bob/disable",
 	"/admin/instances", "/admin/new-instance", "/admin/instances/it", "/admin/instances/it/members/ann/remove",
-	"/admin/instances/it/delete", "/admin/keys", "/admin/audit", "/admin/audit?person=ann&instance=it&page=2",
+	"/admin/instances/it/delete", "/admin/keys", "/admin/new-key", "/admin/keys/team/replace", "/admin/keys/team/delete", "/admin/audit", "/admin/audit?person=ann&instance=it&page=2",
 }
 
 var adminPosts = []string{
@@ -133,6 +137,7 @@ var adminPosts = []string{
 	"/admin/people/bob/instances", "/admin/instances", "/admin/instances/it/rename", "/admin/instances/it/members",
 	"/admin/instances/it/members/ann/remove", "/admin/instances/it/stop", "/admin/instances/it/backup",
 	"/admin/instances/it/keep-running", "/admin/instances/it/delete", "/admin/instances/it/key", "/admin/keys",
+	"/admin/new-key", "/admin/keys/team/replace", "/admin/keys/team/delete",
 }
 
 // A form that would do something at every one of the addresses above.
@@ -651,6 +656,7 @@ func TestAuditInWords(t *testing.T) {
 		{"bob", "member remove", "it eve", "Bob B removed eve from IT"},
 		{"bob", "user passwd", "bob", "Bob B set a new password for Bob B"},
 		{"bob", "key assign team", "it", "Bob B gave IT the AI key team"},
+		{"bob", "key replace team", "", "Bob B replaced the AI key team"},
 		{"bob", "instance backup failed", "it", "Bob B could not back up IT"},
 		{"bob", "instance restart interrupted", "it", "Bob B was interrupted by a restart while trying to restart IT"},
 		{"bob", "instance restore it-1.tar.gz", "it", "Bob B restored IT from it-1.tar.gz"},
