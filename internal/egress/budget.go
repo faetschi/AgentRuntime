@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -16,6 +17,9 @@ import (
 const (
 	budgetWait = 2 * time.Second // the key list waits this long at most for the gateway
 	budgetFor  = 30 * time.Second
+	// A real answer has about 1 KB for a model with its own budget and 250 bytes for a used one. In memory a hostile
+	// one is 40 times as long.
+	maxQuota = 256 << 10
 )
 
 // quotaBudget is a budget as the gateway gives it, with the amount an admin added for a time.
@@ -107,8 +111,17 @@ func (e *egress) askBudget(ctx context.Context, secret string) (b *aikeys.Budget
 	if res.StatusCode != http.StatusOK {
 		return nil, strconv.Itoa(res.StatusCode)
 	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxQuota+1))
+	if err != nil {
+		return nil, "no answer"
+	}
+	if len(raw) > maxQuota {
+		return nil, "answer too long"
+	}
+	e.budgetsMu.Lock() // one answer at a time, as this multiplies its size
+	defer e.budgetsMu.Unlock()
 	var q quota
-	if json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&q) != nil || q.Budgets == nil {
+	if json.Unmarshal(raw, &q) != nil || q.Budgets == nil {
 		return nil, "unexpected answer"
 	}
 	return q.show(time.Now()), ""
@@ -118,7 +131,8 @@ func (e *egress) askBudget(ctx context.Context, secret string) (b *aikeys.Budget
 // provider or model: what such a budget has spent is not what the key has spent.
 func (q quota) show(now time.Time) *aikeys.Budget {
 	budgets := q.Budgets
-	if len(budgets) == 0 {
+	partial := len(budgets) == 0
+	if partial {
 		for _, p := range q.Providers {
 			budgets = append(budgets, p.Budgets...)
 		}
@@ -134,9 +148,9 @@ func (q quota) show(now time.Time) *aikeys.Budget {
 		}
 		if used := b.CurrentUsage / limit; limit > 0 && used > nearest {
 			nearest = used
-			*out = aikeys.Budget{Limit: limit, Spent: b.CurrentUsage, Period: b.ResetDuration}
-			if at := b.resets(now); at.After(now) {
-				out.Resets = at.UTC().Format(time.RFC3339)
+			*out = aikeys.Budget{Limit: limit, Spent: b.CurrentUsage, Period: b.ResetDuration, Partial: partial}
+			if at, expected := b.resets(now); at.After(now) {
+				out.Resets, out.ResetsExpected = at.UTC().Format(time.RFC3339), expected
 			}
 		}
 	}
@@ -145,29 +159,31 @@ func (q quota) show(now time.Time) *aikeys.Budget {
 
 // resets is when the budget starts again, or zero. The gateway does not say, nor whether the budget follows the
 // calendar; its last start tells: on the calendar that is midnight UTC on the first day of the period, else periods
-// are counted from the budget's creation, a month as 30 days.
-// shortcut: wrong for one period after "calendar aligned" is turned off, until the gateway gives that setting here.
-func (b quotaBudget) resets(now time.Time) time.Time {
+// are counted from the budget's creation, a month as 30 days. Then it is only expected if the period could follow the
+// calendar: that may have been turned on since.
+// shortcut: wrong until the next start after that setting is changed, on or off, until the gateway gives it here.
+func (b quotaBudget) resets(now time.Time) (at time.Time, expected bool) {
 	last := b.LastReset.UTC()
 	if last.Equal(last.Truncate(24 * time.Hour)) {
 		switch {
 		case b.ResetDuration == "1d":
-			return last.AddDate(0, 0, 1)
+			return last.AddDate(0, 0, 1), false
 		case b.ResetDuration == "1w" && last.Weekday() == time.Monday:
-			return last.AddDate(0, 0, 7)
+			return last.AddDate(0, 0, 7), false
 		case b.ResetDuration == "1M" && last.Day() == 1:
-			return last.AddDate(0, 1, 0)
+			return last.AddDate(0, 1, 0), false
 		case b.ResetDuration == "1Q" && last.Day() == 1:
-			return last.AddDate(0, 3, 0)
+			return last.AddDate(0, 3, 0), false
 		case b.ResetDuration == "1Y" && last.YearDay() == 1:
-			return last.AddDate(1, 0, 0)
+			return last.AddDate(1, 0, 0), false
 		}
 	}
 	period := rolling(b.ResetDuration)
 	if period <= 0 || b.CreatedAt.IsZero() || now.Before(b.CreatedAt) {
-		return time.Time{}
+		return time.Time{}, false
 	}
-	return b.CreatedAt.Add((now.Sub(b.CreatedAt)/period + 1) * period)
+	return b.CreatedAt.Add((now.Sub(b.CreatedAt)/period + 1) * period),
+		slices.Contains([]string{"1d", "1w", "1M", "1Q", "1Y"}, b.ResetDuration)
 }
 
 // rolling is the length of a period such as 1M, 7d or 12h as the gateway counts it, or 0, also for "never".

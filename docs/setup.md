@@ -176,7 +176,7 @@ For a **custom provider** (last entry in the list, "Custom provider...", base fo
 - Set **Allowed routes** to **Custom** and add `POST` with `/v1/chat/completions`. Save.
 - Set its prices under Models → **Pricing Overrides**, or no budget applies to it.
 
-2. **A virtual key per team** (<http://localhost:8090/workspace/governance/virtual-keys> → Add Virtual Key): choose its providers and models, and a monthly budget.
+2. **A virtual key per team** (<http://localhost:8090/workspace/governance/virtual-keys> → Add Virtual Key): choose its providers and models, and a monthly budget. It starts again on the first of the month (midnight UTC) only if you turn on **Align to calendar cycle**, otherwise every 30 days from its creation.
 3. **Tell AgentRuntime:**
 
 ```bash
@@ -191,7 +191,6 @@ Pi Roam shows **its whole list** for `anthropic`, `openai` and `google`. Choosin
 ### Budgets and costs
 
 - Costs are estimates from a price list. **The provider's bill is what counts.** AgentRuntime brings a list for Anthropic, OpenAI and Gemini, so budgets hold from the first request. The gateway then downloads the current one from `getbifrost.ai`, at its start and once a day. [Without access to that site](#prices-without-access-to-getbifrostai) it keeps the prices it has.
-- The AI keys page shows each gateway key's budget and what was spent; it starts again on the first of the month (midnight UTC) only if **Align to calendar cycle** is on for the virtual key, otherwise every 30 days from its creation.
 - A request is refused once the budget is used up. The one that crosses the line still runs, and so do others already running.
 - A model **without a price is not counted**, so no budget applies to it. That is the case for custom providers until you set prices.
 - A client that streams Chat Completions through the gateway must send `"stream_options": {"include_usage": true}`, or it is refused: its use could not be counted. Pi Roam always does.
