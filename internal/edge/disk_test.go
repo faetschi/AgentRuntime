@@ -3,6 +3,7 @@ package edge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -261,6 +262,51 @@ func TestLooksAreApart(t *testing.T) {
 	})
 }
 
+// With 100 instances and time for 10 a look, each gets its turn, the one known to be over its limit first, and nobody is
+// held or stopped only because the turn did not come.
+func TestHundredSlowInstances(t *testing.T) {
+	v := setup(t)
+	m := v.manager
+	var ids []string
+	m.set(func() {
+		m.usage = map[string]managerapi.Usage{}
+		for n := range 100 {
+			id := fmt.Sprintf("i%02d", n)
+			ids = append(ids, id)
+			v.must(v.db.CreateInstance(id, id, false))
+			m.running[id], m.usage[id] = "x", home(1)
+		}
+		m.usage["i70"] = home(21)
+	})
+	// The admin page measured them with room on the disk.
+	if _, err := v.e.measure(t.Context(), slices.Clone(ids), false); err != nil {
+		t.Fatal(err)
+	}
+	m.set(func() { m.limits, m.reach = lowDiskNow, 10 })
+	turns := map[string]int{}
+	for look := range 20 {
+		time.Sleep(20 * time.Millisecond) // looks are a minute apart, and Windows's clock is coarse
+		v.e.stopOverLimit(t.Context())
+		if got := v.stoppedOverLimit(); !slices.Equal(got, []string{"i70"}) {
+			t.Fatal("stopped after look", look+1, got)
+		}
+		for _, id := range m.reached {
+			turns[id]++
+		}
+		if n := len(v.e.unmeasured()); n < 89 {
+			t.Error("the overview names only", n)
+		}
+	}
+	for _, id := range ids {
+		if id != "i70" && turns[id] < 2 {
+			t.Error(id, "was measured", turns[id], "times in 20 looks")
+		}
+	}
+	if len(m.held) != 0 || len(m.running) != 99 {
+		t.Error("held", m.held, "running", len(m.running))
+	}
+}
+
 func TestStartOverLimit(t *testing.T) {
 	v := setup(t)
 	ann := v.login("ann")
@@ -335,8 +381,14 @@ func TestDiskOnAdminPages(t *testing.T) {
 				t.Error("missing", want, page)
 			}
 		}
+		if strings.Contains(page, "unknown (") {
+			t.Error("a reason nobody knows", page)
+		}
 	}
 	if n := v.manager.count(&v.manager.measured); n != 1 {
 		t.Error("measured", n, "times")
+	}
+	if got := diskText(map[string]managerapi.Usage{"it": {Skipped: true}}, time.Now(), "it"); got.Use != "unknown" {
+		t.Error("one whose turn did not come:", got)
 	}
 }

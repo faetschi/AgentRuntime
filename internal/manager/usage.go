@@ -23,9 +23,11 @@ import (
 
 const (
 	labelMeasure = "agentruntime.measure"
-	// measureTime bounds one measurement. What it did not reach by then stays unmeasured.
+	// measureTime bounds the count of one instance.
 	measureTime = 2 * time.Minute
-	// measuresAtOnce is how many instances are counted at a time.
+	// roundTime is how long one call begins new counts: enough for 100 instances of 7 seconds each. The others are skipped.
+	roundTime = 3 * time.Minute
+	// measuresAtOnce is how many instances are counted at a time, for all calls together.
 	measuresAtOnce = 4
 
 	// Docker's own count leaves out volumes with options, which limited ones are. So this counts, read-only. df says
@@ -70,6 +72,21 @@ func (m *manager) volumes(ctx context.Context, ids []string) (map[string][2]*vol
 	return volumes, nil
 }
 
+// place waits for one of the places for counting, which the caller gives back. Those who wait get one in the order they
+// came, so a call that waits for one at a time never keeps another waiting for all its instances.
+func (m *manager) place(ctx context.Context) bool {
+	select {
+	case m.places <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	if ctx.Err() != nil { // both were ready
+		<-m.places
+		return false
+	}
+	return true
+}
+
 // usage measures the volumes of these instances. It takes no instance's lock: nothing waits for it. Each instance has a
 // container of its own, so its files can't use up the memory another one's count needs. They get their turn in the order
 // of ids.
@@ -82,20 +99,26 @@ func (m *manager) usage(ctx context.Context, ids []string) (map[string]managerap
 	if len(volumes) == 0 {
 		return out, nil
 	}
-	measuring, cancel := context.WithTimeout(ctx, measureTime)
+	round, cancel := context.WithTimeout(ctx, roundTime)
 	defer cancel()
 	var mu sync.Mutex // guards out and errs
 	var errs []error
 	var wg sync.WaitGroup
-	places := make(chan struct{}, measuresAtOnce)
 	for _, id := range ids {
 		of, ok := volumes[id]
 		if !ok {
 			continue
 		}
-		places <- struct{}{} // each gives it back once the time is up
+		if !m.place(round) {
+			mu.Lock()
+			out[id] = managerapi.Usage{Skipped: true}
+			mu.Unlock()
+			continue
+		}
 		wg.Go(func() {
-			defer func() { <-places }()
+			defer func() { <-m.places }()
+			measuring, cancel := context.WithTimeout(ctx, measureTime)
+			defer cancel()
 			u, err := m.measure(measuring, of)
 			mu.Lock()
 			defer mu.Unlock()
@@ -111,7 +134,8 @@ func (m *manager) usage(ctx context.Context, ids []string) (map[string]managerap
 		return nil, errors.Join(errs...)
 	}
 
-	helpers, err := m.helpers(ctx)
+	// One of a backup that is there outside a call is only left over, and changes nothing in the volumes.
+	helpers, err := m.helpers(ctx, labelHelper+"="+restoring)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +156,10 @@ func (m *manager) usageStill(ctx context.Context, id string) (managerapi.Usage, 
 	if err != nil || len(volumes) == 0 {
 		return managerapi.Usage{}, err
 	}
+	if !m.place(ctx) { // before the programs are held too
+		return managerapi.Usage{}, ctx.Err()
+	}
+	defer func() { <-m.places }()
 	measuring, cancel := context.WithTimeout(ctx, measureTime)
 	defer cancel()
 	if running(c) {
@@ -272,13 +300,8 @@ func (m *manager) await(ctx context.Context, name string) (string, error) {
 }
 
 // removeMeasures removes the containers of run that a manager left when it was cut off.
-func (m *manager) removeMeasures(ctx context.Context) {
-	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelMeasure)})
-	if err != nil {
-		slog.Error("listing measuring containers", "error", err)
-		return
-	}
-	for _, c := range list.Items {
+func (m *manager) removeMeasures(ctx context.Context, left []container.Summary) {
+	for _, c := range left {
 		if _, err := m.docker.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 			slog.Error("remove a measuring container", "error", err)
 		}
