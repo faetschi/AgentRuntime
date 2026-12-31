@@ -115,7 +115,7 @@ func (e *edge) serveInstance(w http.ResponseWriter, r *http.Request, id string) 
 	if pageVisit(r) {
 		// A failed start is kept a while, so the page's refresh shows it instead of starting over.
 		s := e.startInstance(id, 10*time.Second)
-		if !e.await(ctx, s) {
+		if !e.await(ctx, r, s) {
 			h := w.Header()
 			h.Set("Content-Security-Policy", e.csp("'none'"))
 			h.Set("Cache-Control", "no-store")

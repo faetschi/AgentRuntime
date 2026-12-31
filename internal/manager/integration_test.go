@@ -464,6 +464,52 @@ func TestIntegration(t *testing.T) {
 	if on(m.edge, a) || on(m.egress, a) {
 		t.Error("repair attached a stopped instance")
 	}
+	// twice the CPUs until it is ready, for one start at a time
+	mostCPUs := func() (most int64) {
+		t.Helper()
+		ready := make(chan struct{})
+		go func() { defer close(ready); api.Ensure(ctx, a) }()
+		for {
+			most = max(most, inspect(an).HostConfig.NanoCPUs)
+			select {
+			case <-ready:
+				if h := inspect(an); !h.State.Running || h.HostConfig.NanoCPUs != m.nanoCPUs {
+					t.Errorf("after the start: running %v, %d CPUs", h.State.Running, h.HostConfig.NanoCPUs)
+				}
+				if _, err := api.Stop(ctx, a); err != nil {
+					t.Fatal(err)
+				}
+				return most
+			default:
+			}
+		}
+	}
+	if got := mostCPUs(); got != 2*m.nanoCPUs {
+		t.Errorf("a start had %d CPUs", got)
+	}
+	m.boost.Lock()
+	if got := mostCPUs(); got != m.nanoCPUs {
+		t.Errorf("a second start had %d CPUs", got)
+	}
+	m.boost.Unlock()
+	// a manager that was cut off during a start leaves twice the CPUs
+	if err := m.limitCPUs(ctx, bn, 2*m.nanoCPUs); err != nil {
+		t.Fatal(err)
+	}
+	if h := inspect(bn).HostConfig; h.NanoCPUs != 2*m.nanoCPUs || h.Memory != m.memory || h.MemorySwap != m.memory || *h.PidsLimit != m.pids {
+		t.Errorf("only the CPU limit should change: %+v", h.Resources)
+	}
+	m.repair(ctx)
+	if h := inspect(bn).HostConfig; h.NanoCPUs != m.nanoCPUs {
+		t.Errorf("repair left %d CPUs", h.NanoCPUs)
+	}
+	// more CPUs than any server has: Docker refuses the limit, and a running instance goes on
+	cpus, runs := m.nanoCPUs, inspect(bn).State.StartedAt
+	m.nanoCPUs = 1e15
+	if s, err := api.Ensure(ctx, b); err != nil || s.StartedAt != runs {
+		t.Errorf("a refused CPU limit touched a running instance: %+v %v", s, err)
+	}
+	m.nanoCPUs = cpus
 	if restarted := ensure(a); restarted.StartedAt == first.StartedAt || inspect(an).ID != id1 {
 		t.Errorf("restart: %+v", restarted)
 	}

@@ -48,7 +48,7 @@ ar member add alice alice --admin
 
 Then open <https://agentruntime.localhost>. The browser says the connection is not private. That's expected at first: [HTTPS without the browser warning](#https-without-the-browser-warning) gets rid of it.
 
-Opening a stopped instance takes 15 to 20 seconds, and longer after an update. A page says that it is starting and goes on by itself.
+Opening a stopped instance takes 5 to 10 seconds, and longer after an update or when several start at once. A page says that it is starting and goes on by itself.
 
 ## 3. Connect the AI
 
@@ -324,7 +324,7 @@ Disable or delete the account at the provider, as you would anyway. AgentRuntime
 
 | To | Run |
 |---|---|
-| Remove someone from an instance, at once | `ar member remove it bob`. The instance restarts, so nothing they left running goes on. The others are back after about 20 seconds, but running agent tasks are interrupted. Add `--no-restart` if someone just changes teams. |
+| Remove someone from an instance, at once | `ar member remove it bob`. The instance restarts, so nothing they left running goes on. The others are back after about 10 seconds, but running agent tasks are interrupted. Add `--no-restart` if someone just changes teams. |
 | Lock someone out everywhere | `ar user disable bob`. Restarts their running instances too, unless you add `--no-restart`. |
 | Set a new password | `ar user passwd bob` |
 | Rename an instance (the ID and address stay) | `ar instance rename it "IT Department"` |

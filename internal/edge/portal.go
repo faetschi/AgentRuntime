@@ -281,7 +281,7 @@ func (e *edge) openInstance(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	if !e.await(r.Context(), s) {
+	if !e.await(r.Context(), r, s) {
 		render(w, http.StatusOK, "starting", "/open/"+id)
 		return
 	}

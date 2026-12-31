@@ -277,7 +277,7 @@ docs/                   M0 checks and notes
 | Pi Roam changes quickly and breaks our plugin | Pin versions; the plugin uses only the public v1 API; M0 checks run on every upgrade |
 | The project stalls (most commits come from one person) | MIT licence, data on our own volumes, small coupling |
 | IT is unhappy without Claude Code or Codex | Have two IT people do real work on the MVP |
-| Cold start feels slow (15 to 20 seconds) | A "Starting" page that goes on by itself |
+| Cold start feels slow (5 to 10 seconds) | Twice the CPUs during the start, and a "Starting" page that goes on by itself |
 
 ---
 
