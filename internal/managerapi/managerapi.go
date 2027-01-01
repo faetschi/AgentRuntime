@@ -126,7 +126,8 @@ func (u Usage) Unmeasured() bool {
 	return u.Home.Used < 0 && u.Home.Limit > 0 || u.Tmp.Used < 0 && u.Tmp.Limit > 0
 }
 
-// Health is how a running instance does. The zero value means not measured yet.
+// Health is how a running instance does. The zero value means not measured yet. Of a stopped one it has only Ended and
+// OutOfMemory, and there is none if it stopped for another reason.
 type Health struct {
 	CheckedAt   string `json:"checkedAt,omitempty"`  // RFC 3339, when it was last asked
 	AnsweredAt  string `json:"answeredAt,omitempty"` // when Pi Roam last answered
@@ -135,6 +136,7 @@ type Health struct {
 	MemoryLimit int64  `json:"memoryLimit"`
 	StartedAt   string `json:"startedAt,omitempty"`
 	OutOfMemory string `json:"outOfMemory,omitempty"` // when memory last ran out and something was killed, if known
+	Ended       bool   `json:"ended,omitempty"`       // that ended the last run; says nothing once it runs again
 }
 
 // Answer is what edge found when it asked an instance's Pi Roam. The manager is not on the instances' networks.

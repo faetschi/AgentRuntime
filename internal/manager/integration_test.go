@@ -241,22 +241,36 @@ func TestIntegration(t *testing.T) {
 	}
 	t.Logf("health: %+v, with a file in the cache %+v", fresh, cached)
 
-	// A program runs out of memory. In an instance of its own: Linux 7.0 often kills the main process too.
+	// A program runs out of memory. In an instance of its own: Linux 7.0 often kills the main process too. Either way the
+	// reason is known, and that the instance ended only if it did.
 	ensure(hungry)
-	m.exec(ctx, managerapi.ContainerName(hungry), time.Minute, "sh", "-c",
-		`echo 1000 > /proc/self/oom_score_adj; exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'`)
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
-		m.health.mu.Lock()
-		at := m.health.oom[hungry]
-		m.health.mu.Unlock()
-		if at != "" {
-			t.Logf("out of memory %s, then %+v", at, inspect(managerapi.ContainerName(hungry)).State)
-			break
+	health(hungry)
+	hn := managerapi.ContainerName(hungry)
+	known := func(ended bool) bool {
+		t.Helper()
+		all, err := api.Health(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if time.Now().After(deadline) {
-			t.Error("nobody noticed that memory ran out")
-			break
+		return all[hungry].OutOfMemory != "" && all[hungry].Ended == ended
+	}
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Minute); !ok(); time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %+v", what, inspect(hn).State)
+			}
 		}
+	}
+	const eat = `(echo 1000 > /proc/self/oom_score_adj; exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))')`
+	m.exec(ctx, hn, time.Minute, "sh", "-c", eat)
+	until("nobody noticed that memory ran out", func() bool { return known(!inspect(hn).State.Running) })
+	t.Logf("out of memory, then %+v", inspect(hn).State)
+	m.exec(ctx, hn, time.Minute, "sh", "-c", eat+"; kill -9 -1") // now it ends for certain, if it has not yet
+	until("nobody knows why it ended", func() bool { return known(true) })
+	ensure(hungry)
+	if h := health(hungry); h.Ended || h.OutOfMemory == "" {
+		t.Errorf("after a new start: %+v", h)
 	}
 	if err := api.Remove(ctx, hungry); err != nil {
 		t.Error(err)

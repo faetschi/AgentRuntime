@@ -6,6 +6,7 @@ For trying the MVP on one machine and for a first real server. Commands run in t
 
 - Git, and Docker Engine 28 or newer with Compose, installed as in [Docker's documentation](https://docs.docker.com/engine/install/), or Docker Desktop. On Linux, your user must be in the `docker` group.
 - Tested with Engine 29 on Docker Desktop, and on Ubuntu 24.04, Debian 12 and AlmaLinux 9 as simulated servers (containers), not yet on a real one.
+- On a server with Linux 7.0, one program that uses up an instance's memory can end the whole instance. We saw this on 7.0, not on 5.15 and 6.8.
 - About 5 GB of disk for the images, and memory for the instances: each may use up to 4 GB.
 - Chrome, Firefox 147 or Safari 26.2, or newer (Pi Roam's requirement).
 
@@ -109,7 +110,7 @@ They then see an **Admin** link after logging in. To everyone else the page does
 - **Overview:** what needs your attention (a nearly full disk, a failed backup, instances over their disk limit, a missing AI key, people without an instance), how the running instances do, and what happened last. **Help** says what the words on these pages mean.
 - **People:** who is in no instance yet comes first. Search, create a local user, change the name in the title, disable and enable, delete, set a new password, add to or remove from instances.
 - **Instances:** those that need a look first, the stopped ones last. Create, rename in the title, members and their roles, [limited rights for users](#limited-rights-for-users), stop, keep running, back up, delete.
-- **Health:** *Not answering* means that it was asked at least twice in a row without an answer: stop it and open it again. *Memory* or *Disk nearly full* is from 90%. *Answers slowly* is a second or more. *Stopped* is normal.
+- **Health:** *Not answering* means that it was asked at least twice in a row without an answer: stop it and open it again. *Memory* or *Disk nearly full* is from 90%. *Answers slowly* is a second or more. *Stopped* is normal. *Stopped: memory ran out* means that this ended the instance: its programs needed more than it may use, or the whole server had none left. Opening it starts it again, and *Keep running* does so by itself. Usually only the program that was too big ends.
 - **AI keys:** see which instance uses which key, and assign one, `default` or `none`. A key for one person is the key of their own instance, where nobody else is a member. Create, replace and delete keys. For the first two the page asks for your own password; if you use the company login, you must have logged in during the last 10 minutes. No page shows a key again. Instances whose key you delete get `none`, not the default key, as that could cost money. If creating, replacing or deleting fails halfway, the audit log says that it was tried.
 - **Audit log:** each entry in words and as it was recorded. Filter by person or instance.
 

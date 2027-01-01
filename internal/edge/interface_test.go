@@ -167,6 +167,8 @@ func TestHealthOf(t *testing.T) {
 	}{
 		{"well", "running", "", good, diskRow{}, "running", "Healthy"},
 		{"stopped, whatever was measured", "stopped", "", good, diskRow{}, "stopped", "Stopped"},
+		{"ended by memory", "stopped", "", managerapi.Health{Ended: true, OutOfMemory: at(0)}, diskRow{}, "stopped", "Stopped: memory ran out"},
+		{"ended by memory, started again", "running", "", managerapi.Health{Ended: true, OutOfMemory: at(0)}, diskRow{}, "running", "Running"},
 		{"stopped and full", "stopped", "", managerapi.Health{}, full, "stopped", "Stopped"},
 		{"the manager does not answer", "unknown", "", managerapi.Health{}, diskRow{}, "unknown", "Not known"},
 		{"never asked", "running", "", managerapi.Health{}, diskRow{}, "running", "Running"},
@@ -202,6 +204,14 @@ func TestHealthOnPages(t *testing.T) {
 	}
 	for _, p := range []string{"/admin/instances", "/admin/instances/it"} {
 		if page := v.view(ann, p, 200); !strings.Contains(page, "Not answering") || !strings.Contains(page, "4 min ago") || !strings.Contains(page, "9.8 GB") {
+			t.Error(p, page)
+		}
+	}
+	v.manager.set(func() {
+		v.manager.health["legal"] = managerapi.Health{Ended: true, OutOfMemory: now.Add(-6 * time.Minute).Format(time.RFC3339)}
+	})
+	for _, p := range []string{"/admin/instances", "/admin/instances/legal"} {
+		if page := v.view(ann, p, 200); !strings.Contains(page, "Stopped: memory ran out") || !strings.Contains(page, "6 min ago") {
 			t.Error(p, page)
 		}
 	}

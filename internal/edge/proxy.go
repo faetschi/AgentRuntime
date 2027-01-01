@@ -120,7 +120,7 @@ func (e *edge) serveInstance(w http.ResponseWriter, r *http.Request, id string) 
 			h := w.Header()
 			h.Set("Content-Security-Policy", e.csp("'none'"))
 			h.Set("Cache-Control", "no-store")
-			render(w, http.StatusOK, "starting", "")
+			e.starting(w, r, id, "")
 			return
 		}
 		if s.err != nil {
