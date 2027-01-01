@@ -219,7 +219,7 @@ hard() {
 	check "it opens" use it /root/alice.jar
 
 	echo "--- the admin page"
-	check "shows use, limit and where it is not enforced" admin_shows " of 1 GB" "<small>not enforced</small>"
+	check "shows use, limit and where it is not enforced" admin_shows "of 1 GB" "<small>not enforced</small>"
 	check "and who enforces it" sh -c '. /src/test/linux/lib.sh; web -b /root/alice.jar "https://$DOMAIN/admin/instances/it" | grep -q "The limit is enforced by the server"'
 	sed 's/^/  /' /root/admin.txt
 	finish
@@ -254,7 +254,7 @@ again() {
 	check "it is empty and has the limit" sh -c "[ $(size_of ops /home/pi) = $GB ] && . /src/test/linux/lib.sh && inst ops '[ ! -e ~/top ] && [ ! -e ~/old ]'"
 	check "the old one goes" wait_until 900 is_gone "$home"
 	echo "      after $(($(date +%s) - start)) s"
-	check "the admin page shows it" admin_shows " of 1 GB"
+	check "the admin page shows it" admin_shows "of 1 GB"
 	refute "an instance without an enforced limit" grep "not enforced" /root/admin.txt
 	sed 's/^/  /' /root/admin.txt
 

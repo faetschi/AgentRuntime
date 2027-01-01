@@ -11,7 +11,7 @@ var _ = template.Must(pages.Parse(`
 <a class="plate tile" href="/admin/instances"><span>Running</span><strong>{{if .Unknown}}not known{{else}}{{len .Running}}{{end}}{{with .Places}} <small>of {{.}} places</small>{{end}}</strong>{{if .Places}}<span class="sockets" aria-hidden="true">{{range .Running}}<i class="lit"></i>{{end}}{{range .Free}}<i></i>{{end}}</span>{{end}}</a>
 <a class="plate tile" href="/admin/people"><span>People</span><strong>{{.People}}</strong>{{with .Disabled}}<small>{{.}} disabled</small>{{end}}</a>
 <a class="plate tile" href="/admin/keys"><span>AI keys</span><strong>{{if .KeysDown}}not known{{else}}{{.KeyCount}}{{end}}</strong></a>
-<div class="plate tile"><span>Server disk</span>{{with .Disk}}<strong>{{.Free}} GB <small>free of {{.Total}}</small></strong>{{template "bar" .Bar}}{{else}}<strong>not known</strong>{{end}}</div>
+<div class="plate tile"><span>Server disk</span>{{with .Disk}}<strong>{{.Free}}</strong><small>free of {{.Total}}</small>{{template "bar" .Bar}}{{else}}<strong>not known</strong>{{end}}</div>
 </div>
 <div class="cols"><div class="stack">
 <section class="plate">{{if .Problems}}<h2>Needs attention <span class="count">{{.Problems}}</span></h2>{{else if .NotAllKnown}}<h2>{{template "lamp" (lamp "unknown" "Not everything is known right now")}}</h2>{{else}}<h2>{{template "lamp" (lamp "running" "Everything is all right")}}</h2>{{end}}
@@ -178,7 +178,7 @@ var _ = template.Must(pages.Parse(`
 <td data-label="Members"><span class="tag">{{icon "users"}}{{len .Members}}<span class="hidden"> members</span></span></td>
 <td data-label="AI key"><span class="tag">{{icon "key-round"}}{{.Key}}</span></td>
 <td data-label="Memory">{{with .Health.Memory}}<div class="small-meter"><span>{{.Text}}</span>{{template "bar" .}}</div>{{else}}{{if .Health.Running}}<small>not known</small>{{end}}{{end}}</td>
-<td data-label="Disk"><div class="small-meter"><span>{{.Disk.Home.Text}}{{with .Disk.Limit}} of {{.}}{{end}}</span>{{if .Disk.Limit}}{{template "bar" .Disk.Home}}{{end}}{{with .Disk.Tmp.Text}}<small>+ {{.}} temporary</small>{{end}}{{if eq .Disk.Enforced "not enforced"}}<small>not enforced</small>{{end}}</div></td>
+<td data-label="Disk"><div class="small-meter"><span>{{.Disk.Home.Text}}{{with .Disk.Limit}} <span class="whole">of {{.}}</span>{{end}}</span>{{if .Disk.Limit}}{{template "bar" .Disk.Home}}{{end}}{{with .Disk.Tmp.Text}}<small>+ {{.}} temporary</small>{{end}}{{if eq .Disk.Enforced "not enforced"}}<small>not enforced</small>{{end}}</div></td>
 <td class="act">{{template "menu" .Menu}}</td>
 </tr>{{end}}</tbody></table></div>
 <p class="hint">{{.Measured}}</p>{{else}}{{template "empty" (empty "search" "No instance found" "")}}{{end}}
@@ -217,7 +217,7 @@ var _ = template.Must(pages.Parse(`
 <td class="act"><a class="button icon" href="/admin/instances/{{.Instance}}/members/{{.User}}/remove" title="Remove" aria-label="Remove {{index $.Names .User}}" data-ask>{{icon "user-minus"}}</a></td>
 </tr>{{end}}</tbody></table>{{else}}{{template "empty" (empty "users" "No members yet" "Nobody can open it until you add someone.")}}{{end}}
 {{if .Others}}<form method="post" action="/admin/instances/{{.I.ID}}/members" class="add" autocomplete="off">{{template "finder" ((finder "user" "Add a person" "everyone").Needed)}}{{template "role" (role "Role of the new member" false)}}<button>{{icon "user-plus"}}Add</button></form>
-<datalist id="everyone">{{range .Others}}<option value="{{.Name}}">{{.Display}}{{if .Disabled}} (disabled){{end}}</option>{{end}}</datalist>{{end}}
+<datalist id="everyone">{{range .Others}}<option value="{{.Name}}">{{.Display}}{{if .Disabled}} (disabled){{end}}</option>{{end}}</datalist>{{else}}<p class="hint">Everyone is a member.</p>{{end}}
 {{template "panelEnd"}}{{template "jobs" .}}
 </div>{{end}}
 {{define "instance-how"}}<div class="stack side" id="how">
@@ -261,7 +261,7 @@ var _ = template.Must(pages.Parse(`
 <div class="plate table"><table class="keys">
 <thead><tr><th scope="col">Key</th><th scope="col">Used by</th><th scope="col">{{if .Gateway}}Spent{{end}}</th><th scope="col"><span class="hidden">More</span></th></tr></thead>
 <tbody><tr>
-<td data-label="Key" class="name"><strong>default</strong>{{with .Listing.DefaultProvider}}<small>{{.}}</small>{{else}} {{template "lamp" (lamp "failed" "Not set")}}{{end}}</td>
+<td data-label="Key" class="name"><strong>default</strong>{{with .Listing.DefaultProvider}}<small>{{.}}</small>{{else}}{{if .Default}} {{template "lamp" (lamp "failed" "Not set")}}{{else}}<small>not set</small>{{end}}{{end}}</td>
 <td data-label="Used by">{{with .Default}}{{template "chips" .}}{{else}}<span class="none">Nobody</span>{{end}}</td><td data-label="Spent"></td>
 <td class="act">{{template "info" (info "the default key" "The company's shared key, for every instance without another one. It is OPENCODE_API_KEY in the file .env on the server. What it spends is not known here. The numbers below are the AI gateway's estimates.")}}</td>
 </tr>{{range .Rows}}<tr>
@@ -285,5 +285,5 @@ var _ = template.Must(pages.Parse(`
 <thead><tr><th scope="col">When<span class="nojs"> (UTC)</span></th><th scope="col">What happened</th><th scope="col">As recorded</th></tr></thead>
 <tbody>{{range .Log}}<tr><td data-label="When"><small>{{template "time" (clock .At)}}</small></td><td data-label="What"><div>{{template "piece" .Who}} {{template "what" .What}}</div></td><td data-label="Recorded"><div class="items"><span>{{.Actor}}</span> <span>{{.Action}}</span> <span>{{.Target}}</span></div></td></tr>
 {{end}}</tbody></table></div>{{else}}{{template "empty" (empty "search" "Nothing found" "Filter by a user name or an instance ID.")}}{{end}}
-<p class="pages">{{with .Newer}}<a href="{{.}}">Newer</a>{{end}} <span>Page {{.Page}}</span> {{with .Older}}<a href="{{.}}">Older</a>{{end}}</p>{{end}}
+{{if or .Newer .Older}}<p class="pages">{{with .Newer}}<a href="{{.}}">Newer</a>{{end}} <span>Page {{.Page}}</span> {{with .Older}}<a href="{{.}}">Older</a>{{end}}</p>{{end}}{{end}}
 `))

@@ -217,6 +217,7 @@ main > .crumb { margin-bottom: 1rem; }
 /* Panels */
 .plate { position: relative; min-width: 0; padding: 1.5rem 1.75rem 1.65rem; border-radius: 14px; background: var(--plate); }
 .plate > h2 { display: flex; align-items: center; gap: .5rem; min-height: 1.75rem; margin-bottom: 1rem; }
+.plate > h2:only-child { margin-bottom: 0; }
 .plate > h2 .info { margin-left: auto; }
 .count { color: var(--soft); }
 .table { padding-block: .75rem; }
@@ -253,6 +254,7 @@ main > .crumb { margin-bottom: 1rem; }
 .tile { display: grid; gap: .3rem; align-content: start; color: inherit; text-decoration: none; }
 .tile > span:first-child { color: var(--soft); }
 .tile strong { font: 600 2rem/1.2 var(--din); }
+.tile strong, .tile small, .whole { white-space: nowrap; }
 .tile strong small { font: .8125rem var(--text); }
 a.tile:hover > span:first-child { color: var(--link); text-decoration: underline; }
 .sockets { display: flex; flex-wrap: wrap; gap: .3rem; }
@@ -275,7 +277,7 @@ a.tile:hover > span:first-child { color: var(--link); text-decoration: underline
 .rows a:hover, .healths a:hover, .name a:hover { text-decoration-color: currentColor; }
 .apart { display: flex; gap: 1rem; align-items: center; }
 .links { display: flex; flex-wrap: wrap; gap: .1rem 1rem; }
-.healths { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr)); gap: 0 2rem; }
+.healths { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr)); gap: 0 2rem; }
 .healths li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .4rem 0; }
 .steps { counter-reset: step; }
 .steps li { counter-increment: step; position: relative; padding: .6rem 0 .6rem 2.25rem; color: var(--soft); }

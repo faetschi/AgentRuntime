@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,7 +45,21 @@ func (e *edge) lowDisk(ctx context.Context) bool {
 	return diskLow(l)
 }
 
-func gb(bytes int64) string { return fmt.Sprintf("%.1f GB", float64(bytes)/(1<<30)) }
+func gb(bytes int64) string {
+	size := float64(bytes) / (1 << 30)
+	if size > 0 && size < 0.05 {
+		return "less than 0.1 GB"
+	}
+	return fmt.Sprintf("%.1f GB", size)
+}
+
+// room is the size of a whole disk, or what is free of it.
+func room(bytes int64) string {
+	if whole := bytes >> 30; whole < 1000 {
+		return fmt.Sprintf("%d GB", whole)
+	}
+	return strings.Replace(fmt.Sprintf("%.1f TB", float64(bytes)/(1<<40)), ".0 TB", " TB", 1)
+}
 
 // overLimit is why an instance is not started while the disk is low.
 type overLimit managerapi.VolumeUsage
