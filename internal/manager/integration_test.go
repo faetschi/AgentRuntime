@@ -272,6 +272,18 @@ func TestIntegration(t *testing.T) {
 	if h := health(hungry); h.Ended || h.OutOfMemory == "" {
 		t.Errorf("after a new start: %+v", h)
 	}
+
+	// Its programs take all the processes it may have, so the readiness check can't run. It goes on, and can be restarted.
+	m.exec(ctx, hn, time.Minute, "sh", "-c", "while :; do sleep 600 >/dev/null 2>&1 & done")
+	runs := inspect(hn).State.StartedAt
+	_, err = api.Ensure(ctx, hungry)
+	if s := inspect(hn).State; err == nil || !s.Running || s.StartedAt != runs {
+		t.Errorf("without processes left: %v, then %+v", err, s)
+	}
+	if _, err := api.Stop(ctx, hungry); err != nil {
+		t.Error(err)
+	}
+	ensure(hungry)
 	if err := api.Remove(ctx, hungry); err != nil {
 		t.Error(err)
 	}

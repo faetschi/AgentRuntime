@@ -194,16 +194,18 @@ func (m *manager) home(ctx context.Context, id string) (string, error) {
 // tidy removes, in the background, the instance's volumes to be discarded and the /tmp of earlier containers. That takes
 // as long as their users made it take, so nothing waits for it. The caller has the instance's lock.
 func (m *manager) tidy(ctx context.Context, id string) {
-	ctx = context.WithoutCancel(ctx)
-	c, err := m.inspect(ctx, managerapi.ContainerName(id))
+	looking, cancel := cleanup(ctx)
+	defer cancel()
+	c, err := m.inspect(looking, managerapi.ContainerName(id))
 	if err == nil {
 		var volumes []volume.Volume
-		volumes, err = m.instanceVolumes(ctx, id)
+		volumes, err = m.instanceVolumes(looking, id)
 		volumes = slices.DeleteFunc(volumes, func(v volume.Volume) bool {
 			used := c != nil && slices.ContainsFunc(c.Mounts, func(p container.MountPoint) bool { return p.Name == v.Name })
 			return !m.discards.has(v.Name) && (used || !isTmp(id, v))
 		})
 		go func() {
+			ctx := context.WithoutCancel(ctx) // however long it takes
 			for _, v := range volumes {
 				if err := m.dropVolume(ctx, v); err != nil {
 					slog.Error("a volume still takes up disk space; the instance's next change or the manager's next start tries again",
