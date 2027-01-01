@@ -69,6 +69,10 @@ All services should be `healthy`. If a service restarts again and again, its log
 | `the company proxy answered 403` | The proxy doesn't allow that site |
 | `certificate signed by unknown authority`, `self-signed certificate in certificate chain`, `unable to get local issuer certificate` | [Your company's own certificate authority](company-network.md#your-companys-own-certificate-authority) is missing |
 
+### File watching fails in an instance
+
+`EMFILE`, "too many open files" or "inotify" in a development server or editor: the server allows too few file watchers for all instances together. [Raise the limit](server.md#1-let-many-instances-watch-files), then start the program again.
+
 ### A tool in an instance can't reach the internet
 
 - Only ports 80 and 443 are open, through a proxy that is already set. Programs that ignore the proxy settings fail.

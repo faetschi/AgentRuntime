@@ -1,5 +1,5 @@
 #!/bin/sh
-# Saves everything AgentRuntime needs on a new server, for cron as root. docs/backup.md.
+# Saves everything AgentRuntime needs on a new server, for cron as root. docs/setup.md, "Every night".
 # The last line and the exit code say whether everything is saved. The files hold secrets: only root can read them.
 set -u
 to=${BACKUP_DIR:-/var/backups/agentruntime}

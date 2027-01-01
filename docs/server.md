@@ -27,11 +27,26 @@ Only running instances use memory, and they stop when nobody uses them. So count
 
 These numbers are calculated, not measured: 2 GB of memory for the server, 1 GB for each instance at work, and a reserve. Big builds need up to 4 GB in one instance. For the disk: 20 GB for the system and images, and 5 GB for each instance, also for stopped ones. CPUs are not sized. [What was measured](reference.md#measured)
 
-**Backups can need more disk than the instances.** The nightly script keeps 14 nights and has each backup twice. So 1 GB of files that hardly compress takes about 28 GB. Plan for that, or [keep fewer nights](backup.md#change-the-folder-or-the-number-of-days).
+**Backups can need far more disk than the instances.** The nightly script keeps 14 nights and has each backup twice. So 10 people with 2 GB each, in files that hardly compress, need about 560 GB (calculated). Plan for that, or [keep fewer nights](backup.md#change-the-folder-or-the-number-of-days).
 
 On Linux 7.0, one program that uses up an instance's memory can end the whole instance. We saw that on 7.0, not on 5.15 and 6.8.
 
-## 1. Get the code
+## 1. Let many instances watch files
+
+Linux normally allows only 128 file watchers for each user ID, and all instances run as the same one. With many instances or development servers, file watching then fails in all of them (`EMFILE`). Raise the limit for good:
+
+```bash
+echo "fs.inotify.max_user_instances=8192" | sudo tee /etc/sysctl.d/60-agentruntime.conf
+sudo sysctl --system
+```
+
+**You should see** `8192` at the end of this line:
+
+```bash
+sysctl fs.inotify.max_user_instances
+```
+
+## 2. Get the code
 
 ```bash
 sudo git clone https://github.com/faetschi/AgentRuntime.git /opt/AgentRuntime
@@ -43,7 +58,7 @@ chmod 600 .env
 
 Run every command below in this folder.
 
-## 2. Set the secret and the domain
+## 3. Set the secret and the domain
 
 ```bash
 sed -i "s/^AGENTRUNTIME_SECRET=$/AGENTRUNTIME_SECRET=$(openssl rand -hex 32)/" .env
@@ -59,7 +74,7 @@ Now open `.env` and look at two more settings:
 
 [All settings](reference.md#settings)
 
-## 3. Set the DNS records
+## 4. Set the DNS records
 
 Point `ai.company.com` and `*.ai.company.com` at the server. Each instance gets an address such as `it.ai.company.com`.
 
@@ -71,13 +86,13 @@ Nothing else should run below `ai.company.com`. Pages inside an instance can set
 getent hosts ai.company.com test.ai.company.com
 ```
 
-## 4. Put the certificate in place
+## 5. Put the certificate in place
 
 Follow [Use your own certificate](https.md#use-your-own-certificate). It ends with two lines in `.env`.
 
 Without them, AgentRuntime makes its own certificate and every browser warns.
 
-## 5. Start it
+## 6. Start it
 
 ```bash
 docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --wait
@@ -91,7 +106,7 @@ This is the [start command](reference.md#start-command). Run it again after each
 curl -fsS https://ai.company.com/healthz
 ```
 
-## 6. Make yourself a platform admin
+## 7. Make yourself a platform admin
 
 ```bash
 docker exec -it agentruntime-edge agentruntime user add alice --display "Alice"
@@ -100,7 +115,7 @@ docker exec agentruntime-edge agentruntime user admin alice on
 
 Log in at `https://ai.company.com` and click **Admin**. The overview shows what to do first: create people, create an instance, add members, check the AI key.
 
-## 7. Limit who can reach it
+## 8. Limit who can reach it
 
 **A rule in `ufw` or `firewalld` does not close ports 80 and 443.** [Docker's published ports go past them](https://docs.docker.com/engine/network/packet-filtering-firewalls/).
 
@@ -116,7 +131,7 @@ The rules are gone after a reboot unless you save them, for example with `iptabl
 
 Another web server or proxy goes in front of Caddy, not in its place: see [Company network](company-network.md#the-way-in).
 
-## 8. Turn on the nightly backup
+## 9. Turn on the nightly backup
 
 Follow [Back up every night](backup.md#back-up-every-night), run the script once by hand, and copy the backups to another machine.
 

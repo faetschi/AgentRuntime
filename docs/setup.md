@@ -12,10 +12,10 @@ The full list is in the [README](../README.md#guides). This page is for old link
 | Company login | [Company login](company-login.md) |
 | Admin page, what keeps an instance running, Maui, what to watch | [Everyday operations](operations.md) |
 | Everyday commands | [Commands and settings](reference.md) |
-| Backups, restore, update | [Backup, restore and update](backup.md) |
+| Backups, every night, restore, update | [Backup, restore and update](backup.md) |
 | Disk | [Disk limits](disk.md) |
 | HTTPS without the browser warning, certificate | [HTTPS and certificates](https.md) |
 | Company network, certificate authority, registry | [Company network](company-network.md) |
-| When something doesn't work | [When something doesn't work](troubleshooting.md) |
+| When something doesn't work, or an instance has two volumes | [When something doesn't work](troubleshooting.md) |
 | Tests | [Contributing](../CONTRIBUTING.md#test-it) |
 | Remove everything | [Try it on your PC](try-it.md#remove-everything) |

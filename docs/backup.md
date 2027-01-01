@@ -34,6 +34,8 @@ Then let cron run it. Save this as `/etc/cron.d/agentruntime`, with the path of 
 
 **Look at the last line of the log.** It says `OK`, or `FAILED` and what is missing. With the line above, cron also mails you a `FAILED` line if the server can send mail. A failed backup of an instance is on the [admin page](operations.md#the-admin-page) too.
 
+**Plan the time.** Instances are saved one after the other, in our test about 45 seconds for 0.9 GB. So 10 instances with 2 GB each take about 17 minutes (calculated).
+
 What people notice: each running instance is stopped while it is saved, so **running agent tasks are cut off**. Logging in and using the AI gateway wait for a moment while their data is copied.
 
 ### Copy the backups to another machine
@@ -62,7 +64,7 @@ A name that ends in `.tmp` is not a finished backup.
 
 14 days. An old one is deleted only if a newer one of the same thing can be read to its end. So the last good one always stays, also that of a deleted instance. Delete it by hand when nobody needs it.
 
-Backups of instances are kept twice, in the folder and in the Docker volume `agentruntime-backups`.
+**Plan the disk space.** Backups of instances are kept twice, in the folder and in the Docker volume `agentruntime-backups`. So 10 people with 2 GB each, in files that hardly compress, need about 560 GB for 14 nights (calculated).
 
 **A new instance with the ID of a deleted one counts as the same one.** After 14 days its backups replace the old ones. Copy those away first if you need them.
 
@@ -119,7 +121,7 @@ docker start agentruntime-egress agentruntime-edge
 Try this once on a spare machine, before you need it.
 
 1. Make sure that the old server is off or can't be reached. Both would use the same name and the same secrets.
-2. Install Docker and get the code, as in [step 1 for a server](server.md#1-get-the-code), but don't make an `.env`.
+2. Install Docker and get the code, as in [steps 1 and 2 for a server](server.md#1-let-many-instances-watch-files), but don't make an `.env`.
 3. Copy the backups to `/var/backups/agentruntime`.
 4. If you use them, put your own certificate files and the files for `deploy/ca` back.
 5. Save this as `restore.sh` in AgentRuntime's folder and run `sudo sh restore.sh` there. **It is for an empty server only: it replaces what is there.**
