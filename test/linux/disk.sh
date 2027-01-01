@@ -15,7 +15,7 @@ fill() { inst "$1" "head -c ${3:-3000000000} /dev/urandom >$2 2>/dev/null; stat 
 size_of() { inst "$1" "df -B1 --output=size $2 | tail -1 | tr -d ' '"; }
 backups() { ls "$(docker volume inspect -f '{{.Mountpoint}}' agentruntime-backups)" | grep "^$1-.*tar.gz$" | tail -1; }
 audited() { web -b /root/alice.jar "https://$DOMAIN/admin/audit" | grep -q "$1"; }
-# leave_room <percent>: less free than the 10% at which the admin page warns, more than the 5% at which nothing starts
+# leave_room <percent>: below 10% the admin page warns and backups are refused, below 5% nothing starts
 leave_room() {
 	total=$(($(df -Pk /disk | tail -1 | awk '{print $2}') * 1024))
 	avail=$(($(df -Pk /disk | tail -1 | awk '{print $4}') * 1024))
@@ -209,6 +209,19 @@ hard() {
 	refute "backup" ar instance backup it
 	refute "restore" ar instance restore it "$file"
 	check "the instance was not even stopped" is_running ar-i-it
+	rm /disk/filler
+	leave_room 7
+	refute "a backup with room for starts only" ar instance backup it
+	check "it was not stopped" is_running ar-i-it
+	ar instance stop it >/dev/null
+	check "and it can start" use it /root/alice.jar
+	rm /disk/filler
+	leave_room 12 # of 24 GB: 2% are for the backup, and the home holds 1.5 GB that gzip can't make smaller
+	before=$(backups it)
+	refute "a backup that leaves less than 10%" ar instance backup it
+	echo "      the disk afterwards: $(df -h /disk | tail -1)"
+	check "nothing is left of it" sh -c "[ $(backups it) = $before ] && ! ls $(docker volume inspect -f '{{.Mountpoint}}' agentruntime-backups)/*.tmp"
+	check "the instance can start" use it /root/alice.jar
 	rm /disk/filler
 	leave_room 7 # 1.7 GB: more than the level at which nothing starts, which a restore of 1 GB passes
 	refute "a restore that fills it" ar instance restore it "$file"

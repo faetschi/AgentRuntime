@@ -112,6 +112,26 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 	check "edge runs" edge_ok
 	umount /root/small
 
+	echo "--- a disk on which everything fits, but with too little room left"
+	small() { BACKUP_DIR=/root/small sh deploy/backup.sh >/root/backup.log 2>&1; }
+	mount -t tmpfs -o size=4g tmpfs /root/small
+	check "with enough room it says OK" small
+	check "the last line says so" last ' OK, '
+	ls /root/small >/root/before
+	used=$(du -sk /root/small | cut -f 1)
+	next=$(cd /root/small && du -ck $(for i in _server _gateway it alice; do ls $i-2* | tail -n 1; done) | tail -n 1 | cut -f 1)
+	size=$(((used + next) * 100 / 95)) # the next run would leave 5% free
+	mount -o remount,size=${size}k /root/small
+	refute "exit code 0" small
+	check "the last line says it" last 'FAILED.*copies of the instances.*copy of it-'
+	check "the log says why" grep -q 'too little room for it-.*must stay free' /root/backup.log
+	check "a tenth stays free" sh -c "df -Pk /root/small | awk 'END { print; exit \$4 < \$2 / 10 }'"
+	check "the older backups are all there" sh -c 'ls /root/small | sort - /root/before | uniq -d | diff - /root/before'
+	check "nothing unfinished is left, and all files are whole" sh -c 'cd /root/small && ! ls *.tmp && for f in *.tar.gz; do gzip -t $f || exit 1; done'
+	mount -o remount,size=4g /root/small
+	check "with room again it says OK" small
+	umount /root/small
+
 	echo "--- wrong settings, and a Docker that does not answer"
 	refute "BACKUP_DAYS=two" sh -c 'BACKUP_DAYS=two sh deploy/backup.sh >/root/backup.log 2>&1'
 	check "the last line says it" last 'FAILED.*BACKUP_DAYS'
@@ -125,6 +145,13 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 
 	echo "--- two at once, and kill -9"
 	head -c 400000000 /dev/urandom >"$data/ballast" # so that saving takes a while
+	mount -t tmpfs -o size=400m tmpfs /root/small # the server's files would fit and leave less than 5%
+	refute "exit code 0 where the server's files leave too little room" small
+	check "the last line names them" last 'FAILED.*the database'
+	check "the log says why" grep -q 'too little room for _server-' /root/backup.log
+	check "no part of them is left" sh -c '! ls /root/small/_server-*'
+	check "edge runs" edge_ok
+	umount /root/small
 	begin_paused
 	refute "a second one" sh -c 'sh deploy/backup.sh >/root/second.log 2>&1'
 	check "it says why" grep -q 'another backup is running' /root/second.log
