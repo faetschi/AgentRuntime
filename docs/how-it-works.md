@@ -48,7 +48,7 @@ sequenceDiagram
     O-->>G: answer, streamed
     G-->>P: passed on unchanged
     P->>P: the agent runs commands in the instance
-    P-->>A: result, live
+    P-->>A: result, live, through edge
 ```
 
 The instance only has a random token. It is worth nothing outside `egress`.
@@ -65,12 +65,14 @@ If she is removed, `edge` refuses her at once, closes her open connections, and 
 
 ## All parts
 
+Each instance has its own container, network and volumes.
+
 ```mermaid
 flowchart TB
     U["People"] -->|HTTPS| C
     IDP["Identity provider<br/>optional"]
 
-    subgraph HOST["One Linux server with Docker"]
+    subgraph HOST["Your server"]
         C["<b>Caddy</b>"]
         E["<b>edge</b>"]
         M["<b>manager</b>"]
@@ -79,7 +81,7 @@ flowchart TB
         DB[("People, instances,<br/>members, audit log")]
         K[("AI keys")]
         B[("Backups")]
-        subgraph INST["One container, network and volume for each instance"]
+        subgraph INST["Instances"]
             A["<b>Alice</b><br/>Pi Roam, bridge plugin,<br/>Git, Python, Node, Go"]
             T["<b>IT team</b><br/>same image, own files"]
         end
