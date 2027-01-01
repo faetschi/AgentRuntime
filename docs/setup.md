@@ -240,14 +240,7 @@ ChatGPT, Codex, Claude Pro or Max and Google AI Ultra are personal sign-ins, not
 - Instances, `edge` and the internet can't reach the gateway. Only `egress` is on its network.
 - The gateway has open internet access. **It can also reach your company network.** Only its admin can point it somewhere, so guard that password. According to its settings page, cloud metadata addresses are always blocked. We have not tested that.
 - It downloads prices from `getbifrost.ai`, and news when its web page is open. It needs neither to run.
-- Back up its database together with `.env`:
-
-```bash
-docker stop agentruntime-gateway
-docker run --rm -v agentruntime_gateway-data:/d -v "$HOME":/out alpine sh -c 'umask 077; tar czf /out/gateway.tar.gz -C /d .'
-docker start agentruntime-gateway
-```
-
+- `deploy/backup.sh` saves its data too, see [Every night](#every-night).
 - The version is pinned in `deploy/docker-compose.yml`. Read its release notes and back up before changing it.
 
 ## Company login
@@ -452,55 +445,39 @@ There are two kinds, and you need both:
 | What | Where it lives | Holds |
 |---|---|---|
 | Instance backups | Volume `agentruntime-backups` | One instance's files, sessions and stored passwords and keys |
-| Database, AI keys, `.env` | Volumes `agentruntime_data` and `agentruntime_keys`, the file `.env` | Users, members, audit log, key assignments, secrets |
+| Database, AI keys, `.env`, and the gateway's data if you use it | Volumes `agentruntime_data`, `agentruntime_keys` and `agentruntime_gateway-data`, the file `.env` | Users, members, audit log, key assignments, secrets |
 
 Without the database, people added again count as new people in Pi Roam. Both kinds contain secrets. Store them as carefully as passwords. All of them are on the server's own disk until you copy them away.
 
 ### Every night
 
-Save this as `/usr/local/sbin/agentruntime-backup`, adjust the first path, and run `sudo chmod 700` on it. It stops `edge` for a few seconds, and each instance while it is saved, so running tasks are interrupted. The gateway's database has [its own commands](#network-backup-and-updates).
-
-```sh
-#!/bin/sh
-set -eu
-umask 077
-cd /opt/AgentRuntime
-to=/var/backups/agentruntime/$(date -u +%Y%m%d-%H%M%S)
-mkdir -p "$to"
-
-# The database with edge stopped, so that the copy is whole.
-trap 'docker start agentruntime-edge' EXIT
-docker stop agentruntime-edge
-docker run --rm -v agentruntime_data:/from:ro -v "$to":/to alpine tar czf /to/data.tar.gz -C /from .
-docker start agentruntime-edge
-trap - EXIT
-docker run --rm -v agentruntime_keys:/from:ro -v "$to":/to alpine tar czf /to/keys.tar.gz -C /from .
-cp .env "$to/env"
-
-# Every instance. One that was never opened has no data and is reported.
-docker exec agentruntime-edge agentruntime instance list | awk 'NR>1 {print $1}' | while read -r id; do
-  docker exec agentruntime-edge agentruntime instance backup "$id" || echo "no backup of $id" >&2
-done
-docker run --rm -v agentruntime-backups:/from:ro -v "$to":/to alpine find /from -name '*.tar.gz' -mtime -1 -exec cp {} /to/ \;
-
-# Keep two weeks, here and in the volume. This also removes the last backup of a deleted instance.
-find /var/backups/agentruntime -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} +
-docker run --rm -v agentruntime-backups:/b alpine find /b -name '*.tar.gz' -mtime +14 -delete
-```
-
-Run it at night with cron, in `/etc/cron.d/agentruntime`:
+`deploy/backup.sh` saves both kinds to `/var/backups/agentruntime`, where only root can read them. Run it with cron, in `/etc/cron.d/agentruntime`, with the path of your clone:
 
 ```text
-30 2 * * * root /usr/local/sbin/agentruntime-backup >>/var/log/agentruntime-backup.log 2>&1
+30 2 * * * root sh /opt/AgentRuntime/deploy/backup.sh >>/var/log/agentruntime-backup.log 2>&1 || tail -n 1 /var/log/agentruntime-backup.log
 ```
+
+- **The last line says `OK` or `FAILED` and what is missing.** The exit code is 0 only for `OK`. With the line above, cron mails you a `FAILED` line if the server can send mail. An instance whose backup failed is also on the [admin page](#admin-page)'s overview.
+- Each instance is stopped while it is saved, so running tasks are interrupted. `edge`, and then the gateway, are paused while their data is copied; people wait that long. If everything was killed at that moment and `edge` hangs: `docker unpause agentruntime-edge` (and `agentruntime-gateway`). A reboot does it too.
+- Backups older than 14 days are deleted, here and in the volume, but only when a newer one of the same thing can be read to its end. So the last good one always stays, also of a deleted instance. Delete that by hand when nobody needs it. **An instance made again with the same ID counts as the same one:** after 14 days its backups replace those of the old one. Copy them away first if you need them.
+- **Disk space:** two weeks of backups are kept twice, in the folder and in the volume.
+- A backup has its final name only when it is complete. What ends in `.tmp` is not one.
+- To change the folder or the days, put `BACKUP_DIR=/mnt/other-disk/agentruntime` or `BACKUP_DAYS=30` before `sh`. The folder must be for these backups only. Make it yourself, inside the mounted disk and not the mount point itself: the script fails if it is missing, so it notices a disk that is not mounted.
+- If the server's clock was wrong, the last line names backups with a time in the future. They never count as newer. First check the clock with `date`: if it is behind, all good backups seem to be from the future, so correct it and rename nothing. Otherwise give each file its right time (UTC), in exactly this form, and the same date to the file itself, in the folder and in the volume: `docker run --rm -v agentruntime-backups:/b alpine sh -c 'mv /b/<file> /b/it-20261210T023000.000Z.tar.gz && touch -d "2026-12-10 02:30" /b/it-20261210T023000.000Z.tar.gz'`. Delete one only if there is another good one: with the clock in the future, older ones may be gone.
+
+In the folder, `_server-<time>.tar.gz` has the database, the AI keys, `.env` and Caddy's certificates, `_gateway-<time>.tar.gz` the gateway's data, and `<id>-<time>.tar.gz` one instance.
+
+**Not saved:** your own certificate files (`AGENTRUNTIME_CERTS`), the files in `deploy/ca`, changes you made to the code, the data of deleted instances that have no backup yet, and the instances' `/tmp`. The volume `agentruntime_manager` needs no backup and must not be restored.
+
+If you used the script that stood here before: remove it from cron. Its folders, one for each night, stay until you delete them.
 
 Then copy the backups to **another machine**, for example as a second cron line. Add no `--delete`, so that a broken server can't empty the copy, and delete old ones there too.
 
 ```bash
-rsync -a /var/backups/agentruntime/ backup@other-server:agentruntime/
+rsync -a --exclude='*.tmp' /var/backups/agentruntime/ backup@other-server:agentruntime/
 ```
 
-Look at the log now and then, and try a restore on a spare machine once. A backup nobody restored is a hope.
+Try a restore on a spare machine once.
 
 To copy one instance backup out by hand:
 
@@ -522,31 +499,72 @@ It leaves the instance stopped. The backup goes into a new volume, and only when
 
 A backup is refused if the instance has folders so deep in each other that a path is longer than 4,093 bytes, because it could not be restored. The message shows where; delete or move them in the instance.
 
-The database and the AI keys, from one night's folder. This replaces what is there now. People you removed since then are members again: check after it.
+The database and the AI keys. This replaces what is there now. People you removed since then are members again: check after it.
 
 ```bash
-from=/var/backups/agentruntime/<date>
 docker stop agentruntime-edge agentruntime-egress
-for v in data keys; do
-  docker run --rm -v agentruntime_$v:/to -v "$from":/from:ro alpine sh -c "find /to -mindepth 1 -delete && tar xzf /from/$v.tar.gz -C /to"
-done
+docker run --rm -v /var/backups/agentruntime:/from:ro -v agentruntime_data:/to/data -v agentruntime_keys:/to/keys alpine \
+  sh -c 'gzip -t "/from/$1" && find /to -mindepth 2 -delete && tar -xzpf "/from/$1" -C /to' sh _server-<time>.tar.gz
 docker start agentruntime-egress agentruntime-edge
 ```
 
-On a new server: clone the repository, copy that folder's `env` to `.env`, run the start command, restore the database and keys as above, then put each instance backup back into the volume and restore it:
+### Everything, on a new server
+
+1. Make sure that the old server is off or can't be reached. Both would use the same name and the same secrets.
+2. Clone the repository. Copy the backups to `/var/backups/agentruntime` on the new server.
+3. If you use them, put your own certificate files and the files for `deploy/ca` back.
+4. Save this as `restore.sh` in the repository's folder and run `sudo sh restore.sh` there. It takes the newest backup of everything and shows its name, which has the date. It refuses if a backup has a time in the future: check the clock, then rename that file. People can't get in until the last command, which runs only if every backup was restored. You can run it again. If one instance's backup is damaged, move that file out of the folder and run `restore.sh` again: it takes the one before. With none left, the instance opens empty. It is for an empty server only: it replaces what is there.
 
 ```bash
-docker run --rm -v agentruntime-backups:/b -v "$from":/from:ro alpine cp /from/<file> /b/
-ar instance restore <id> <file>
+set -eu
+from=/var/backups/agentruntime
+
+future=$(ls "$from" | sed -n 's/.*-\([0-9TZ.]*\)[.]tar[.]gz$/\1 &/p' | awk -v now="$(date -u +%Y%m%dT%H%M%SZ)" '$1 > now { print $2 }')
+[ -z "$future" ] || { echo "NOT RESTORED, these have a time in the future:" $future; exit 1; }
+
+# Settings, database, AI keys, Caddy's certificates
+server=$(ls "$from"/_server-*.tar.gz | tail -n 1)
+echo "server: ${server##*/}"
+(umask 077 && tar -xzOf "$server" ./env >.env)
+docker compose -f deploy/docker-compose.yml --env-file .env up --no-start --build
+docker compose -f deploy/docker-compose.yml --env-file .env stop
+docker run --rm -v "$from":/from:ro -v agentruntime_data:/to/data -v agentruntime_keys:/to/keys -v agentruntime_caddy-data:/to/caddy alpine \
+  sh -c 'find /to -mindepth 2 -delete && tar -xzpf "/from/$1" -C /to' sh "${server##*/}"
+
+# The AI gateway, if there is a backup of it
+gateway=$(ls "$from" | grep '^_gateway-.*gz$' | tail -n 1)
+echo "gateway: ${gateway:-there is no backup}"
+[ -z "$gateway" ] || docker run --rm -v "$from":/from:ro -v agentruntime_gateway-data:/to/gateway alpine \
+  sh -c 'find /to -mindepth 2 -delete && tar -xzpf "/from/$1" -C /to' sh "$gateway"
+
+# The instances
+volume=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' agentruntime-manager | sed -n 's/^AGENTRUNTIME_BACKUP_VOLUME=//p')
+docker run --rm -v "$from":/from:ro -v "$volume":/b alpine sh -c 'cp -p /from/[!_]*.tar.gz /b/'
+docker compose -f deploy/docker-compose.yml --env-file .env up -d --wait edge egress
+list=$(docker exec agentruntime-edge agentruntime instance list)
+failed=
+for id in $(echo "$list" | awk 'NR > 1 { print $1 }'); do
+  file=$(ls "$from" | grep "^$id-[0-9TZ.]*[.]tar[.]gz$" | tail -n 1)
+  if [ -z "$file" ]; then echo "$id: there is no backup. Right only if nobody ever opened it"
+  elif docker exec agentruntime-edge agentruntime instance restore "$id" "$file"; then echo "$id: restored from $file"
+  else failed="$failed $id"; fi
+done
+[ -z "$failed" ] || { echo "NOT RESTORED:$failed. Nobody can get in yet"; exit 1; }
+
+docker compose -f deploy/docker-compose.yml --env-file .env up -d --wait
 ```
+
+5. Read what it says about each instance. Log in, open one, look at a file and a chat, and ask the AI something.
+6. Set up cron for the backup again.
 
 ## Update
 
 Before updating from an older version, make sure no restore is running. One that is cut off by the update is done again from the same backup, and the instance stays closed until then.
 
-1. Run the backup script above. It saves the database, the keys and every instance. Without it, back up every instance and copy the database and keys as it does.
-2. Note the current version with `git rev-parse HEAD`. Then `git pull`, run the start command again, and `docker restart agentruntime-caddy`: Caddy doesn't notice a changed settings file. With the AI gateway, also `docker restart agentruntime-gateway`: it loads a changed price list only when it starts.
-3. Stop each running instance. It uses the new version when it's opened next.
+1. Note the current version with `git rev-parse HEAD`. Then `git pull`. Nothing that runs changes yet.
+2. Run `sudo sh deploy/backup.sh` and go on only if the last line says `OK`.
+3. Run the start command again, and `docker restart agentruntime-caddy`: Caddy doesn't notice a changed settings file. With the AI gateway, also `docker restart agentruntime-gateway`: it loads a changed price list only when it starts.
+4. Stop each running instance. It uses the new version when it's opened next.
 
 Pi Roam can't go back to an older version of its data. To undo an update, go back to the old code (`git checkout <the version you noted>`, then the start command), restore the database and keys, and restore the instance backups.
 
@@ -959,7 +977,7 @@ Logs can't fill the disk: each service keeps at most 100 MB and each instance 30
 
 | How often | Look at |
 |---|---|
-| Daily, or with your monitoring | `docker compose ... ps`: all services healthy. `df -h /var/lib/docker`. The backup log. |
+| Daily, or with your monitoring | `docker compose ... ps`: all services healthy. `df -h /var/lib/docker`. The last line of the backup log. |
 | Weekly | Admin overview and audit log. Instances that are busy for days. |
 | Before they expire | The certificate, and the client secret of company login |
 

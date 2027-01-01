@@ -1,6 +1,6 @@
 name: Nightly
 
-# test/linux/run.sh: the guide, isolation, reboots, kills, nftables, and the disk limit on XFS.
+# test/linux/run.sh: the guide, isolation, reboots, kills, nftables, the disk limit on XFS, and backup and restore.
 on:
   schedule:
     - cron: "17 2 * * *"
@@ -19,6 +19,8 @@ jobs:
             steps: up integration e2e setup isolation perms restart kill nftables
           - name: disk
             steps: disk
+          - name: backup
+            steps: up setup backup
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
