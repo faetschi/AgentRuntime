@@ -49,7 +49,7 @@ var _ = template.Must(pages.Parse(`
 <h1>Starting the instance…</h1>
 <p role="status">{{template "lamp" (lamp "busy" "Starting")}}</p>
 <p>This usually takes a moment, and longer after an update. This page goes on by itself.</p>
-{{with .RanOut}}<p>It stopped {{template "time" (ago .)}} because its memory ran out. Programs in it ended. Files and chats are still there.</p>{{end}}{{end}}
+{{with .RanOut}}<p>It stopped {{template "time" (ago .)}} because memory ran out. Programs in it ended. Files and chats are still there.</p>{{end}}{{end}}
 
 {{define "enter"}}{{template "gate" "Opening"}}
 <h1>Opening the instance…</h1>

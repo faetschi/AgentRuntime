@@ -54,8 +54,6 @@ RUN chmod -R u=rwX,go=rX /etc/pi /opt/agentruntime
 # image has there, and could not delete root's files.
 RUN find /tmp -mindepth 1 -delete && rm -rf /var/tmp && ln -s /tmp /var/tmp && chmod 755 /run/lock
 COPY --chmod=755 deploy/instance/start.sh /usr/local/bin/agentruntime-start
-COPY --chmod=755 deploy/instance/decoys.sh /usr/local/bin/agentruntime-decoys
-RUN ln -s /bin/sleep /usr/local/bin/agentruntime-decoy
 
 ENV NPM_CONFIG_PREFIX=/home/pi/.local \
 	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/pi/.local/bin:/home/pi/go/bin \

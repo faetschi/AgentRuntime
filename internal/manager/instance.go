@@ -472,20 +472,9 @@ func (m *manager) status(ctx context.Context, id string, workers bool) (managera
 	if top, err := m.docker.ContainerTop(ctx, c.ID, client.ContainerTopOptions{}); err != nil {
 		slog.Warn("cannot list programs", "instance", id, "error", err)
 	} else {
-		s.Programs = programs(top.Processes)
+		s.Programs = max(0, len(top.Processes)-2) // without Docker's init and Pi Roam itself
 	}
 	return s, nil
-}
-
-// programs counts what docker top lists, without Docker's init, Pi Roam itself and the image's decoys.
-func programs(processes [][]string) int {
-	n := -2
-	for _, p := range processes {
-		if !strings.Contains(p[len(p)-1], "agentruntime-decoy") {
-			n++
-		}
-	}
-	return max(0, n)
 }
 
 // parseWorkers reads the line "  workers         none" (or "… 41 57") of pi-roam status, or -1.

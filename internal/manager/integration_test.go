@@ -32,23 +32,17 @@ import (
 var standIn = map[string]string{
 	"Dockerfile": `FROM node:22-bookworm-slim
 RUN userdel -r node && useradd -u 1000 -m -d /home/pi pi
-COPY server.js start.sh /opt/
+COPY server.js /opt/server.js
 COPY --chmod=755 pi-roam /usr/local/bin/pi-roam
 COPY --chmod=755 find /opt/fake/find
-COPY --chmod=755 decoys.sh /usr/local/bin/agentruntime-decoys
-RUN ln -s /bin/sleep /usr/local/bin/agentruntime-decoy
 USER pi
 WORKDIR /home/pi
-CMD ["sh", "/opt/start.sh"]
-`,
-	"start.sh": `(agentruntime-decoys &)
-exec node /opt/server.js
+CMD ["node", "/opt/server.js"]
 `,
 	"server.js": `require('http').createServer((q, s) => {
   s.statusCode = q.headers.host === 'pi.agentruntime.internal' ? 200 : 403; s.end('ok')
 }).listen(8799, '0.0.0.0')
 process.on('SIGTERM', () => process.exit(0))
-if ((process.env.AGENTRUNTIME_INSTANCE || '').endsWith('-d')) setInterval(() => { global.x = Buffer.alloc(1 << 20, 1) }, 2)
 `,
 	"pi-roam": "#!/bin/sh\nprintf 'running\\n  pid             1\\n  workers         %s\\n' \"$(cat /home/pi/workers 2>/dev/null || echo none)\"\n",
 	"find":    "#!/bin/sh\nprintf \"$FOUND\"\nexit $EXIT\n",
@@ -73,11 +67,6 @@ func TestIntegration(t *testing.T) {
 	run := "zt" + strings.ToLower(rand.Text())[:6]
 	image := run + "-image:test"
 	dir := t.TempDir()
-	decoys, err := os.ReadFile("../../deploy/instance/decoys.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	standIn["decoys.sh"] = string(decoys)
 	for name, content := range standIn {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
@@ -252,52 +241,37 @@ func TestIntegration(t *testing.T) {
 	}
 	t.Logf("health: %+v, with a file in the cache %+v", fresh, cached)
 
-	// Programs run out of memory, and the instance goes on. Linux 7.0 kills a second process if someone asks for memory just
-	// then, as this server does all the time. Five tries, because the decoys that went are back only after a minute.
-	// With more memory, as a real server has far less than the third of it that would make it go before the decoys.
-	usual := m.memory
-	m.memory = 512 << 20
+	// A program runs out of memory. In an instance of its own: Linux 7.0 often kills the main process too. Either way the
+	// reason is known, and that the instance ended only if it did.
 	ensure(hungry)
+	health(hungry)
 	hn := managerapi.ContainerName(hungry)
-	until := func(what string, ok func(managerapi.Health) bool) {
+	known := func(ended bool) bool {
 		t.Helper()
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
-			all, err := api.Health(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if ok(all[hungry]) {
-				return
-			}
+		all, err := api.Health(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all[hungry].OutOfMemory != "" && all[hungry].Ended == ended
+	}
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Minute); !ok(); time.Sleep(100 * time.Millisecond) {
 			if time.Now().After(deadline) {
-				t.Fatalf("%s: %+v, %+v", what, all[hungry], inspect(hn).State)
+				t.Fatalf("%s: %+v", what, inspect(hn).State)
 			}
 		}
 	}
-	since := inspect(hn).State.StartedAt
-	for try := range 5 {
-		health(hungry)
-		before := time.Now()
-		_, code, err := m.exec(ctx, hn, time.Minute, "sh", "-c",
-			`exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'`)
-		if s := inspect(hn).State; !s.Running || s.StartedAt != since {
-			t.Fatalf("try %d ended the instance: %+v", try, s)
-		}
-		if code != 137 {
-			t.Errorf("try %d: the program ended with %d, %v after %v", try, code, err, time.Since(before))
-		}
-	}
-	until("nobody noticed that memory ran out", func(h managerapi.Health) bool { return h.OutOfMemory != "" && !h.Ended })
-
-	// If it ends all the same, that is known until it runs again.
-	m.exec(ctx, hn, time.Minute, "sh", "-c",
-		`(exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))'); kill -9 -1`)
-	until("nobody knows why it ended", func(h managerapi.Health) bool { return h.Ended && h.OutOfMemory != "" })
+	const eat = `(echo 1000 > /proc/self/oom_score_adj; exec node -e 'const all = []; for (;;) all.push(Buffer.alloc(8 << 20, 1))')`
+	m.exec(ctx, hn, time.Minute, "sh", "-c", eat)
+	until("nobody noticed that memory ran out", func() bool { return known(!inspect(hn).State.Running) })
+	t.Logf("out of memory, then %+v", inspect(hn).State)
+	m.exec(ctx, hn, time.Minute, "sh", "-c", eat+"; kill -9 -1") // now it ends for certain, if it has not yet
+	until("nobody knows why it ended", func() bool { return known(true) })
 	ensure(hungry)
 	if h := health(hungry); h.Ended || h.OutOfMemory == "" {
 		t.Errorf("after a new start: %+v", h)
 	}
-	m.memory = usual
 	if err := api.Remove(ctx, hungry); err != nil {
 		t.Error(err)
 	}

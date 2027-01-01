@@ -167,7 +167,7 @@ func TestStartingPageReloadWaits(t *testing.T) {
 		v.manager.set(func() {
 			v.manager.health = map[string]managerapi.Health{"it": {Ended: true, OutOfMemory: time.Now().UTC().Format(time.RFC3339)}}
 		})
-		if page := text(v.do("POST", host, "/open/it", "", portalOrigin, cookie(portalCookie, ann))); !strings.Contains(page, "because its memory ran out") {
+		if page := text(v.do("POST", host, "/open/it", "", portalOrigin, cookie(portalCookie, ann))); !strings.Contains(page, "because memory ran out") {
 			t.Fatal(page)
 		}
 		v.manager.set(func() { v.manager.health = nil })
