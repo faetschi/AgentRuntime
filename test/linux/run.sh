@@ -3,7 +3,7 @@
 # networks and firewall rules are its own. Everything AgentRuntime makes lives inside it.
 #   test/linux/run.sh                        everything on HEAD, then clean up
 #   test/linux/run.sh -v <commit> up setup   that version, only these steps; the server stays
-# Steps: up copy integration e2e setup isolation perms nftables restart kill backup disk logs down
+# Steps: up copy integration e2e setup isolation perms nftables restart kill backup disk remove logs down
 # AR_CPUS: the server's CPUs, 12 by default; Docker refuses more than the machine has.
 # disk runs in a second server of its own, <server>-disk, which it removes again. backup restores on one, <server>-new.
 set -euo pipefail
@@ -153,7 +153,7 @@ down() {
 
 steps=("$@")
 if [ ${#steps[@]} = 0 ]; then
-	steps=(up integration e2e setup isolation perms restart kill nftables disk backup down)
+	steps=(up integration e2e setup isolation perms restart kill nftables disk backup remove down)
 	trap down EXIT
 fi
 failed=0
@@ -162,6 +162,7 @@ for step in "${steps[@]}"; do
 	case $step in
 	up | down | restart | nftables | copy | harness | logs) "$step" ;;
 	disk | backup) "$step" || failed=1 ;;
+	remove) [ $failed = 1 ] || inside remove || failed=1 ;; # after a failure the containers stay, for their logs
 	integration | e2e) inside gotests "$step" || failed=1 ;;
 	*) inside "$step" || failed=1 ;;
 	esac

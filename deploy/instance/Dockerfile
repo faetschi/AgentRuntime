@@ -25,7 +25,7 @@ COPY deploy/instance/pi-roam/package.json deploy/instance/pi-roam/package-lock.j
 RUN cd /opt/pi-roam && npm ci --no-audit --no-fund && npm cache clean --force \
 	&& ln -s /opt/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js /usr/local/bin/pi-roam
 
-# Maui, a look people can switch on (docs/setup.md). Not under plugins/: what is there is always on.
+# Maui, a look people can switch on (docs/operations.md). Not under plugins/: what is there is always on.
 # The checksum is of the archive without its compression, which GitHub may change.
 RUN mkdir -p /opt/agentruntime/optional/maui && cd /opt/agentruntime/optional/maui \
 	&& curl -fsSL --retry 3 https://codeload.github.com/tanishqkancharla/pi-roam-maui/tar.gz/c35fba77494ed99f6cb9fa0a069b4faaa830d279 | gunzip >/tmp/maui.tar \

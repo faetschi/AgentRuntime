@@ -150,7 +150,7 @@ services:
     container_name: agentruntime-gateway
     entrypoint: [sh, /gateway/start.sh]
     environment:
-      <<: *proxy # used for the prices, and by providers set to it, see docs/setup.md
+      <<: *proxy # used for the prices, and by providers set to it, see docs/company-network.md
       SSL_CERT_DIR: /ca # in addition to the public ones; our own images have them built in
       BIFROST_ADMIN_USERNAME: admin
       BIFROST_ADMIN_PASSWORD: ${AGENTRUNTIME_GATEWAY_PASSWORD:-}

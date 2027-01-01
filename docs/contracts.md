@@ -1,35 +1,26 @@
 # Contracts between the parts
 
-What `edge`, `manager`, `egress` and an instance agree on. [PLAN.md](../PLAN.md) says why. Shared Go code: `internal/keys`, `internal/note`, `internal/managerapi`. Change the code and this file together.
+For developers: what `edge`, `manager`, `egress` and an instance agree on, in detail. Start with [How it works](how-it-works.md); the [plan](../PLAN.md) says why. Shared Go code: `internal/keys`, `internal/note`, `internal/managerapi`. Change the code and this file together.
+
+In this file, "user" is a person with an account, and the roles `admin` and `member` are what the pages call Admin and User.
 
 ## Settings (environment)
 
+What people set in `.env` is in [Commands and settings](reference.md#settings). Compose passes it on. The services check it when they start: a wrong value stops them, and their log names it. This is what is different inside:
+
 | Variable | Used by | Meaning |
 |---|---|---|
-| `AGENTRUNTIME_SECRET` | edge, manager, egress | At least 32 characters. Every internal key is derived from it. |
-| `AGENTRUNTIME_DOMAIN` | edge, caddy | Portal host, for example `agentruntime.localhost`. Instances are at `<id>.<domain>`. |
-| `AGENTRUNTIME_HTTPS_PORT` | edge, caddy | Public port, default `443`. Part of every public address unless it is 443. |
-| `AGENTRUNTIME_HTTPS_LISTEN` | Compose | What Caddy is published on, if not the public port: `[address:]port` |
+| `AGENTRUNTIME_SECRET` | edge, manager, egress | Every internal key is derived from it (`internal/keys`) |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | edge, egress, gateway, image builds | Compose sets them from `AGENTRUNTIME_PROXY` and `AGENTRUNTIME_NO_PROXY`. egress accepts only `http://` and `https://` proxies. |
 | `AGENTRUNTIME_TRUSTED_PROXIES` | caddy | Addresses whose `X-Forwarded-For` Caddy believes; it hands edge one client address |
-| `AGENTRUNTIME_REGISTRY`, `_VERSION`, `_CADDY_IMAGE`, `_GATEWAY_IMAGE` | Compose | Where the images come from. Defaults: this machine's own, `dev`, and the pinned public ones |
-| `AGENTRUNTIME_DB` | edge, admin commands | SQLite file, default `/data/agentruntime.db` |
-| `AGENTRUNTIME_MANAGER_URL` | edge, admin commands | Default `http://manager:8081` |
-| `AGENTRUNTIME_IDLE_TIMEOUT` | edge | Go duration, default `15m` |
-| `AGENTRUNTIME_OIDC_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET` | edge | Company login. All or none; the issuer starts with `https://`. |
-| `AGENTRUNTIME_PERSONAL_INSTANCES` | edge | `on` or `off` (default): a first company login makes a personal instance. Needs company login. |
-| `AGENTRUNTIME_LOCAL_LOGIN` | edge | `on` (default) or `off`: password logins. `off` needs company login. |
-| `AGENTRUNTIME_INSTANCE_IMAGE` | manager | Default `agentruntime-instance:dev`, with registry and version if set |
-| `AGENTRUNTIME_MAX_RUNNING` | manager | Default `20` |
-| `AGENTRUNTIME_INSTANCE_MEMORY_MB`, `_CPUS`, `_PIDS` | manager | Defaults `4096`, `2`, `1024` |
-| `AGENTRUNTIME_INSTANCE_DISK_GB` | manager | Limit of each of an instance's two volumes, default `20`, `0` for none |
-| `AGENTRUNTIME_SUBNET_POOL` | manager | Default `10.200.0.0/16`, cut into `/29` networks |
-| `AGENTRUNTIME_BACKUP_VOLUME` | manager | Docker volume for backups, default `agentruntime-backups` |
+| `AGENTRUNTIME_INSTANCE_IMAGE` | manager | Compose makes it from the registry and the version. Default `agentruntime-instance:dev` |
 | `AGENTRUNTIME_COMPANY_AI` | manager | `1` when `OPENCODE_API_KEY` is set. The manager needs only to know that. |
-| `AGENTRUNTIME_OPENCODE_PLAN` | manager, egress | Plan of `OPENCODE_API_KEY`: `zen` (default) or `go` |
-| `AGENTRUNTIME_DEFAULT_MODEL` | manager | Optional `<provider>/<model>` for new chats, see `/etc/pi/pi.d/default-model.json` below. Anything else stops the manager at its start. |
-| `OPENCODE_API_KEY` | egress | Default key, for instances without an assigned one. Optional: without it, people sign in to their own plan inside the instance. |
-| `AGENTRUNTIME_GATEWAY_PASSWORD`, `_KEY`, `_PORT` | gateway | Only with the Compose profile `gateway`: admin password (16+), encryption key (32+), port on `127.0.0.1` (default `8090`) |
+| `AGENTRUNTIME_OPENCODE_PLAN` | manager, egress | Provider of `OPENCODE_API_KEY` |
+| `AGENTRUNTIME_DEFAULT_MODEL` | manager | See `/etc/pi/pi.d/default-model.json` below |
+| `AGENTRUNTIME_DB` | edge, commands | SQLite file, default `/data/agentruntime.db` |
+| `AGENTRUNTIME_MANAGER_URL` | edge, commands | Default `http://manager:8081` |
+| `AGENTRUNTIME_KEYS` | key commands | Folder of the AI key file, default `/keys` |
+| `AGENTRUNTIME_OPENCODE_URL` | egress | For tests: another server in place of OpenCode |
 
 ## Containers, ports, networks
 
@@ -311,9 +302,9 @@ For the key list, `egress` asks the gateway `GET /api/governance/virtual-keys/qu
 - **Not given:** budgets of the team or customer the key belongs to, although they can stop it too.
 - **`resets`:** with "Align to calendar cycle" on, a budget starts again at midnight UTC on the first day of the month, week, quarter or year. Without it, which is the gateway's default, `1M` is **30 days counted from the budget's creation**. The gateway doesn't say which one applies, so `egress` tells by the budget's last start. If someone turns that setting **on or off** for an existing budget, `resets` can therefore be wrong until the budget's next start. For turned on, `resetsExpected` is true whenever that is possible, so also for each budget that never followed the calendar. For turned off, nothing marks it.
 
-## Admin commands
+## Commands
 
-Run with `docker exec -it agentruntime-edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
+[Commands and settings](reference.md#commands) says what each is for. Run with `docker exec -it agentruntime-edge agentruntime …`. Passwords are read from the terminal or standard input, never from arguments.
 
 ```text
 user add <name> [--display <text>] | passwd <name> | disable <name> [--no-restart] | enable <name> | rename <name> <display> | delete <name> [--no-restart] | admin <name> on|off | list

@@ -186,7 +186,7 @@ func (m *manager) home(ctx context.Context, id string) (string, error) {
 	}
 	if len(homes) > 1 {
 		return "", unavailable(managerapi.CodeRestore, fmt.Sprintf("a restore or removal was cut off, and it is not known which of these volumes has the whole data "+
-			"of this instance: %s. Nothing was deleted; docs/setup.md says what to do", strings.Join(homes, ", ")))
+			"of this instance: %s. Nothing was deleted; docs/troubleshooting.md says what to do", strings.Join(homes, ", ")))
 	}
 	return homes[0], nil
 }

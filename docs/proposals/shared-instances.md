@@ -1,5 +1,7 @@
 # Proposal: protecting people who share one instance
 
+**Not built.** What exists today is in [People, teams and rights](../people.md). This paper says "department" for a team.
+
 Status: **decided on 2026-12-29.** Personal instances (D) for now. Department instances come later, with the workbench split (A). Until then, share an instance only among people who fully trust each other. Tested on 2026-12-29 with Pi Roam 1.12.0, Docker Desktop and a fake AI. No product code was changed.
 
 ## The problem
