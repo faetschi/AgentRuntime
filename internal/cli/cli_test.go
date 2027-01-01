@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/faetschi/agentruntime/internal/store"
 )
@@ -19,6 +20,10 @@ func TestCommands(t *testing.T) {
 		if interrupt != nil && strings.HasSuffix(r.URL.Path, "/stop") {
 			interrupt()
 			<-r.Context().Done()
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/two/backup") {
+			http.Error(w, "disk full", http.StatusInternalServerError)
 			return
 		}
 		if r.URL.Path == "/v1/instances" {
@@ -160,6 +165,17 @@ func TestCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The admin page names a failed backup from the command line too.
+	if err := Run(context.Background(), []string{"instance", "backup", "two"}); err == nil {
+		t.Error("a failed backup was not reported")
+	}
+	if jobs, err := s.FailedJobs(time.Time{}); err != nil || len(jobs) != 1 || jobs[0].Instance != "two" || jobs[0].Action != "backup" {
+		t.Error("the failed backup is not recorded", jobs, err)
+	}
+	if jobs, err := s.Jobs("it"); err != nil || len(jobs) == 0 || jobs[len(jobs)-1].State != store.JobDone || jobs[len(jobs)-1].Message != "Saved as it-x.tar.gz" {
+		t.Error("the backup is not recorded", jobs, err)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	interrupt = cancel
@@ -167,7 +183,7 @@ func TestCommands(t *testing.T) {
 		t.Error("cut off:", err)
 	}
 	for _, id := range []string{"one", "two"} {
-		if jobs, err := s.Jobs(id); err != nil || len(jobs) != 1 || jobs[0].State != store.JobFailed || !strings.HasPrefix(jobs[0].Message, "Cut off.") {
+		if jobs, err := s.Jobs(id); err != nil || len(jobs) == 0 || jobs[0].State != store.JobFailed || !strings.HasPrefix(jobs[0].Message, "Cut off.") {
 			t.Error(id, jobs, err)
 		}
 	}

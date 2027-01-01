@@ -277,7 +277,7 @@ Creating or replacing a key needs the admin's own password, slowed down like a l
 
 The keys page can release the assignment of an instance that no longer exists, and nothing else for it. Deleting on the page releases it too; if that fails the deletion still happens and says so. The command can't reach the key file and prints the command to run.
 
-Stop, backup, delete and the restarts after disabling, deleting or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again, waiting as long as the manager isn't there, and marks the others failed.
+Stop, backup, delete and the restarts after disabling, deleting or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again, waiting as long as the manager isn't there, and marks the others failed. `instance backup` on the command line records there how it ended, so the overview also names a failed nightly backup.
 
 The commands and the page share `internal/store` and `internal/actions`. The audit log names the acting admin; commands are `command line`. User names are written in lower case, as stored.
 

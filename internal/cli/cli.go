@@ -245,7 +245,16 @@ func instanceCommand(ctx context.Context, db *store.Store, out io.Writer, cmd st
 		if file != "" {
 			fmt.Fprintln(out, file)
 		}
-		return err
+		// For the admin page, which names a failed one until a later one works.
+		state, message := store.JobDone, "Saved as "+file
+		if err != nil {
+			state, message = store.JobFailed, "Cause: "+err.Error()
+		}
+		job, jobErr := db.AddJob(pos[0], "backup", "command line")
+		if jobErr == nil {
+			jobErr = db.SetJob(job.ID, state, message)
+		}
+		return errors.Join(err, jobErr)
 	case "instance restore":
 		return actions.Restore(ctx, db, manager, pos[0], pos[1])
 	}
