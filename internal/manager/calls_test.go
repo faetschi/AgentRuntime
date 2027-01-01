@@ -54,20 +54,27 @@ func TestDiskFull(t *testing.T) {
 	var now managerapi.Limits
 	m := &manager{secret: keys.Secret(strings.Repeat("s", 32)), config: config{disk: func() (managerapi.Limits, error) { return now, nil }}}
 	for _, c := range []struct {
+		level                              managerapi.Level
 		free, total, filesFree, filesTotal int64
 		full                               bool
 	}{
-		{0, 0, 0, 0, false}, // unknown
-		{5<<30 - 1, 1 << 40, 0, 0, true},
-		{5 << 30, 1 << 40, 0, 0, false},
-		{1<<30 - 1, 20 << 30, 0, 0, true}, // 5 percent of a small disk
-		{1 << 30, 20 << 30, 0, 0, false},
-		{1 << 40, 2 << 40, 65535, 1310720, true}, // room, but for few files
-		{1 << 40, 2 << 40, 65536, 1310720, false},
+		{managerapi.StartLevel, 0, 0, 0, 0, false}, // unknown
+		{managerapi.StartLevel, 5<<30 - 1, 1 << 40, 0, 0, true},
+		{managerapi.StartLevel, 5 << 30, 1 << 40, 0, 0, false},
+		{managerapi.StartLevel, 1<<30 - 1, 20 << 30, 0, 0, true}, // 5 percent of a small disk
+		{managerapi.StartLevel, 1 << 30, 20 << 30, 0, 0, false},
+		{managerapi.StartLevel, 1 << 40, 2 << 40, 65535, 1310720, true}, // room, but for few files
+		{managerapi.StartLevel, 1 << 40, 2 << 40, 65536, 1310720, false},
+		{managerapi.BackupLevel, 10<<30 - 1, 1 << 40, 0, 0, true},
+		{managerapi.BackupLevel, 10 << 30, 1 << 40, 0, 0, false},
+		{managerapi.BackupLevel, 3<<30 - 1, 30 << 30, 0, 0, true}, // 10 percent of a small disk
+		{managerapi.BackupLevel, 3 << 30, 30 << 30, 0, 0, false},
+		{managerapi.BackupLevel, 1 << 40, 2 << 40, 131071, 1310720, true},
+		{managerapi.BackupLevel, 1 << 40, 2 << 40, 131072, 1310720, false},
 	} {
 		now = managerapi.Limits{DiskFree: c.free, DiskTotal: c.total, FilesFree: c.filesFree, FilesTotal: c.filesTotal}
 		var refusal *managerapi.Error
-		err := m.diskFull()
+		err := m.diskFull(c.level)
 		if errors.As(err, &refusal) != c.full || c.full && (refusal.Code != managerapi.CodeDisk || refusal.Status != 503) {
 			t.Errorf("%+v: %v", c, err)
 		}

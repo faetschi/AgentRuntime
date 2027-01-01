@@ -395,7 +395,7 @@ func (m *manager) start(ctx context.Context, name string, files []file, nanoCPUs
 		return fmt.Errorf("copy files: %w", err)
 	}
 
-	if err := m.diskFull(); err != nil {
+	if err := m.diskFull(managerapi.StartLevel); err != nil {
 		return err
 	}
 
