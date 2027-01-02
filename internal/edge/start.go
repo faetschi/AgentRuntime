@@ -51,7 +51,7 @@ func (s *start) serves(by wake) bool {
 	age := time.Since(s.at)
 	switch by {
 	case byReconnect:
-		return !errors.Is(s.err, errStopped) && age < reconnectEvery
+		return s.err != nil && !errors.Is(s.err, errStopped) && age < reconnectEvery
 	case byVisit:
 		// So the starting page's reload shows a failure instead of starting over. A page left open loads itself again
 		// to show why its instance did not start, maybe with nobody there: that must not do what only a person may.

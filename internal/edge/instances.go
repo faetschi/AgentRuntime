@@ -43,11 +43,12 @@ const programsFor = 12 * time.Hour
 const unreadChecks int32 = 3
 
 type instance struct {
-	// mu serialises start, sync and stop, and guards the next three. Requests to a confirmed run don't wait for it, so
+	// mu serialises start, sync and stop, and guards the next four. Requests to a confirmed run don't wait for it, so
 	// whoever starts, syncs or stops the instance calls forget or claim first.
 	mu      sync.Mutex
 	retryAt time.Time
 	kept    time.Time // when a keep-running instance is next checked
+	began   time.Time // when edge last started it
 	silent  time.Time // until when a confirmed run is not asked about again, as the manager did not answer
 
 	unread atomic.Int32 // idle checks in a row that could not count the workers or programs
@@ -221,7 +222,7 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, by wake)
 	wasRunning := status.State == managerapi.Running
 	if !wasRunning {
 		e.forget(id)
-		if err := e.mayWake(id, by); err != nil {
+		if err := e.mayWake(i, id, by); err != nil {
 			return err
 		}
 	}
@@ -256,6 +257,7 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, by wake)
 			return err
 		}
 		if !wasRunning {
+			i.began = time.Now()
 			slog.Info("instance started", "instance", id)
 			if err := e.store.Audit("edge", "start", id); err != nil {
 				return err
@@ -280,8 +282,8 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, by wake)
 }
 
 // mayWake returns nil if a stopped instance may be started. Called once the manager said that it is stopped, so a stop
-// that is going on or done shows here.
-func (e *edge) mayWake(id string, by wake) error {
+// that is going on or done shows here. i.mu is held.
+func (e *edge) mayWake(i *instance, id string, by wake) error {
 	switch by {
 	case byNobody:
 		return errStopped
@@ -300,6 +302,9 @@ func (e *edge) mayWake(id string, by wake) error {
 		return err
 	} else if purpose {
 		return errOnPurpose
+	}
+	if by == byReconnect && time.Since(i.began) < reconnectEvery {
+		return errStopped
 	}
 	return nil
 }

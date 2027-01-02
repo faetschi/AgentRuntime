@@ -37,6 +37,10 @@ func (v *env) gone(id string) {
 
 // later lets the pause between starts for open pages pass.
 func (v *env) later() {
+	i := v.e.instance("it")
+	i.mu.Lock()
+	i.began = time.Time{}
+	i.mu.Unlock()
 	v.e.mu.Lock()
 	defer v.e.mu.Unlock()
 	for _, s := range v.e.starts {
@@ -175,8 +179,7 @@ func TestStoppedOnPurposeStays(t *testing.T) {
 			return nil
 		},
 	} {
-		v.later()
-		v.must(stop())
+		v.must(stop()) // also right after the start
 		// Also after a restart of edge, which then knows nothing but the database.
 		v.e.forget("it")
 		v.refused(session, "was stopped")
