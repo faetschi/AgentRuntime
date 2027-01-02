@@ -59,16 +59,16 @@ var _ = template.Must(pages.Parse(`
 </dl>{{end}}
 
 {{define "people"}}{{template "head" "People"}}{{template "admin" .}}
-{{template "heading" ((heading "People").Action "user-plus" "/admin/new-person" "New person")}}
+<div class="head"><h1>People</h1><form method="get" action="/admin/people" role="search" class="tools">{{template "finder" ((finder "q" "Search people" "").Is .Q)}}<button class="quiet nojs">Search</button>{{if .Q}} <a href="/admin/people">Show everyone</a>{{end}}</form>
+<div class="do"><a class="button" href="/admin/new-person">{{icon "user-plus"}}New person</a></div></div>
 {{template "done" .Done}}
-<form method="get" action="/admin/people" role="search" class="tools">{{template "finder" ((finder "q" "Search people" "").Is .Q)}}<button class="quiet nojs">Search</button>{{if .Q}} <a href="/admin/people">Show everyone</a>{{end}}</form>
 {{if .Rows}}<div class="plate table"><table class="people">
-<thead><tr><th scope="col">Name</th><th scope="col">Instances</th><th scope="col">Login</th><th scope="col">Access</th><th scope="col"><span class="hidden">More</span></th></tr></thead>
+<thead><tr><th scope="col">Name</th><th scope="col">Access</th><th scope="col">Login</th><th scope="col">Instances</th><th scope="col"><span class="hidden">More</span></th></tr></thead>
 <tbody>{{range .Rows}}<tr>
 <td data-label="Name" class="name"><a href="/admin/people/{{.Name}}">{{.Display}}</a>{{if .Admin}} <span class="tag">{{icon "shield"}}Platform admin</span>{{end}}<small>{{.Name}}</small></td>
-<td data-label="Instances"><div class="chips">{{range .In}}<a class="chip" href="/admin/instances/{{.Instance}}" title="{{if .Admin}}Admin{{else}}User{{end}}">{{if .Admin}}{{icon "shield"}}<span class="hidden">Admin of </span>{{else}}{{icon "user"}}{{end}}{{index $.Names .Instance}}</a>{{else}}<span class="none">None yet</span>{{end}}</div></td>
-<td data-label="Login"><span class="tag">{{if .Company}}{{icon "building-2"}}Company{{else}}{{icon "lock"}}Password{{end}}</span></td>
 <td data-label="Access">{{if .Disabled}}{{template "lamp" (lamp "disabled" "Disabled")}}{{else if .Off}}{{template "lamp" (lamp "warn" "Can't log in")}}<small>{{.Off}}</small>{{else}}{{template "lamp" (lamp "enabled" "Enabled")}}{{end}}</td>
+<td data-label="Login"><span class="tag">{{if .Company}}{{icon "building-2"}}Company{{else}}{{icon "lock"}}Password{{end}}</span></td>
+<td data-label="Instances"><div class="chips">{{range .In}}<a class="chip" href="/admin/instances/{{.Instance}}" title="{{if .Admin}}Admin{{else}}User{{end}}">{{if .Admin}}{{icon "shield"}}<span class="hidden">Admin of </span>{{else}}{{icon "user"}}{{end}}{{index $.Names .Instance}}</a>{{else}}<span class="none">None yet</span>{{end}}</div></td>
 <td class="act">{{template "menu" .Menu}}</td>
 </tr>{{end}}</tbody></table></div>
 <p class="key-to">{{icon "shield"}}Admin {{icon "user"}}User</p>
@@ -168,9 +168,9 @@ var _ = template.Must(pages.Parse(`
 </form>{{end}}
 
 {{define "instances"}}{{template "head" "Instances"}}{{template "admin" .}}
-{{template "heading" ((heading "Instances").Action "plus" "/admin/new-instance" "New instance")}}
-{{if .Count}}<form method="get" action="/admin/instances" role="search" class="tools">{{template "finder" ((finder "q" "Search instances" "").Is .Q)}}<button class="quiet nojs">Search</button>{{if .Q}} <a href="/admin/instances">Show all</a>{{end}}</form>
-{{if .Rows}}<div class="plate table"><table class="list">
+<div class="head"><h1>Instances</h1>{{if .Count}}<form method="get" action="/admin/instances" role="search" class="tools">{{template "finder" ((finder "q" "Search instances" "").Is .Q)}}<button class="quiet nojs">Search</button>{{if .Q}} <a href="/admin/instances">Show all</a>{{end}}</form>{{end}}
+<div class="do"><a class="button" href="/admin/new-instance">{{icon "plus"}}New instance</a></div></div>
+{{if .Count}}{{if .Rows}}<div class="plate table"><table class="list">
 <thead><tr><th scope="col">Name</th><th scope="col">Health</th><th scope="col">Members</th><th scope="col">AI key</th><th scope="col">Memory</th><th scope="col">Disk</th><th scope="col"><span class="hidden">More</span></th></tr></thead>
 <tbody>{{range .Rows}}<tr>
 <td data-label="Instance" class="name"><a href="/admin/instances/{{.ID}}">{{.Name}}</a>{{if .KeepRunning}} <span class="tag">{{icon "infinity"}}Keeps running</span>{{end}}<small>{{.ID}}</small></td>
@@ -267,7 +267,7 @@ var _ = template.Must(pages.Parse(`
 </tr>{{range .Rows}}<tr>
 <td data-label="Key" class="name">{{if eq .Name "none"}}<strong>none</strong><small>own plan</small>{{else}}<a href="/admin/keys/{{.Name}}">{{.Name}}</a><small>{{.Provider}}</small>{{end}}</td>
 <td data-label="Used by">{{with .Chips}}{{template "chips" .}}{{end}}{{range .Lost}}<form method="post" action="/admin/keys" class="auto"><span>{{.}} (no such instance)</span><input type="hidden" name="instance" value="{{.}}"><input type="hidden" name="key" value="default"><button class="quiet" aria-label="Release the key of {{.}}">Release</button></form>{{end}}{{if not .Instances}}<span class="none">Nobody</span>{{end}}</td>
-<td data-label="Spent">{{range budgets .Entry $.Euros}}{{template "budget" .}}{{end}}</td>
+<td data-label="Spent"><div class="budgets">{{range budgets .Entry $.Euros}}{{template "budget" .}}{{end}}</div></td>
 <td class="act">{{if ne .Name "none"}}{{template "menu" ((((menu .Name).Item "pencil" (printf "/admin/keys/%s" .Name) "Edit").Item "refresh-cw" (printf "/admin/keys/%s/replace" .Name) "Replace key").Grave "trash-2" (printf "/admin/keys/%s/delete" .Name) "Delete key")}}{{end}}</td>
 </tr>{{end}}</tbody></table></div>
 <p class="key-to">{{icon "users"}}Team {{icon "user"}}Person</p>
@@ -275,12 +275,11 @@ var _ = template.Must(pages.Parse(`
 {{define "chips"}}<div class="chips">{{range .}}<a class="chip" href="/admin/instances/{{.ID}}">{{if .Person}}{{icon "user"}}{{else}}{{icon "users"}}{{end}}{{.Name}}</a>{{end}}</div>{{end}}
 
 {{define "audit"}}{{template "head" "Audit log"}}{{template "admin" .}}
-{{template "heading" (heading "Audit log")}}
-<form method="get" action="/admin/audit" role="search" class="tools" autocomplete="off">
+<div class="head"><h1>Audit log</h1><form method="get" action="/admin/audit" role="search" class="tools" autocomplete="off">
 {{template "finder" ((finder "person" "Person" "people").Is .Person)}}{{template "finder" ((finder "instance" "Instance" "places").Is .Instance)}}
 <button class="quiet">Filter</button>{{if or .Person .Instance}} <a href="/admin/audit">Show everything</a>{{end}}
 <datalist id="people">{{range .Users}}<option value="{{.Name}}">{{.Display}}</option>{{end}}</datalist>{{template "places" .}}
-</form>
+</form></div>
 {{if .Log}}<div class="plate table"><table class="audit">
 <thead><tr><th scope="col">When<span class="nojs"> (UTC)</span></th><th scope="col">What happened</th><th scope="col">As recorded</th></tr></thead>
 <tbody>{{range .Log}}<tr><td data-label="When"><small>{{template "time" (clock .At)}}</small></td><td data-label="What"><div>{{template "piece" .Who}} {{template "what" .What}}</div></td><td data-label="Recorded"><div class="items"><span>{{.Actor}}</span> <span>{{.Action}}</span> <span>{{.Target}}</span></div></td></tr>

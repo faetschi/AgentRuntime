@@ -81,10 +81,12 @@ try {
 	await open("/admin/instances/legal");
 	ok("and it is", await js(`${q(role)}.value === "admin"`));
 
+	const rowHeight = `${q(kim)}.closest("tr").offsetHeight`, plain = await js(rowHeight);
 	await intercept("*/members", p => page("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 503, body: btoa(`{"error":"Out of order."}`) }));
 	await choose(role, "member");
 	ok("an error is shown", await until("the error", `${q(sign)}.textContent === "Out of order."`));
 	ok("and the old value is back", await js(`${q(role)}.value === "admin"`));
+	ok("and moves nothing", await js(rowHeight) === plain);
 	await intercept("*/members", p => page("Fetch.failRequest", { requestId: p.requestId, errorReason: "ConnectionReset" }));
 	await choose(role, "member");
 	ok("no answer is no Saved", await until("the message", `${q(sign)}.textContent.startsWith("No answer")`) && await js(`${q(role)}.value === "admin"`));
@@ -208,7 +210,7 @@ try {
 	const mia = "form:has([name=user][value=mia]) select";
 	await fill(search, "half typed");
 	await escape();
-	await js(`{ window.row = ${q(mia)}; scrollTo(0, 150); 0 }`);
+	await js(`{ window.row = ${q(mia)}; scrollTo(0, 100); 0 }`);
 	const y = await js("scrollY");
 	await elsewhere("/admin/instances/legal/members", { user: "mia", role: "admin" });
 	await elsewhere("/admin/instances/legal/rename", { name: "Law" });
