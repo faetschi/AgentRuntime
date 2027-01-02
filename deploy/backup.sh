@@ -45,7 +45,8 @@ set -o pipefail
 # stops at files with holes, which GNU tar in the manager packs in its own way.
 head -c 1024 /dev/zero >/tmp/end
 good() { gzip -dc "$1" 2>/dev/null | tail -c 1024 | cmp -s - /tmp/end; }
-finish() { good "$1.tmp" && sync && mv "$1.tmp" "$1" && sync; }
+# Only "sync <file>" says that the disk failed to write it. Reading it again can still find it good, in memory.
+finish() { good "$1.tmp" && sync "$1.tmp" && mv "$1.tmp" "$1" && sync; }
 # How many bytes may still be written to the folder. A tenth of its disk, at most 10 GB, stays free, as in the manager
 # (BackupLevel in internal/managerapi), because at half of that no instance starts. A disk that does not tell its size
 # has room. The columns are counted from the right: the name of a network share can have spaces.
@@ -134,7 +135,7 @@ unproven=
 	for f in $(ls -r "/from/$id"-????????T??????.???Z.tar.gz); do
 		if [ $newer -lt 2 ]; then
 			if ! future "$f" && good "$f"; then newer=$((newer + 1)); fi
-		elif good "/to/${f##*/}" && cmp -s "$f" "/to/${f##*/}" && sync; then
+		elif good "/to/${f##*/}" && cmp -s "$f" "/to/${f##*/}" && sync "/to/${f##*/}" && sync; then
 			rm -f "$f"
 		else
 			echo "stays in Docker, as there is no good and identical copy in the folder: ${f##*/}" >&2
