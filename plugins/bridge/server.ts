@@ -6,8 +6,10 @@ import {
 	type Ctx,
 	defineFacet,
 	PI_WORKSPACE,
+	Person,
 	type PersonId,
 	type PiRoamPrincipal,
+	str,
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
@@ -23,6 +25,9 @@ import { bridgePlugin } from "./plugin.ts";
 const PROVIDER = "agentruntime";
 const REFUSED: HttpResponse = { kind: "error", status: 403 };
 
+/** The name AgentRuntime last had for each user, to tell a name from there from one they chose in Pi Roam. */
+const Names = bridgePlugin.table("names", { version: 1, columns: { subject: str(), name: str() }, key: ["subject"] });
+
 export default defineFacet((host) => {
 	const instance = process.env.AGENTRUNTIME_INSTANCE ?? "";
 	const keyFile = process.env.AGENTRUNTIME_BRIDGE_KEY_FILE ?? "/run/agentruntime/bridge-key";
@@ -32,6 +37,7 @@ export default defineFacet((host) => {
 		const flow = self.get(SignInFlow, {});
 		const signIns = self.get(SignIns, {});
 		const limited = limitedRights(self);
+		const names = self.table(Names);
 
 		// Routes run as whoever asks (no one yet), and roles must be written as the server. The server's context ends with
 		// its call, so one call stays open and takes the role writes in turn.
@@ -80,6 +86,21 @@ export default defineFacet((host) => {
 				console.error(`agentruntime: role ${wanted} not set for ${subject}, who keeps the one they had:`, error);
 				return undefined;
 			});
+		// Pi Roam lets only people themselves change their name, so `me` is a request they are signed in with.
+		const followName = async (person: PersonId, subject: string, name: string, me: Ctx) => {
+			const before = await self.tx((tx) => tx.get(names, { subject }), me);
+			if (before?.name === name) return;
+			const held = await me.get(Person, { person });
+			try {
+				const now = held.info.value.name;
+				if (now !== name && (before === undefined || before.name === now)) {
+					await withTicks(held, "rename")!.renamePerson({ name }, me);
+				}
+			} finally {
+				held.release();
+			}
+			await self.tx(async (tx) => tx.put(names, { subject, name }), me);
+		};
 		// Where the page goes after signing in: people with limited rights can't start a chat on the first page.
 		const start = (own: WorkspaceId | undefined): Record<string, string> =>
 			own === undefined ? {} : { open: `/at/w/${own}?app=${CodingApp}` };
@@ -97,12 +118,13 @@ export default defineFacet((host) => {
 					// Keep the browser's sign-in if it is this person's, or one piles up with each opening.
 					const bearer = request.headers.get("authorization")?.replace(/^Bearer /i, "");
 					const held = bearer === undefined ? null : await signIns.verify(bearer, ctx);
-					if (held?.kind === "person") {
-						const who = await flow.personOf({ provider: PROVIDER, subject: note.sub }, ctx);
-						if (held.person === who) {
-							const own = await setRole(who, role, note.sub, note.project);
-							return { kind: "json", value: start(own) };
-						}
+					const who = await flow.personOf({ provider: PROVIDER, subject: note.sub }, ctx);
+					if (held?.kind === "person" && held.person === who) {
+						await followName(who, note.sub, note.name, ctx).catch((error: unknown) =>
+							console.error(`agentruntime: ${note.sub} keeps the name they had:`, error),
+						);
+						const own = await setRole(who, role, note.sub, note.project);
+						return { kind: "json", value: start(own) };
 					}
 					const done = await flow.complete(
 						{
@@ -116,6 +138,7 @@ export default defineFacet((host) => {
 						ctx,
 					);
 					if (done.kind !== "signed-in") return REFUSED;
+					if (who === null) await self.tx(async (tx) => tx.put(names, { subject: note.sub, name: note.name }), ctx);
 					const own = await setRole(done.person, role, note.sub, note.project);
 					// Someone else's sign-in, about to be overwritten in this browser.
 					if (held?.kind === "person" && held.signIn !== undefined) {

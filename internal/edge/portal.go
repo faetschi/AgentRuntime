@@ -2,6 +2,7 @@ package edge
 
 import (
 	"crypto/rand"
+	"errors"
 	"html/template"
 	"io"
 	"log/slog"
@@ -37,6 +38,7 @@ var _ = template.Must(pages.Parse(`
 <main>
 <h1>Hello, {{.User}}</h1>
 {{if .Instances}}<p class="lead">These are your instances. An instance is a workspace where you and AI agents work together. Files and chats stay when it stops.</p>{{end}}
+{{range .Changed}}{{template "done" (printf "Your role in “%s” changed, so it closed. Open it again to go on." .)}}{{end}}
 <ul>{{range .Instances}}
 <li><div><strong>{{.Name}}</strong>{{template "state" .State}}<small>{{if eq .State "running"}}Opens at once{{else if eq .State "stopped"}}Starts when you open it, which takes a moment{{else}}Try to open it, or come back in a moment{{end}}</small></div>
 <form method="post" action="/open/{{.ID}}"><button aria-label="Open {{.Name}}">Open</button></form></li>{{else}}
@@ -146,12 +148,13 @@ func (e *edge) session(w http.ResponseWriter, r *http.Request) (token string, u 
 }
 
 func (e *edge) home(w http.ResponseWriter, r *http.Request) {
-	_, u, ok := e.session(w, r)
+	token, u, ok := e.session(w, r)
 	if !ok {
 		return
 	}
-	mine, err := e.store.InstancesOf(u.ID)
-	if err != nil {
+	mine, err1 := e.store.InstancesOf(u.ID)
+	changed, err2 := e.store.RoleChanges(token)
+	if err := errors.Join(err1, err2); err != nil {
 		fail(w, err)
 		return
 	}
@@ -161,7 +164,7 @@ func (e *edge) home(w http.ResponseWriter, r *http.Request) {
 	for n, i := range mine {
 		rows[n] = row{i.ID, i.Name, states[i.ID]}
 	}
-	render(w, http.StatusOK, "list", map[string]any{"User": u.Display, "Admin": u.Admin, "Instances": rows})
+	render(w, http.StatusOK, "list", map[string]any{"User": u.Display, "Admin": u.Admin, "Instances": rows, "Changed": changed})
 }
 
 func (e *edge) loginPage(w http.ResponseWriter, status int, message string) {
@@ -223,7 +226,7 @@ func (e *edge) login(w http.ResponseWriter, r *http.Request) {
 		e.loginPage(w, http.StatusForbidden, "Logging in with a password is turned off.")
 		return
 	}
-	name, password := strings.ToLower(r.PostFormValue("name")), r.PostFormValue("password")
+	name, password := strings.ToLower(strings.TrimSpace(r.PostFormValue("name"))), r.PostFormValue("password")
 	if len(name) > 64 {
 		name = name[:64]
 	}

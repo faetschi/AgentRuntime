@@ -163,11 +163,18 @@ const checked = form => {
 		input.closest(".field").querySelector(".rule").after(use);
 	};
 	other("reuse")?.addEventListener("change", () => check(other("id")));
+	let sending = false; // a double click sends once
+	const maySend = () => { sending = false; };
+	addEventListener("pageshow", maySend); // the Back button may bring the page back as it was left
 	form.addEventListener("submit", async e => {
 		e.preventDefault(); // a mistake that shows already need not cost anyone the password they typed
+		if (sending) return;
+		sending = true;
 		await Promise.all(inputs.map(input => { clearTimeout(input.wait); return check(input, true); }));
 		const wrong = form.querySelector(".wrong input");
-		if (wrong) wrong.focus(); else form.submit();
+		if (wrong) return maySend(), wrong.focus();
+		form.submit();
+		setTimeout(maySend, 20000); // if someone stopped it
 	});
 	for (const input of inputs) {
 		if (input.value) touched.add(input);
@@ -284,7 +291,7 @@ const live = main => {
 	};
 	const refresh = async () => {
 		const began = changes, answer = await fetch(location.href, { headers: { "X-Refresh": "1" }, signal: AbortSignal.timeout(10000) }).catch(() => null);
-		if (answer?.status === 404) { // the same for everyone who may not see it
+		if (answer?.status === 401 || answer?.status === 404) { // 404 is the same for everyone who may not see it
 			const gone = await fetch("/admin/help").then(help => help.ok, () => true);
 			notice("failed", gone ? "This is not there any more." : "You are logged out. This page is old.", gone ? "" : "/");
 			return true;

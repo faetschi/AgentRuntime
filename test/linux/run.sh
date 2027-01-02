@@ -34,6 +34,10 @@ wait_for_docker() {
 copy() {
 	docker exec "$server" sh -c 'rm -rf /src && mkdir /src'
 	git -c core.autocrlf=false archive "$rev" | docker exec -i "$server" tar -xf - -C /src
+	# What the images are built from gets ACLs as bad as a clone can inherit from its folder: closed to the instance's
+	# user, open to others. No instance of an earlier version starts with them.
+	[ "$rev" != HEAD ] || docker exec "$server" sh -c 'apk add --no-cache -q acl && cd /src &&
+		setfacl -R -m u:1000:---,u:1001:rwx,g::rwx,o::--- deploy/instance deploy/trust-ca.sh plugins/bridge cmd internal'
 	harness
 }
 harness() { tar -cf - test/linux test/load | docker exec -i "$server" tar -xf - -C /src; }

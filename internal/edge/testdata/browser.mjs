@@ -375,6 +375,21 @@ try {
 	ok("a password that is too long in bytes", await until("the message", `${q("#r-password")}.textContent === "Too long: 74 of 72 bytes."`));
 	ok("a wrong user name", await until("the message", `${q("#r-name")}.textContent.includes("without accents")`));
 
+	// A double click, the second when the first is already on its way.
+	const create = `{ for (const [name, value] of Object.entries({ display: "Nora", name: "NAME", password: "a long password", again: "a long password" })) ${q(".form")}.elements[name].value = value; ${q(".form button")}.click(); 0 }`;
+	let sentPeople = 0;
+	await intercept("*/admin/people", async p => { if (p.request.method === "POST") { sentPeople++; await sleep(2000); } await goOn(p); });
+	await open("/admin/new-person");
+	await loaded(() => js(`setTimeout(() => ${q(".form button")}.click(), 1000); ${create.replace("NAME", "nora")}`));
+	ok("a double click creates once", await until("the person", `location.pathname === "/admin/people/nora"`) && sentPeople === 1);
+	await page("Fetch.disable");
+	await loaded(() => js("history.back()"));
+	await until("the form", `location.pathname === "/admin/new-person" && !!${q(".form")}`);
+	await js(create.replace("NAME", "nora"));
+	ok("a name that is taken is said at the name", await until("the message", `${q("#r-name")}.textContent === "“nora” is taken."`));
+	await loaded(() => js(create.replace("NAME", "nora2")));
+	ok("after Back and a mistake the form still works", await until("the person", `location.pathname === "/admin/people/nora2"`));
+
 	// By keyboard alone: everything can be reached and shows it.
 	await open("/admin/instances/legal");
 	const seen = await (async () => {

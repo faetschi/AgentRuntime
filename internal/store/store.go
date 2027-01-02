@@ -596,7 +596,8 @@ func (s *Store) Run(id string) (run int64, err error) {
 	return run, err
 }
 
-// AddMember adds a member or changes their role. A change ends their sessions there, so the new role applies.
+// AddMember adds a member or changes their role. A change ends their sessions there, so the new role applies, and
+// RoleChanges tells them why.
 func (s *Store) AddMember(instance, name string, admin bool) error {
 	name = strings.ToLower(name) // the audit log has names as they are stored
 	return s.change(fmt.Sprintf("member add admin=%t", admin), instance+" "+name, func(tx *sql.Tx) error {
@@ -611,13 +612,23 @@ func (s *Store) AddMember(instance, name string, admin bool) error {
 		if exists == 0 {
 			return fmt.Errorf("no instance %q", instance)
 		}
-		if _, err := tx.Exec(`DELETE FROM sessions WHERE user = ?1 AND instance = ?2
-			AND EXISTS (SELECT 1 FROM members WHERE user = ?1 AND instance = ?2 AND admin != ?3)`, id, instance, admin); err != nil {
+		const ended = ` FROM sessions WHERE user = ?1 AND instance = ?2
+			AND EXISTS (SELECT 1 FROM members WHERE user = ?1 AND instance = ?2 AND admin != ?3)`
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO role_changes SELECT parent, instance, user`+ended, id, instance, admin); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE`+ended, id, instance, admin); err != nil {
 			return err
 		}
 		_, err = tx.Exec(`INSERT INTO members VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET admin = excluded.admin`, instance, id, admin)
 		return err
 	})
+}
+
+// RoleChanges names the instances a portal session was put out of by a new role and that were not opened again since.
+func (s *Store) RoleChanges(portalToken string) ([]string, error) {
+	return query(s.db, func(r *sql.Rows, name *string) error { return r.Scan(name) },
+		`SELECT i.name FROM role_changes c JOIN instances i ON i.id = c.instance WHERE c.session = ? ORDER BY i.name`, hashToken(portalToken))
 }
 
 // RemoveMember removes a member and ends their sessions there. With restart, it records one as DeleteUser does.
@@ -778,6 +789,9 @@ func (s *Store) Redeem(ticket, instance string) (token string, m Member, ok bool
 	}
 	token = rand.Text()
 	if _, err := tx.Exec(`INSERT INTO sessions VALUES (?, ?, ?, ?, ?)`, hashToken(token), m.ID, instance, session, expires); err != nil {
+		return "", m, false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM role_changes WHERE session = ? AND instance = ?`, session, instance); err != nil {
 		return "", m, false, err
 	}
 	if err := tx.Commit(); err != nil {
