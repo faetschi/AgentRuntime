@@ -33,6 +33,9 @@ func (m *hangingManager) Status(ctx context.Context, id string) (managerapi.Stat
 
 func (m *hangingManager) StatusWithWorkers(ctx context.Context, id string) (managerapi.Status, error) {
 	if m.until != nil {
+		if end, ok := ctx.Deadline(); !ok || time.Until(end) > 30*time.Second {
+			return managerapi.Status{}, errors.New("asked without a limit")
+		}
 		m.hung.Add(1)
 		<-m.until
 	}
@@ -281,6 +284,151 @@ func TestUsedWhileAskedToStop(t *testing.T) {
 				t.Fatalf("stops %d, still confirmed during it: %q", n, confirmed)
 			}
 			v.want(v.get(it, "/api", session), 503)
+		})
+	}
+}
+
+// uncheckedManager can't check whether a running instance is ready, like one whose programs use up all its processes.
+type uncheckedManager struct {
+	*fakeManager
+	err    error
+	during func() // called by each check
+	checks int
+}
+
+func (m *uncheckedManager) Ensure(ctx context.Context, id string) (managerapi.Status, error) {
+	m.mu.Lock()
+	err, during := m.err, m.during
+	if m.running[id] == "" || err == nil {
+		m.mu.Unlock()
+		return m.fakeManager.Ensure(ctx, id)
+	}
+	m.checks++
+	m.mu.Unlock()
+	if during != nil {
+		during()
+	}
+	return managerapi.Status{}, err
+}
+
+func unchecked(t *testing.T) (*env, *uncheckedManager) {
+	m := &uncheckedManager{err: &managerapi.Error{Status: 500, Code: managerapi.CodeInternal, Message: "internal error"}}
+	v := setup(t, func(c *config) { m.fakeManager = c.manager.(*fakeManager); c.manager = m })
+	return v, m
+}
+
+func (v *env) told() [][]string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.syncs
+}
+
+// A running instance that the manager can't check, but that answers, serves people after edge restarted or a request
+// failed. It is told who may use it first, and is not checked for every request.
+func TestRunningButUnchecked(t *testing.T) {
+	for name, err := range map[string]error{
+		"internal error": &managerapi.Error{Status: 500, Code: managerapi.CodeInternal}, "no answer": errors.New("connection reset"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, m := unchecked(t)
+			session := v.enter(v.login("ann"), "it")
+			v.stopWatcher()
+			m.set(func() { m.fakeManager.onStop = func() { t.Error("stopped") }; m.err = err })
+			v.e.forget("it") // as after a failed request, and as a new edge begins
+			v.must(v.db.AddMember("it", "bob", false))
+			before := len(v.told())
+			for range 20 {
+				v.want(v.get(it, "/api", session), 200)
+				v.want(v.get(it, "/", session, navigate), 200)
+			}
+			if n := m.count(&m.checks); n != 1 {
+				t.Fatal("checks:", n)
+			}
+			if told := v.told(); len(told) != before+1 || len(told[before]) != 2 {
+				t.Fatal("told:", told[before:])
+			}
+		})
+	}
+}
+
+func TestKeepRunningButUnchecked(t *testing.T) {
+	v, m := unchecked(t)
+	m.set(func() { m.running["it"] = "earlier" })
+	v.must(v.db.SetKeepRunning("it", true))
+	i := v.e.instance("it")
+	eventually(t, func() bool { return v.e.startedAt(i) == "earlier" })
+	// The next regular checks find it as it was.
+	for range 3 {
+		asked := m.count(&m.asked)
+		i.mu.Lock()
+		i.kept = time.Time{}
+		i.mu.Unlock()
+		eventually(t, func() bool { return m.count(&m.asked) > asked })
+	}
+	if n := m.count(&m.checks); n != 1 || len(v.told()) != 1 || m.count(&m.stops) != 0 {
+		t.Fatalf("checks %d, syncs %d, stops %d", n, len(v.told()), m.count(&m.stops))
+	}
+
+	// One that does not answer either is tried again only with the next regular check.
+	v.mu.Lock()
+	v.syncFail = true
+	v.mu.Unlock()
+	v.e.forget("it")
+	i.mu.Lock()
+	i.kept = time.Time{}
+	i.mu.Unlock()
+	eventually(t, func() bool { return m.count(&m.checks) == 2 })
+	time.Sleep(time.Second) // 20 rounds of the watcher
+	if n := m.count(&m.checks); n != 2 || v.e.startedAt(i) != "" {
+		t.Fatalf("checks %d, confirmed %q", n, v.e.startedAt(i))
+	}
+}
+
+// What still keeps people out of a running instance that can't be checked.
+func TestUncheckedRefused(t *testing.T) {
+	refuse := func(code string) func(*env, *uncheckedManager) {
+		return func(_ *env, m *uncheckedManager) {
+			m.set(func() { m.err = &managerapi.Error{Status: 503, Code: code} })
+		}
+	}
+	during := func(f func(v *env, m *uncheckedManager)) func(*env, *uncheckedManager) {
+		return func(v *env, m *uncheckedManager) { m.set(func() { m.during = func() { f(v, m) } }) }
+	}
+	for name, c := range map[string]struct {
+		change func(*env, *uncheckedManager)
+		want   string
+	}{
+		managerapi.CodeCapacity: {refuse(managerapi.CodeCapacity), "Too many instances"},
+		managerapi.CodeDisk:     {refuse(managerapi.CodeDisk), "disk is almost full"},
+		managerapi.CodeNetwork:  {refuse(managerapi.CodeNetwork), "no free network"},
+		managerapi.CodeRestore:  {refuse(managerapi.CodeRestore), "restored from a backup"},
+		managerapi.CodeInvalid:  {refuse(managerapi.CodeInvalid), "not available"},
+		"does not answer": {func(v *env, _ *uncheckedManager) { v.mu.Lock(); v.syncFail = true; v.mu.Unlock() },
+			"If this goes on, ask your administrator to stop the instance."},
+		"restarted meanwhile": {during(func(_ *env, m *uncheckedManager) { m.set(func() { m.running["it"] = "new run" }) }), "not available"},
+		"stopped meanwhile":   {during(func(_ *env, m *uncheckedManager) { m.set(func() { delete(m.running, "it") }) }), "not available"},
+		"manager gone":        {during(func(_ *env, m *uncheckedManager) { m.set(func() { m.fakeManager.err = errors.New("down") }) }), "not available"},
+		"restart begins":      {during(func(v *env, _ *uncheckedManager) { _, err := v.db.Changing("it"); v.must(err) }), "not available"},
+		"restart ended":       {during(func(v *env, _ *uncheckedManager) { done, err := v.db.Changing("it"); v.must(err); done() }), "not available"},
+		"restart goes on":     {func(v *env, _ *uncheckedManager) { _, err := v.db.Changing("it"); v.must(err) }, "not available"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, m := unchecked(t)
+			session := v.enter(v.login("ann"), "it")
+			v.stopWatcher()
+			v.e.forget("it")
+			c.change(v, m)
+			if page := text(v.want(v.get(it, "/api", session), 503)); !strings.Contains(page, c.want) {
+				t.Fatal(page)
+			}
+			if at := v.e.startedAt(v.e.instance("it")); at != "" {
+				t.Fatal("confirmed:", at)
+			}
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			if v.last != nil {
+				t.Fatal("the instance got a request")
+			}
 		})
 	}
 }

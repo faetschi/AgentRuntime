@@ -187,8 +187,10 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 		e.forget(id)
 		return errStopped
 	}
+	var unready error
 	if !wasRunning || status.StartedAt != e.startedAt(i) {
 		e.forget(id)
+		before := status
 		if !wasRunning {
 			if err := e.mayStart(ctx, id); err != nil {
 				return err
@@ -201,7 +203,12 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 			status, err = e.manager.Ensure(ctx, id)
 		}
 		if err != nil {
-			return err
+			if !wasRunning || errors.As(err, &no) && no.Code != managerapi.CodeInternal {
+				return err
+			}
+			// The manager's check runs a program in the instance, which fails when those there use up all its processes.
+			// Pi Roam may still work, and the sync below tells.
+			status, unready = before, err
 		}
 		// Deleted while it started: the deletion found nothing to remove then.
 		var gone store.NoInstance
@@ -222,10 +229,43 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 	}
 	e.forget(id)
 	if err := e.sync(ctx, id, now.members, now.admins, now.projects); err != nil {
-		return fmt.Errorf("sync: %w", err)
+		return errors.Join(unready, fmt.Errorf("sync: %w", err))
+	}
+	if unready != nil {
+		if err := e.sameRun(ctx, id, status.StartedAt, now.run); err != nil {
+			return errors.Join(unready, err)
+		}
+		slog.Warn("the manager's check of a running instance failed, but it answers, so it goes on", "instance", id, "error", unready)
 	}
 	e.confirm(i, status.StartedAt, now)
 	return nil
+}
+
+// sameRun returns an error unless the instance still is in the run that started at startedAt, and no restart was begun
+// since the store's Run was read.
+func (e *edge) sameRun(ctx context.Context, id, startedAt string, run int64) error {
+	ctx, cancel := context.WithTimeout(ctx, askManager)
+	defer cancel()
+	status, err := e.manager.Status(ctx, id)
+	if err != nil {
+		return err
+	}
+	now, err := e.store.Run(id)
+	if err != nil {
+		return err
+	}
+	if status.State != managerapi.Running || status.StartedAt != startedAt || now != run || run%2 != 0 {
+		return errors.New("it was stopped or restarted meanwhile")
+	}
+	return nil
+}
+
+// workers asks for the state with the workers. The manager's own limit for counting them is 15 s, and meanwhile the
+// instance is locked.
+func (e *edge) workers(ctx context.Context, id string) (managerapi.Status, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return e.manager.StatusWithWorkers(ctx, id)
 }
 
 func (e *edge) sync(ctx context.Context, id string, members, admins []string, projects map[string]string) error {
@@ -419,7 +459,7 @@ func (e *edge) maintain(ctx context.Context) {
 func (e *edge) stopIdle(ctx context.Context, i *instance, id string) {
 	// Whatever comes of it, look again only after another idle period.
 	defer e.touch(i)
-	status, err := e.manager.StatusWithWorkers(ctx, id)
+	status, err := e.workers(ctx, id)
 	if err != nil {
 		slog.Error("reading instance state", "instance", id, "error", err)
 		return
@@ -504,7 +544,7 @@ func (e *edge) makeRoom(ctx context.Context) bool {
 		if !c.i.mu.TryLock() {
 			continue
 		}
-		status, err := e.manager.StatusWithWorkers(ctx, c.id)
+		status, err := e.workers(ctx, c.id)
 		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && status.Programs == 0 && e.claim(c.i, min(e.idle, roomAfter)) &&
 			e.stopAndRecord(ctx, c.i, c.id, "to make room")
 		c.i.mu.Unlock()
