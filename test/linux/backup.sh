@@ -180,6 +180,7 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 
 	echo "--- a disk that takes files and then fails to write them, as full thin storage does"
 	bad() { BACKUP_DIR=/root/bad sh deploy/backup.sh >/root/backup.log 2>&1; }
+	apk add --no-cache -q e2fsprogs
 	mkdir -p /root/bad
 	mount -t tmpfs -o size=50m tmpfs /root/small
 	truncate -s 2G /root/small/disk
