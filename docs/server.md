@@ -27,6 +27,8 @@ Only running instances use memory, and they stop when nobody uses them. So count
 
 These numbers are calculated, not measured: 2 GB of memory for the server, 1 GB for each instance at work, and a reserve. Big builds need up to 4 GB in one instance. For the disk: 20 GB for the system and images, and 5 GB for each instance, also for stopped ones. CPUs are not sized. [What was measured](reference.md#measured)
 
+Several instances that start at once need extra memory for a few seconds, up to 1.2 GB each. When three people opened theirs at once in our test, some starts failed on a server with 4 or 6 GB. With 8 GB all worked.
+
 **Backups can need far more disk than the instances.** The nightly script keeps 14 nights, and each backup twice. [Plan for that](backup.md#how-long-backups-are-kept).
 
 On Linux 7.0, one program that uses up an instance's memory can end the whole instance. We saw that on 7.0, not on 5.15 and 6.8.

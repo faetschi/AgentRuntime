@@ -566,9 +566,22 @@ func TestLoginFailures(t *testing.T) {
 	if !next().Equal(held) {
 		t.Fatal("the refused attempt extended the wait")
 	}
+	if s, _ := try(" Ann	", password); s != 429 {
+		t.Fatal("spaces around the name go around the wait:", s)
+	}
 	next(time.Now()) // the wait is over
 	if s, _ := try("ann", password); s != 303 {
 		t.Fatal("locked out:", s)
+	}
+	// Keyboards of phones add a space.
+	if s, _ := try(" ann ", password); s != 303 {
+		t.Fatal("a space around the name:", s)
+	}
+	if s, _ := try("ann", password+" "); s != 401 {
+		t.Fatal("a space after the password:", s)
+	}
+	if log := v.log(); log[len(log)-1] != "ann: login " {
+		t.Fatal(log)
 	}
 }
 
@@ -671,6 +684,36 @@ func TestRevocationClosesConnections(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRoleChangeIsExplained(t *testing.T) {
+	v := setup(t)
+	const why = "Your role in “IT” changed, so it closed."
+	v.must(v.db.AddMember("it", "bob", false))
+	ann, bob, elsewhere := v.login("ann"), v.login("bob"), v.login("ann")
+	says := func(session string, want bool) {
+		t.Helper()
+		if page := v.page(session); strings.Contains(page, why) != want {
+			t.Fatal("says why:", !want, page)
+		}
+	}
+	inside := v.enter(ann, "it")
+	v.enter(bob, "it")
+	v.must(v.db.AddMember("it", "ann", false)) // the role they have
+	says(ann, false)
+	v.must(v.db.AddMember("it", "ann", true))
+	v.want(v.get(it, "/", inside), 401)
+	says(ann, true)
+	says(ann, true) // also after a reload
+	says(bob, false)
+	says(elsewhere, false) // it was not open there
+	v.enter(ann, "it")
+	says(ann, false)
+	v.must(v.db.AddMember("it", "ann", false))
+	_, err := v.db.RemoveMember("it", "ann", false)
+	v.must(err)
+	v.must(v.db.AddMember("it", "ann", false))
+	says(ann, false)
 }
 
 func TestSync(t *testing.T) {

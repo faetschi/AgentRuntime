@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,7 +171,20 @@ func TestAdminOnly(t *testing.T) {
 		}
 	}
 	refused("a member", bob)
-	refused("nobody", "")
+	loggedOut := func(session string) {
+		t.Helper()
+		for _, p := range append(slices.Clone(adminPages), "/admin/nothing", "/admin/") {
+			if got := v.view(session, p, 401); !strings.Contains(got, `action="/login"`) || strings.Contains(got, "not saved") {
+				t.Fatalf("GET %s: %s", p, got)
+			}
+		}
+		for _, p := range adminPosts {
+			if status, out := v.post(session, p, anything...); status != 401 || !strings.Contains(out, `action="/login"`) || !strings.Contains(out, "so this was not saved") {
+				t.Fatalf("POST %s: %d %s", p, status, out)
+			}
+		}
+	}
+	loggedOut("")
 	v.must(v.db.SetPlatformAdmin("ann", false))
 	refused("an admin no longer", ann)
 	if got := v.log(); len(got) != len(before)+1 {
@@ -179,7 +193,7 @@ func TestAdminOnly(t *testing.T) {
 	v.must(v.db.SetPlatformAdmin("ann", true))
 	v.view(ann, "/admin", 200)
 	v.must(v.db.SetDisabled("ann", true))
-	refused("a disabled admin", ann)
+	loggedOut(ann)
 	if v.manager.count(&v.manager.stops)+v.manager.count(&v.manager.backups)+v.manager.count(&v.manager.removes) != 0 {
 		t.Fatal("the manager was asked")
 	}
@@ -348,6 +362,26 @@ func TestAdminActions(t *testing.T) {
 	}
 	for _, p := range []string{"/admin/people/nobody", "/admin/instances/nope", "/admin/instances/it/members/bob/remove"} {
 		v.view(ann, p, 404)
+	}
+}
+
+// A form that was sent twice, without the script or faster than it.
+func TestCreatedTwiceAtOnce(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	pages := make(chan string, 2)
+	for range cap(pages) {
+		go func() {
+			_, out := v.post(ann, "/admin/people", "name", "eve", "password", password, "again", password)
+			pages <- out
+		}()
+	}
+	a, b := <-pages, <-pages
+	if a != "/admin/people/eve?done=created" {
+		a, b = b, a
+	}
+	if a != "/admin/people/eve?done=created" || !regexp.MustCompile(`id="r-name"[^>]*>“eve” is taken\.<`).MatchString(b) {
+		t.Fatal(a, b)
 	}
 }
 
@@ -857,7 +891,7 @@ func TestAdminRenameAndDeletePerson(t *testing.T) {
 		t.Fatal("not a new person", new.ID)
 	}
 	v.want(v.get(it, "/", inside), 401)
-	v.want(v.do("GET", host, "/admin", "", cookie(portalCookie, bob)), 404)
+	v.want(v.do("GET", host, "/admin", "", cookie(portalCookie, bob)), 401)
 	v.want(v.do("POST", host, "/open/it", "", portalOrigin, cookie(portalCookie, bob)), 303)
 	if res := v.want(v.do("POST", it, enterPath, "t="+ticket, portalOrigin), 303); len(res.Cookies()) != 0 {
 		t.Fatal("the old ticket let someone in")

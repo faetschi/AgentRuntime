@@ -94,6 +94,7 @@ What someone changes in their own project counts only for the chats in it.
 
 Good to know:
 
+- In a colleague's shared chat, the AI answers them only if they write `@Pi` in the message.
 - Nobody loses chats, projects or files when you switch it on or off. People keep full rights on what they wrote before. Shared settings they made stay in use, but then only an Admin can change them. They get these rights back when you switch it off, unless an Admin changed them meanwhile.
 - Only an Admin can archive or delete what a User made outside a project before the switch.
 - Pi Roam's first page, behind its logo, says "You can't start a session here". Pick your project there or in the sidebar.
