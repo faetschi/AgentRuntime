@@ -259,7 +259,7 @@ func TestAdminActions(t *testing.T) {
 	v.done(ann, "/admin/people", "name", "Cat", "display", "Cat C", "password", password, "again", password)
 	cat := v.login("cat")
 	v.done(ann, "/admin/people/cat/password", "password", "another long password", "again", "another long password")
-	v.view(cat, "/admin", 404)
+	v.view(cat, "/admin", 401)
 	if _, ok, _ := v.db.Login("cat", "another long password"); !ok {
 		t.Fatal("password")
 	}
