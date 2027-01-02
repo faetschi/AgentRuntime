@@ -27,7 +27,7 @@ var partFuncs = template.FuncMap{
 	"heading":   func(title string) heading { return heading{Title: title} },
 	"lamp":      func(kind, word string) lamp { return lamp{kind, word} },
 	"panel":     func(id, title string) panel { return panel{ID: id, Title: title} },
-	"info":      func(about, text string) info { return info{about, text} },
+	"info":      func(about, text string) info { return info{About: about, Text: text} },
 	"menu":      func(about string) menu { return menu{About: about} },
 	"empty":     func(icon, title, text string) empty { return empty{Icon: icon, Title: title, Text: text} },
 	"field":     func(name, label, rule string) field { return field{Name: name, Label: label, Rule: rule, Type: "text"} },
@@ -75,10 +75,11 @@ type panel struct {
 }
 
 func (p panel) Of(n int) panel                { p.Count = strconv.Itoa(n); return p }
-func (p panel) Help(about, text string) panel { p.Info = info{about, text}; return p }
+func (p panel) Help(about, text string) panel { p.Info = info{About: about, Text: text}; return p }
+func (p panel) Guide(href string) panel       { p.Info.Guide = href; return p }
 
 // info is an explanation that opens on request.
-type info struct{ About, Text string }
+type info struct{ About, Text, Guide string } // Guide is the address of the guide that says how
 
 // menu holds the actions that are not needed every day.
 type menu struct {
@@ -148,7 +149,7 @@ type toggle struct {
 	Info          info
 }
 
-func (t toggle) Help(text string) toggle { t.Info = info{t.Label, text}; return t }
+func (t toggle) Help(text string) toggle { t.Info = info{About: t.Label, Text: text}; return t }
 
 // meter is how much there is of a limit, if there is one.
 type meter struct {
@@ -256,7 +257,7 @@ const uiParts = `
 {{define "piece"}}{{if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{with .Tag}} <span class="tag">{{.}}</span>{{end}}{{end}}{{end}}
 {{define "what"}}{{range .}}{{template "piece" .}}{{end}}{{end}}
 
-{{define "info"}}<details class="info"><summary aria-label="About {{.About}}">{{icon "info"}}</summary><p class="pop">{{.Text}}</p></details>{{end}}
+{{define "info"}}<details class="info"><summary aria-label="About {{.About}}">{{icon "info"}}</summary><p class="pop">{{.Text}}{{with .Guide}} <a href="{{.}}" rel="noreferrer">The guide says how</a>{{end}}</p></details>{{end}}
 {{define "menu"}}<details class="menu"><summary aria-label="More for {{.About}}" title="More">{{icon "ellipsis"}}</summary><div class="pop">{{range .Items}}<a href="{{.Href}}"{{if .Grave}} class="grave"{{end}}{{if .Ask}} data-ask{{end}}>{{icon .Icon}}{{.Text}}</a>{{end}}</div></details>{{end}}
 
 {{define "panel"}}<section class="plate"{{with .ID}} id="{{.}}"{{end}}><h2>{{.Title}}{{with .Count}} <span class="count">{{.}}</span>{{end}}{{with .Info.Text}} {{template "info" $.Info}}{{end}}</h2>{{end}}

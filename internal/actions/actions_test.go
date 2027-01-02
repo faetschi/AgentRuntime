@@ -2,6 +2,7 @@ package actions
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -84,6 +85,58 @@ func TestMarkedUntilAnswered(t *testing.T) {
 				must(t, Stop(t.Context(), db, &managerapi.Client{BaseURL: server.URL}, "it"))
 				if run, err = db.Run("it"); err != nil || run%2 != 0 {
 					t.Fatal("stays marked:", run, err)
+				}
+			})
+		}
+	}
+}
+
+// A restart whose stop worked, but whose answer got lost, ends its mark when it is tried again, unless something else
+// may still be changing the instance.
+func TestMarkAfterLostAnswer(t *testing.T) {
+	const never = -1
+	for _, after := range []string{`{"state":"stopped"}`, `{"state":"running","startedAt":"later"}`} {
+		for _, other := range []int{never, 0, 1, 2} { // after how many tries another action begins
+			t.Run(fmt.Sprint(after, other), func(t *testing.T) {
+				db, err := store.Open(filepath.Join(t.TempDir(), "db"))
+				must(t, err)
+				defer db.Close()
+				must(t, db.CreateInstance("it", "IT", false))
+				var stops atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasSuffix(r.URL.Path, "/stop") {
+						stops.Add(1)
+						panic(http.ErrAbortHandler)
+					}
+					if stops.Load() < 2 { // the first stop did nothing
+						io.WriteString(w, `{"state":"running","startedAt":"first"}`)
+						return
+					}
+					io.WriteString(w, after)
+				}))
+				defer server.Close()
+
+				job := &store.Job{Instance: "it"}
+				var done func()
+				for try := range 3 {
+					if try == other {
+						done, err = db.Changing("it")
+						must(t, err)
+					}
+					if _, err := Restart(t.Context(), db, &managerapi.Client{BaseURL: server.URL}, job); (err == nil) != (try == 2) {
+						t.Fatal(try, err)
+					}
+				}
+				run, err := db.Run("it")
+				must(t, err)
+				if marked := run%2 == 1; marked != (other != never) {
+					t.Fatal("run is", run)
+				}
+				if done != nil {
+					done()
+					if run, err = db.Run("it"); err != nil || run%2 != 0 {
+						t.Fatal("stays marked:", run, err)
+					}
 				}
 			})
 		}

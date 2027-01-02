@@ -39,8 +39,11 @@ func settle(done func(), err *error) {
 func Restart(ctx context.Context, db *store.Store, m Manager, job *store.Job) (did int, err error) {
 	id := job.Instance
 	status, err := m.Status(ctx, id)
-	if err != nil || status.State != managerapi.Running {
+	if err != nil {
 		return NotRunning, err
+	}
+	if status.State != managerapi.Running {
+		return NotRunning, db.Ended(job)
 	}
 	if job.Run == "" {
 		if err := db.SetJobRun(job.ID, status.StartedAt); err != nil {
@@ -48,9 +51,9 @@ func Restart(ctx context.Context, db *store.Store, m Manager, job *store.Job) (d
 		}
 		job.Run = status.StartedAt
 	} else if job.Run != status.StartedAt {
-		return Restarted, nil
+		return Restarted, db.Ended(job)
 	}
-	done, err := db.Changing(id)
+	done, err := db.ChangingFor(job)
 	if err != nil {
 		return NotRunning, err
 	}

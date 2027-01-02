@@ -47,7 +47,7 @@ var _ = template.Must(pages.Parse(`
 {{else}}{{template "empty" (empty "box" "Nobody uses it yet" "")}}{{end}}
 <form method="post" action="/admin/keys/{{.Key.Name}}/instances" class="add" autocomplete="off">{{template "finder" ((finder "instance" "Add a team or person" "places").Needed)}}<button>{{icon "plus"}}Add</button></form>
 {{template "panelEnd"}}</div>
-<div class="stack side">{{template "panel" ((panel "budget" "Budget").Help "budgets" "Only the AI gateway counts what a key spends, and its numbers are estimates: the provider's bill counts. Budgets are changed on the gateway's own page, which is reachable on the server only. The setup guide says how, under AI gateway.")}}
+<div class="stack side">{{template "panel" (((panel "budget" "Budget").Help "budgets" "Only the AI gateway counts what a key spends, and its numbers are estimates: the provider's bill counts. Budgets are changed on the gateway's own page, which is reachable on the server only.").Guide "` + gatewayGuide + `")}}
 {{with budget .Key}}{{template "budget" .}}{{else}}<p class="hint">Not known: this key goes to {{.Key.Provider}} directly, not through the AI gateway.</p>{{end}}{{template "panelEnd"}}</div></div>
 <p class="end"><a class="button grave" href="/admin/keys/{{.Key.Name}}/delete" data-ask>{{icon "trash-2"}}Delete key</a></p>
 {{template "places" .}}{{end}}
@@ -59,7 +59,7 @@ var _ = template.Must(pages.Parse(`
 <ul>
 {{template "ends" "It is gone here, but valid at the provider until you revoke it there"}}
 {{if .Key.Instances}}<li class="ends">{{icon "x"}}<span>The AI stops in {{range $n, $id := .Key.Instances}}{{if $n}}, {{end}}<a href="/admin/instances/{{.}}">{{with index $.Known .}}{{.}}{{else}}{{.}} (no such instance){{end}}</a>{{end}}</span></li>
-{{template "again" "They get no company key (none), as the default one could cost money. Give them another one or let an Admin add a plan, then stop the running ones and open them again"}}{{end}}
+{{template "again" "They get no company key (none), as the default one could cost money. Give them another one or let someone in the instance add a plan, then stop the running ones and open them again"}}{{end}}
 </ul>
 <input type="hidden" name="users" value="{{.Users}}">
 {{template "buttons" ((buttons "trash-2" "Delete key" (printf "/admin/keys/%s" .Key.Name)).Danger)}}

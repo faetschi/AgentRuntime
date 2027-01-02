@@ -58,7 +58,7 @@ var done = map[string]string{
 	"reopen":           "Key assigned. If the instance is running, stop it and open it again, so it shows the right models.",
 
 	"replaced":   "Key replaced. If you changed the provider or what it may use, stop its running instances and open them again.",
-	"keydeleted": "Key deleted. Instances that used it have no company key now. Assign another one, or let an Admin of the instance add a plan in it. Then stop the running ones and open them again.",
+	"keydeleted": "Key deleted. Instances that used it have no company key now. Assign another one, or let someone in the instance add a plan in it. Then stop the running ones and open them again.",
 }
 
 // adminHandler serves /admin. Anyone but an enabled platform admin, checked on every request, sees an unknown page.

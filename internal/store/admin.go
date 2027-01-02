@@ -64,6 +64,7 @@ type Job struct {
 	ID                                          int64
 	Instance, Action, Actor, State, Message, At string
 	Run                                         string // when the run that a restart is to end began; "" if not known yet
+	mark                                        int64  // what ChangingFor left, 0 if something else may be changing the instance
 }
 
 const jobColumns = `SELECT id, instance, action, actor, state, message, at, run FROM jobs`

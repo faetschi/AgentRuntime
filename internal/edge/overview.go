@@ -37,8 +37,14 @@ type piece struct {
 type notice struct {
 	Level, Title, Text string
 	Run                string // a command on the server that says more
+	Guide              string // the address of the guide that says how
 	Links, More        []piece
 }
+
+const (
+	diskGuide    = "https://github.com/faetschi/AgentRuntime/blob/main/docs/disk.md#make-room-on-the-server"
+	gatewayGuide = "https://github.com/faetschi/AgentRuntime/blob/main/docs/ai-gateway.md#2-set-it-up-on-its-own-page"
+)
 
 func count(n int, one, many string) string {
 	if n == 1 {
@@ -226,7 +232,8 @@ func (a *admin) overview() {
 			text += fmt.Sprintf("There is room for %.1f million more files, of %.1f million. ", float64(limits.FilesFree)/1e6, float64(limits.FilesTotal)/1e6)
 		}
 		add("bad", fmt.Sprintf("The disk is nearly full: %d of %d GB are free.", limits.DiskFree>>30, limits.DiskTotal>>30),
-			text+"On the server, delete old backups and the data of deleted instances. The setup guide says how, under Disk.")
+			text+"On the server, delete old backups and the data of deleted instances.")
+		notices[len(notices)-1].Guide = diskGuide
 		if ids := a.unmeasured(); len(ids) > 0 {
 			add("warn", count(len(ids), "running instance", "running instances")+" could not be measured",
 				"It is not known whether that is more than the disk limit allows.", links(ids, link)...)
@@ -295,12 +302,14 @@ func (a *admin) overview() {
 			nearlySpent = append(nearlySpent, p)
 		}
 	}
-	const change = "Give its instances another key, or change the budget on the AI gateway's own page. The setup guide says how, under AI gateway."
+	const change = "Give its instances another key, or change the budget on the AI gateway's own page."
 	if len(spent) > 0 {
 		add("bad", count(len(spent), "AI key has", "AI keys have")+" used up the budget", "The AI gateway refuses requests until the budget starts again. "+change, spent...)
+		notices[len(notices)-1].Guide = gatewayGuide
 	}
 	if len(nearlySpent) > 0 {
 		add("warn", count(len(nearlySpent), "AI key has", "AI keys have")+" nearly used up the budget", "Once it is used up, the AI gateway refuses requests until the budget starts again. "+change, nearlySpent...)
+		notices[len(notices)-1].Guide = gatewayGuide
 	}
 	if len(uncounted) > 0 {
 		add("unsure", "Not known what "+count(len(uncounted), "AI key has", "AI keys have")+" spent", "The AI gateway did not answer, or does not know the key. If that goes on, look on the gateway's own page whether the key is still there, and replace it here if not.", uncounted...)

@@ -135,6 +135,9 @@ func TestUnmeasuredOnOverview(t *testing.T) {
 	if it, legal := names(lowDiskNow, nil); !it || legal {
 		t.Error("one of two not measured:", it, legal)
 	}
+	if !strings.Contains(v.view(ann, "/admin", 200), `href="`+diskGuide+`"`) {
+		t.Error("no link to the guide about the disk")
+	}
 	if it, legal := names(lowDiskNow, errors.New("no answer")); !it || !legal {
 		t.Error("none measured:", it, legal)
 	}

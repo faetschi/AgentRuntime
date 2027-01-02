@@ -24,10 +24,10 @@ How strict the limit is depends on the disk that Docker keeps its data on:
 
 | Free on the server's disk | What happens |
 |---|---|
-| Less than 10% (at most 10 GB) | The admin page warns. Running instances over their limit are stopped and can't start, also those set to keep running. |
-| Less than 5% (at most 5 GB) | No instance starts. Backups and restores are refused. Running instances go on. |
+| Less than 10% (at most 10 GB) | The admin page warns. Backups are refused. Running instances over their limit are stopped and can't start, also those set to keep running. |
+| Less than 5% (at most 5 GB) | No instance starts. Restores are refused too. Running instances go on. |
 
-The same holds when the disk has little room for more files. The limits don't count backups and images. So the disk must be big enough, and someone must watch it.
+The same holds when the disk has room for few more files: less than 10% (at most 1.3 million), and less than 5% (at most 655,000). The limits don't count backups and images. So the disk must be big enough, and someone must watch it.
 
 ## Which kind do you have?
 
