@@ -138,6 +138,7 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 	refute "a restore of one that is only in the folder" ar instance restore it $old
 	check "guide: copy it back into Docker" docker run --rm -v other-backups:/b -v "$to:/in:ro" alpine cp /in/$old /b/
 	check "guide: restore it" ar instance restore it $old
+	check "the old home is removed" wait_until 60 files_of it # in the background
 	check "the instance is as it was then" sh -c "[ -s $(files_of it)/backup.bin ] && [ ! -e $(files_of it)/made-later ]"
 
 	echo "--- the folder is Docker's volume itself"
