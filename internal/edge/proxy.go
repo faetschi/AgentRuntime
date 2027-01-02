@@ -168,7 +168,7 @@ func unavailableMessage(err error) string {
 			return "This instance was being restored from a backup, and that could not be finished. Tell your administrator."
 		}
 	}
-	return "The instance is not available right now. Try again in a moment."
+	return "The instance is not available right now. Try again in a moment. If this goes on, ask your administrator to stop the instance."
 }
 
 func (e *edge) enter(w http.ResponseWriter, r *http.Request, id string) {
