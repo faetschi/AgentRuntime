@@ -218,8 +218,8 @@ func (a *admin) overview() {
 	}
 	// Before the manager refuses starts, at half of this.
 	if diskLow(limits) {
-		text := "Backups are refused now. Below " + gb(limits.Least(managerapi.StartLevel)) + " no instance starts, and restores are refused too. "
-		if limits.Low(managerapi.StartLevel) {
+		text := "Below " + gb(min(limits.DiskTotal/20, 5<<30)) + " no instance starts, and backups and restores are refused. "
+		if limits.Low(20, 5<<30) {
 			text = "No instance starts now, and backups and restores are refused. "
 		}
 		if limits.FilesTotal > 0 {

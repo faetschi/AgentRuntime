@@ -298,10 +298,10 @@ func (m *manager) diskNow() managerapi.Limits {
 	return l
 }
 
-// diskFull refuses what would write much when less than the level is free: a full disk breaks everyone's instance.
-func (m *manager) diskFull(level managerapi.Level) error {
+// diskFull refuses what would write much when the disk is nearly full: a full disk breaks everyone's instance.
+func (m *manager) diskFull() error {
 	l := m.diskNow()
-	if !l.Low(level) {
+	if !l.Low(20, 5<<30) {
 		return nil
 	}
 	return &managerapi.Error{Status: http.StatusServiceUnavailable, Code: managerapi.CodeDisk, Message: fmt.Sprintf(

@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,7 +41,7 @@ type server struct {
 	dieAt      int  // the call at which the manager is cut off, 0 for never
 	after      bool // cut off after the call took effect, not before
 	kept       []byte
-	hang       bool // a backup or restore does not end
+	hang       bool // a restore does not end
 	last       *manager
 	listed     func() // runs once, after Docker looked at the volumes and before its answer arrives
 	managers   int
@@ -249,7 +248,7 @@ func (s *server) handler() http.Handler {
 	handle("POST /containers/{name}/wait", known(func(w http.ResponseWriter, r *http.Request, c *container.InspectResponse) {
 		code := 0
 		switch script := c.Config.Cmd[1]; {
-		case (script == backupScript || script == restoreScript) && s.hang:
+		case script == restoreScript && s.hang:
 			s.mu.Unlock()
 			<-r.Context().Done()
 			s.mu.Lock()
@@ -452,41 +451,6 @@ func TestRestoreOnFullDisk(t *testing.T) {
 	free, s.hang = 1<<39, true
 	time.AfterFunc(200*time.Millisecond, func() { mu.Lock(); defer mu.Unlock(); free = 1 << 30 })
 	refused("nearly full meanwhile")
-}
-
-// Backups end while there is still room for starts: at 7 percent one does not begin, and one under way is stopped.
-func TestBackupOnFullDisk(t *testing.T) {
-	s := newServer(t)
-	s.containers["ar-i-it"].State.Status = container.StateRunning
-	m := s.manager()
-	var free atomic.Int64
-	free.Store(7 << 30)
-	m.disk = func() (managerapi.Limits, error) {
-		return managerapi.Limits{DiskFree: free.Load(), DiskTotal: 100 << 30}, nil
-	}
-	refused := func(what string) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		var no *managerapi.Error
-		if _, err := m.backup(ctx, "it"); !errors.As(err, &no) || no.Code != managerapi.CodeDisk {
-			t.Errorf("%s: %v", what, err)
-		}
-		if err := m.diskFull(managerapi.StartLevel); err != nil {
-			t.Errorf("%s: no instance starts: %v", what, err)
-		}
-	}
-	refused("before")
-	if s.containers["ar-i-it"].State.Status != container.StateRunning {
-		t.Error("stopped for nothing")
-	}
-	s.containers["ar-i-it"].State.Status = container.StateExited
-	free.Store(50 << 30)
-	s.hang = true
-	time.AfterFunc(200*time.Millisecond, func() { free.Store(7 << 30) })
-	refused("meanwhile")
-	s.hang = false
-	must(t, restore(t, m, backupA)) // has the level of starts
 }
 
 // Without its file, or with a damaged one, the manager still knows every home, except where it was lost in the middle of
