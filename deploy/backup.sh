@@ -46,6 +46,12 @@ set -o pipefail
 head -c 1024 /dev/zero >/tmp/end
 good() { gzip -dc "$1" 2>/dev/null | tail -c 1024 | cmp -s - /tmp/end; }
 finish() { good "$1.tmp" && sync && mv "$1.tmp" "$1" && sync; }
+# How many bytes may still be written to the folder. A tenth of its disk, at most 10 GB, stays free, as in the manager
+# (BackupLevel in internal/managerapi), because at half of that no instance starts. A disk that does not tell its size
+# has room. The columns are counted from the right: the name of a network share can have spaces.
+room() { df -Pk /to | tail -n 1 | awk "{ all = \$(NF - 4); keep = all / 10; if (keep > 10485760) keep = 10485760
+	printf \"%.0f\", all ? int(\$(NF - 2) - keep) * 1024 : 2 ^ 50 }"; }
+noroom() { echo "too little room for $1: a tenth of the disk with the backup folder, or 10 GB of a large one, must stay free" >&2; }
 '
 
 # save <name> <container that writes there> <docker run options>: what is in /from, while that container is paused.
@@ -59,7 +65,15 @@ save() (
 	state() { docker inspect -f "{{.State.$1}}" "$writer" 2>/dev/null; }
 	held() { [ "$(state Running)" != true ] || [ "$(state Paused)" = true ]; }
 	docker pause "$writer" >/dev/null 2>&1
-	held && inside "$@" --entrypoint sh "$image" -c 'umask 077; tar -C /from -czf "/to/$1.tmp" .' sh "$name-$now.tar.gz" && held
+	# How large it gets shows only at the end, so it may not get larger than there is room. Ignoring the signal makes that
+	# an error of gzip, and not a core dump with secrets.
+	held && inside "$@" --entrypoint sh "$image" -c "$lib"'
+room=$(room)
+[ "$room" -gt 0 ] || { noroom "$1"; exit 1; }
+trap "" XFSZ
+(ulimit -f $((room / 512)) && tar -C /from -czf "/to/$1.tmp" .) && exit
+[ "$(stat -c %s "/to/$1.tmp")" -ge "$room" ] && noroom "$1"
+exit 1' sh "$name-$now.tar.gz" && held
 	saved=$?
 	[ $saved = 0 ] || docker rm -f agentruntime-backup >/dev/null 2>&1 # it goes on copying if only its client died
 	docker unpause "$writer" >/dev/null 2>&1
@@ -94,9 +108,12 @@ for id in $(echo "$list" | awk 'NR > 1 { print $1 }'); do
 done
 # A file from the future, made while the clock was wrong, would be the newest for ever: it is named, and never counts as newer.
 future=$(inside -v "$volume:/from" --entrypoint sh "$image" -c "$lib"'
+full=
 for f in /from/*.tar.gz; do
 	t=/to/${f##*/}
-	[ -e "$t" ] || [ ! -e "$f" ] || { cp -p "$f" "$t.tmp" && finish "$t"; } || { rm -f "$t.tmp"; echo "damaged or not copied: ${f##*/}" >&2; }
+	[ ! -e "$t" ] && [ -e "$f" ] || continue
+	[ "$(stat -c %s "$f")" -lt "$(room)" ] || { noroom "${f##*/}"; full=1; continue; }
+	{ cp -p "$f" "$t.tmp" && finish "$t"; } || { rm -f "$t.tmp"; echo "damaged or not copied: ${f##*/}" >&2; }
 done
 future() { t=${1##*-}; [ "${t%.tar.gz}" \> "$now" ]; }
 for d in /to /from; do
@@ -110,7 +127,8 @@ for d in /to /from; do
 			if ! future "$newer" && good "$newer"; then rm -f "$f"; break; fi
 		done
 	done
-done' sh "$days") || lost "the copies of the instances"
+done
+[ -z "$full" ]' sh "$days") || lost "the copies of the instances"
 [ -z "$future" ] || lost "check the server's clock first (date). If it is right, these have a time in the future, give them the right one in $to and in the volume $volume: $(echo "$future" | sort -u | tr '\n' ' ')"
 for file in $files; do
 	[ -f "$to/$file" ] || lost "the copy of $file"

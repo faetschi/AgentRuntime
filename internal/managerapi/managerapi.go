@@ -72,10 +72,23 @@ type Limits struct {
 // all of the instance image. So normal work reaches its limit in bytes first.
 const BytesPerFile = 8 << 10
 
-// Low reports whether less than one part in so many of the disk is free, in bytes or files, and less than most bytes.
-func (l Limits) Low(parts, most int64) bool {
-	return l.DiskTotal > 0 && l.DiskFree < min(l.DiskTotal/parts, most) ||
-		l.FilesTotal > 0 && l.FilesFree < min(l.FilesTotal/parts, most/BytesPerFile)
+// Level is how much of the disk must be free: one part in so many, but never more than most bytes.
+type Level struct{ parts, most int64 }
+
+// Backups end well before starts are refused, so that the nightly ones can't keep instances from starting.
+// deploy/backup.sh has BackupLevel too, for its copies.
+var (
+	BackupLevel = Level{10, 10 << 30} // for backups; the admin overview warns here too
+	StartLevel  = Level{20, 5 << 30}  // for starts and restores
+)
+
+// Least is the level in bytes on this disk.
+func (l Limits) Least(level Level) int64 { return min(l.DiskTotal/level.parts, level.most) }
+
+// Low reports whether less than the level is free, in bytes or files.
+func (l Limits) Low(level Level) bool {
+	return l.DiskTotal > 0 && l.DiskFree < l.Least(level) ||
+		l.FilesTotal > 0 && l.FilesFree < min(l.FilesTotal/level.parts, level.most/BytesPerFile)
 }
 
 // Usage is how much of the disk an instance takes.
