@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,6 +50,7 @@ type config struct {
 	keyStore keyAdmin
 	backend  func(id string) string // base URL of an instance
 	front    string                 // host name of the only client the portal answers; "" answers anyone
+	euros    float64                // what a US dollar is, to show budgets in euros; 0 shows dollars
 
 	company      companySettings
 	localOff     bool          // no password logins
@@ -99,6 +101,10 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	euros, err := eurosPerDollar(os.Getenv("AGENTRUNTIME_EUR_PER_USD"))
+	if err != nil {
+		return err
+	}
 	db, err := store.Open(cmp.Or(os.Getenv("AGENTRUNTIME_DB"), "/data/agentruntime.db"))
 	if err != nil {
 		return err
@@ -114,7 +120,7 @@ func Run(ctx context.Context) error {
 		Token:   secret.Manager(),
 	}
 	e := newEdge(config{
-		secret: secret, host: host, idle: idle, store: db, front: "caddy",
+		secret: secret, host: host, idle: idle, store: db, front: "caddy", euros: euros,
 		company: settings, localOff: localOff, recheckEvery: 15 * time.Minute,
 		manager:  api,
 		keyStore: aikeys.Client{BaseURL: "http://" + managerapi.EgressAdminAlias + ":3129", Token: secret.KeyAdmin()},
@@ -210,6 +216,18 @@ func (e *edge) fromProxy(r *http.Request) bool {
 		slog.Error("looking up the reverse proxy", "name", e.front, "error", err)
 	}
 	return slices.ContainsFunc(all, func(a netip.Addr) bool { return a.Unmap() == from.Addr().Unmap() })
+}
+
+// eurosPerDollar reads the admin's own rate. Its limits are there to find a typo, such as 92 for 0.92.
+func eurosPerDollar(s string) (float64, error) {
+	if s == "" {
+		return 0, nil
+	}
+	euros, err := strconv.ParseFloat(strings.Replace(s, ",", ".", 1), 64)
+	if err != nil || !(euros >= 0.1 && euros <= 10) {
+		return 0, fmt.Errorf("AGENTRUNTIME_EUR_PER_USD is how many euros one US dollar is, a number from 0.1 to 10 such as 0.92, not %q", s)
+	}
+	return euros, nil
 }
 
 // loginSettings reads how people log in.

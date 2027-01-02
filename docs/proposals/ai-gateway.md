@@ -21,7 +21,7 @@ Bifrost 2.10.0 (one container, SQLite) and LiteLLM 1.115.1 (container plus Postg
 | Tool turn with Pi's AI library, four styles | Passed (passthrough) | Passed (translating) |
 | Budget really stops requests | Yes, once it is exceeded (HTTP 402, clear text) | Yes, once it is exceeded (HTTP 422, clear text) |
 | Allowed models per key | Yes | Yes |
-| Model without a price | Not counted, so no budget applies. A price can be set | Same |
+| Model without a price | Costs nothing, so no budget in money applies. A price can be set. A token limit stops it (tested later, on 2027-01-02) | Same. Token limits not tested |
 | Prompts and answers in the database | None found. Checked: with logging on, the test text was there | None found |
 | Provider keys and virtual keys in the database | Not readable | Not readable |
 | A virtual key can reach provider admin paths with the real key | By default **yes**. Closed with an allowlist per provider (tested: 403) | **Yes** on passthrough routes. No fix tried |
@@ -47,7 +47,7 @@ Bifrost 2.10.0 (one container, SQLite) and LiteLLM 1.115.1 (container plus Postg
 - **It is young and moves fast.** Version 2 is new. Two of its advisories name a package with no fixed version: unauthenticated realtime (voice) routes, and provider addresses that reach internal hosts. The second needs admin access.
 - **Its translating routes must not be used.** With every provider allowed all models, a Claude request even went to the OpenAI and Gemini fakes.
 - **Prices come from the vendor's website.** Bifrost 2.10.0 doesn't even start the first time without it. So we bring a list of our own for the start, see [Where the prices come from](../ai-gateway.md#where-the-prices-come-from). Without the site, prices get old. Costs are estimates. The provider's bill counts.
-- **Custom providers have no prices** (OpenCode, Azure, your own server). You set each price yourself, or no budget applies to them.
+- **Custom providers have no prices** (OpenCode, Azure, your own server). You set each price yourself, or only a token limit stops them.
 - **A streamed Chat Completions request that doesn't ask for usage is not counted.** Pi Roam always asks. A script in an instance need not.
 - **One admin password, no roles or audit log** in the free version.
 

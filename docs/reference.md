@@ -133,6 +133,7 @@ All settings are in `.env`. After a change, run the [start command](#start-comma
 | `AGENTRUNTIME_GATEWAY_PASSWORD` | | Password of its page, at least 16 characters |
 | `AGENTRUNTIME_GATEWAY_KEY` | | Encrypts the keys it stores, at least 32 characters. **Keep it.** |
 | `AGENTRUNTIME_GATEWAY_PORT` | `8090` | Port of its page, on the server only |
+| `AGENTRUNTIME_EUR_PER_USD` | | How many euros one US dollar is, such as `0.92`. The admin page then shows [amounts in euros](ai-gateway.md#show-euros). Empty: dollars. |
 
 ### Limits
 

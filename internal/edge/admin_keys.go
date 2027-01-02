@@ -47,8 +47,8 @@ var _ = template.Must(pages.Parse(`
 {{else}}{{template "empty" (empty "box" "Nobody uses it yet" "")}}{{end}}
 <form method="post" action="/admin/keys/{{.Key.Name}}/instances" class="add" autocomplete="off">{{template "finder" ((finder "instance" "Add a team or person" "places").Needed)}}<button>{{icon "plus"}}Add</button></form>
 {{template "panelEnd"}}</div>
-<div class="stack side">{{template "panel" (((panel "budget" "Budget").Help "budgets" "Only the AI gateway counts what a key spends, and its numbers are estimates: the provider's bill counts. Budgets are changed on the gateway's own page, which is reachable on the server only.").Guide "` + gatewayGuide + `")}}
-{{with budget .Key}}{{template "budget" .}}{{else}}<p class="hint">Not known: this key goes to {{.Key.Provider}} directly, not through the AI gateway.</p>{{end}}{{template "panelEnd"}}</div></div>
+<div class="stack side">{{template "panel" (((panel "budget" "Budget").Help "budgets" "In money, in tokens or both: what is used up first stops the key. Only the AI gateway counts, and its amounts of money are estimates: the provider's bill counts. Budgets are changed on the gateway's own page, which is reachable on the server only.").Guide "` + gatewayGuide + `")}}
+{{range budgets .Key $.Euros}}{{template "budget" .}}{{with .Rate}}<p class="hint">Converted from US dollars, {{.}}</p>{{end}}{{else}}<p class="hint">Not known: this key goes to {{.Key.Provider}} directly, not through the AI gateway.</p>{{end}}{{template "panelEnd"}}</div></div>
 <p class="end"><a class="button grave" href="/admin/keys/{{.Key.Name}}/delete" data-ask>{{icon "trash-2"}}Delete key</a></p>
 {{template "places" .}}{{end}}
 

@@ -230,7 +230,7 @@ var _ = template.Must(pages.Parse(`
 {{template "panel" ((panel "key" "AI key").Help "the AI key" "Pays for the AI in this instance. default is the company's shared key. With none, someone in it adds a plan of their own in Pi Roam, under Models → Add provider. After a change to another provider or to none, stop the instance and open it again.")}}
 {{if .KeysDown}}<p class="hint">The AI keys can't be read right now.</p>{{else}}
 <form method="post" action="/admin/instances/{{.I.ID}}/key" class="auto" autocomplete="off" data-auto="reload" data-page="/admin/instances/{{.I.ID}}">{{template "key" (keyChoice .Keys .I.Key)}}<button class="quiet nojs">Save</button>{{template "sign"}}</form>
-{{with .KeyEntry}}<p class="hint">{{.Provider}}, <a href="/admin/keys/{{.Name}}">details</a></p>{{with budget .}}{{template "budget" .}}{{end}}{{else}}<p class="hint">{{.KeyNote}}</p>{{end}}{{end}}{{template "panelEnd"}}
+{{with .KeyEntry}}<p class="hint">{{.Provider}}, <a href="/admin/keys/{{.Name}}">details</a></p>{{range budgets . $.Euros}}{{template "budget" .}}{{with .Rate}}<p class="hint">Converted from US dollars, {{.}}</p>{{end}}{{end}}{{else}}<p class="hint">{{.KeyNote}}</p>{{end}}{{end}}{{template "panelEnd"}}
 </div>{{end}}
 
 {{define "deleted"}}{{template "head" "Deleted"}}{{template "admin" .}}
@@ -267,11 +267,11 @@ var _ = template.Must(pages.Parse(`
 </tr>{{range .Rows}}<tr>
 <td data-label="Key" class="name">{{if eq .Name "none"}}<strong>none</strong><small>own plan</small>{{else}}<a href="/admin/keys/{{.Name}}">{{.Name}}</a><small>{{.Provider}}</small>{{end}}</td>
 <td data-label="Used by">{{with .Chips}}{{template "chips" .}}{{end}}{{range .Lost}}<form method="post" action="/admin/keys" class="auto"><span>{{.}} (no such instance)</span><input type="hidden" name="instance" value="{{.}}"><input type="hidden" name="key" value="default"><button class="quiet" aria-label="Release the key of {{.}}">Release</button></form>{{end}}{{if not .Instances}}<span class="none">Nobody</span>{{end}}</td>
-<td data-label="Spent">{{with budget .Entry}}{{template "budget" .}}{{end}}</td>
+<td data-label="Spent">{{range budgets .Entry $.Euros}}{{template "budget" .}}{{end}}</td>
 <td class="act">{{if ne .Name "none"}}{{template "menu" ((((menu .Name).Item "pencil" (printf "/admin/keys/%s" .Name) "Edit").Item "refresh-cw" (printf "/admin/keys/%s/replace" .Name) "Replace key").Grave "trash-2" (printf "/admin/keys/%s/delete" .Name) "Delete key")}}{{end}}</td>
 </tr>{{end}}</tbody></table></div>
 <p class="key-to">{{icon "users"}}Team {{icon "user"}}Person</p>
-{{if not .Gateway}}<p class="key-to">{{icon "wallet"}}Budgets and spend need the AI gateway.</p>{{end}}{{end}}{{end}}
+{{if not .Gateway}}<p class="key-to">{{icon "wallet"}}Budgets and spend need the AI gateway.</p>{{else}}{{with rate .Euros}}<p class="key-to">{{icon "wallet"}}Euros are converted from US dollars, {{.}}</p>{{end}}{{end}}{{end}}{{end}}
 {{define "chips"}}<div class="chips">{{range .}}<a class="chip" href="/admin/instances/{{.ID}}">{{if .Person}}{{icon "user"}}{{else}}{{icon "users"}}{{end}}{{.Name}}</a>{{end}}</div>{{end}}
 
 {{define "audit"}}{{template "head" "Audit log"}}{{template "admin" .}}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -247,22 +248,99 @@ func TestAuditLink(t *testing.T) {
 	}
 }
 
-func TestBudgetOf(t *testing.T) {
-	for _, c := range []struct {
-		k    aikeys.Entry
-		want *budget
-		word string
+func TestBudgetsOf(t *testing.T) {
+	const at = "2027-02-01T00:00:00Z"
+	for name, c := range map[string]struct {
+		k     aikeys.Entry
+		euros float64
+		want  []budget
+		words string
 	}{
-		{aikeys.Entry{Provider: aikeys.Anthropic}, nil, ""},
-		{aikeys.Entry{BudgetError: true}, &budget{Unknown: true}, ""},
-		{aikeys.Entry{Budget: &aikeys.Budget{Spent: 3}}, &budget{}, ""}, // without a limit nobody says what was spent
-		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 89.9, Resets: "2027-02-01T00:00:00Z"}}, &budget{Limit: "$100", Spent: "$89.90", Share: size{Percent: 89}, Resets: "2027-02-01T00:00:00Z"}, ""},
-		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 90, Resets: "2027-02-01T00:00:00Z", ResetsExpected: true, Partial: true}}, &budget{Limit: "$100", Spent: "$90", Share: size{Percent: 90}, Resets: "2027-02-01T00:00:00Z", Expected: true, Partial: true}, "Nearly used up"},
-		{aikeys.Entry{Budget: &aikeys.Budget{Limit: 80, Spent: 80.12}}, &budget{Limit: "$80", Spent: "$80.12", Share: size{Percent: 100, Over: true}}, "Used up"},
+		"not the gateway's": {k: aikeys.Entry{Provider: aikeys.Anthropic}},
+		"no answer":         {k: aikeys.Entry{BudgetError: true}, want: []budget{{Unknown: true}}},
+		"no limit, and then nobody says what was spent": {k: aikeys.Entry{Budget: &aikeys.Budget{Spent: 3}}, want: []budget{{}}},
+		"money": {k: aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 89.9, Resets: at}},
+			want: []budget{{Limit: "$100", Spent: "$89.90", Share: size{Percent: 89}, Resets: at}}},
+		"money, nearly": {k: aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 90, Resets: at, ResetsExpected: true, Partial: true}},
+			want: []budget{{Limit: "$100", Spent: "$90", Share: size{Percent: 90}, Resets: at, Expected: true, Partial: true}}, words: "Nearly used up"},
+		"money, used up": {k: aikeys.Entry{Budget: &aikeys.Budget{Limit: 80, Spent: 80.12}}, want: []budget{{Limit: "$80", Spent: "$80.12", Share: size{Percent: 100, Over: true}}}, words: "Used up"},
+		"only tokens": {k: aikeys.Entry{Budget: &aikeys.Budget{}, Tokens: &aikeys.Budget{Limit: 5e6, Spent: 4999999, Resets: at}},
+			want: []budget{{Limit: "5 million tokens", Spent: "4.99 million", Share: size{Percent: 99}, Resets: at}}, words: "Nearly used up"},
+		"both": {k: aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 1}, Tokens: &aikeys.Budget{Limit: 400, Spent: 1442}},
+			want: []budget{{Limit: "$100", Spent: "$1", Share: size{Percent: 1}}, {Limit: "400 tokens", Spent: "1,442", Share: size{Percent: 100, Over: true}}}, words: "Used up"},
+		"euros, for money only": {k: aikeys.Entry{Budget: &aikeys.Budget{Limit: 100, Spent: 0.001}, Tokens: &aikeys.Budget{Limit: 400}}, euros: 0.92,
+			want: []budget{{Limit: "€92", Spent: "less than €0.01", Rate: "$1 = €0.92"}, {Limit: "400 tokens", Spent: "0"}}},
+		"a model without a price": {k: aikeys.Entry{Budget: &aikeys.Budget{Limit: 100}, NoPrice: []string{"office/a"}},
+			want: []budget{{Limit: "$100", Spent: "$0", Note: "office/a may have no price. Then only a token limit stops it, not money."}}},
+		"more of them": {k: aikeys.Entry{Budget: &aikeys.Budget{Limit: 100}, NoPrice: []string{"office/a"}, PriceUnknown: []string{"office/b", "office/c"}},
+			want: []budget{{Limit: "$100", Spent: "$0", Note: "office/a and 2 more may have no price. Then only a token limit stops them, not money."}}},
 	} {
-		got := budgetOf(c.k)
-		if (got == nil) != (c.want == nil) || got != nil && (*got != *c.want || got.Word() != c.word) {
-			t.Errorf("%+v: %+v", c.k.Budget, got)
+		got := budgetsOf(c.k, c.euros)
+		words := ""
+		for _, b := range got {
+			words += b.Word()
+		}
+		if !slices.Equal(got, c.want) || words != c.words {
+			t.Errorf("%s: %+v %s", name, got, words)
+		}
+	}
+}
+
+func TestEurosPerDollar(t *testing.T) {
+	for s, want := range map[string]float64{"": 0, "0.92": 0.92, "1": 1, ".85": 0.85, "0,92": 0.92} {
+		if got, err := eurosPerDollar(s); err != nil || got != want {
+			t.Error(s, got, err)
+		}
+	}
+	for _, s := range []string{"0", "-1", "92", "0,9,2", "NaN", "inf", "€0.92", "on"} {
+		if got, err := eurosPerDollar(s); err == nil || !strings.Contains(err.Error(), "AGENTRUNTIME_EUR_PER_USD") {
+			t.Error(s, got, err)
+		}
+	}
+}
+
+// The gateway does not enforce a monthly token limit on the 31st, so the overview must not say that it does.
+func TestRefuses(t *testing.T) {
+	last, before := time.Date(2027, 1, 31, 12, 0, 0, 0, time.UTC), time.Date(2027, 1, 30, 12, 0, 0, 0, time.UTC)
+	month := aikeys.Budget{Limit: 10, Spent: 10, Period: "1M", Resets: "2027-02-01T00:00:00Z"}
+	week, rolling, left := month, month, month
+	week.Period, rolling.ResetsExpected, left.Spent = "1w", true, 9
+	for name, c := range map[string]struct {
+		tokens *aikeys.Budget
+		now    time.Time
+		passes bool
+	}{"on the 31st": {&month, last, true}, "the day before": {&month, before, false}, "by week": {&week, last, false},
+		"not on the calendar": {&rolling, last, false}, "not used up": {&left, last, false}, "only money": {nil, last, false}} {
+		if got := strings.Contains(refuses([]aikeys.Entry{{Tokens: c.tokens}}, c.now), "not today"); got != c.passes {
+			t.Error(name, got)
+		}
+	}
+}
+
+// Every admin page with a key's budget shows its token limit too, and what its money does not stop.
+func TestTokenLimitOnPages(t *testing.T) {
+	keys := &demoKeys{uses: map[string]string{"it": "office", "legal": "team"}, names: []string{"office", "team", "trial"}}
+	v := setup(t, func(c *config) { c.keyStore, c.euros = keys, 0.5 })
+	ann := v.boss()
+	const note, converted = "office/local-model may have no price", "$1 = €0.5"
+	for path, want := range map[string][]string{
+		"/admin/keys":            {"5.12 million", "5 million tokens", "Used up", "€20", note, converted},
+		"/admin/keys/team":       {"5.12 million", "5 million tokens", "Used up", "€20", "Starts again on", converted},
+		"/admin/keys/office":     {"€20", note, converted, gatewayGuide},
+		"/admin/instances/legal": {"5.12 million", "5 million tokens", "Used up", "€20", converted},
+		"/admin": {"1 AI key has used up the budget", "team: €6.20 of €20 until 1 Feb, 5.12 million of 5 million tokens until about 1 Feb", converted,
+			"1 AI key has a budget that may not stop it", "office: office/local-model"},
+	} {
+		page := v.view(ann, path, 200)
+		for _, w := range want {
+			if !strings.Contains(page, w) {
+				t.Errorf("%s: no %q", path, w)
+			}
+		}
+	}
+	for _, path := range []string{"/admin/keys/team", "/admin/keys/trial"} {
+		if page := v.view(ann, path, 200); strings.Contains(page, "may have no price") {
+			t.Error(path, "a false alarm")
 		}
 	}
 }
@@ -377,7 +455,8 @@ func TestNotAllKnown(t *testing.T) {
 // What is little is not nothing, and nothing is not little.
 func TestSmallNumbers(t *testing.T) {
 	for _, c := range [][2]string{
-		{usd(0), "$0"}, {usd(0.0031), "less than $0.01"}, {usd(0.005), "$0.01"}, {usd(20), "$20"}, {usd(62.4), "$62.40"},
+		{money(0, 0), "$0"}, {money(0.0031, 0), "less than $0.01"}, {money(0.005, 0), "$0.01"}, {money(20, 0), "$20"}, {money(62.4, 0), "$62.40"},
+		{money(62.4, 0.92), "€57.41"}, {money(0, 0.92), "€0"}, {tokens(0), "0"}, {tokens(999), "999"}, {tokens(999999), "999,999"}, {tokens(1e6), "1 million"}, {tokens(4999999), "4.99 million"}, {tokens(25e6), "25 million"},
 		{gb(0), "0.0 GB"}, {gb(1), "less than 0.1 GB"}, {gb(51 << 20), "less than 0.1 GB"}, {gb(52 << 20), "0.1 GB"}, {gb(3 << 30), "3.0 GB"},
 		{room(350 << 30), "350 GB"}, {room(999 << 30), "999 GB"}, {room(1006 << 30), "1 TB"}, {room(1843 << 30), "1.8 TB"},
 	} {

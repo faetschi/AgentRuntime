@@ -46,7 +46,7 @@ Open `https://<your domain>/admin`, or click **Admin** after logging in. It also
 | Make or remove a platform admin | `ar user admin <name> on` or `off` |
 | Set a platform admin's password, or enable a disabled one | `ar user passwd <name>`, `ar user enable <name>` |
 | Restore a backup | `ar instance restore <id> <file>`, see [Backup](backup.md#restore-one-instance) |
-| Change a budget | The [AI gateway's own page](ai-gateway.md#2-set-it-up-on-its-own-page) |
+| Change a budget | The [AI gateway's own page](ai-gateway.md#limit-money-tokens-or-both) |
 
 ## Health of an instance
 

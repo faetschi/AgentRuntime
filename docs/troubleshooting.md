@@ -64,7 +64,7 @@ All services should be `healthy`. If a service restarts again and again, its log
 | No models to choose from | The instance has no key: [AI keys and models](ai-keys.md) |
 | Models, but no answers | The key is wrong or out of credit, or `AGENTRUNTIME_DEFAULT_MODEL` has a typo. The `egress` log shows the provider's status. |
 | The wrong models after changing a key | Stop the instance and open it again |
-| A message that a budget is used up, or a model is not allowed | It comes from the [AI gateway](ai-gateway.md). Change the budget or the virtual key there. |
+| "Budget exceeded", "token limit exceeded", or that a model is not allowed | It comes from the [AI gateway](ai-gateway.md). Change the [budget, token limit](ai-gateway.md#limit-money-tokens-or-both) or virtual key there. |
 | `the company proxy answered 407` in the `egress` log | Wrong or missing password in `AGENTRUNTIME_PROXY` |
 | `the company proxy answered 403` | The proxy doesn't allow that site |
 | `certificate signed by unknown authority`, `self-signed certificate in certificate chain`, `unable to get local issuer certificate` | [Your company's own certificate authority](company-network.md#your-companys-own-certificate-authority) is missing |

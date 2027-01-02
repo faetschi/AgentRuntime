@@ -43,7 +43,7 @@ type notice struct {
 
 const (
 	diskGuide    = "https://github.com/faetschi/AgentRuntime/blob/main/docs/disk.md#make-room-on-the-server"
-	gatewayGuide = "https://github.com/faetschi/AgentRuntime/blob/main/docs/ai-gateway.md#2-set-it-up-on-its-own-page"
+	gatewayGuide = "https://github.com/faetschi/AgentRuntime/blob/main/docs/ai-gateway.md#limit-money-tokens-or-both"
 )
 
 func count(n int, one, many string) string {
@@ -286,29 +286,37 @@ func (a *admin) overview() {
 		add("unsure", "Not known how "+count(len(unasked), "instance does", "instances do"), "It runs, but nobody could ask it. If that goes on for some minutes, stop it and open it again. To see why, run this on the server:", unasked...)
 		notices[len(notices)-1].Run = "docker logs " + managerapi.EdgeContainer
 	}
-	var spent, nearlySpent, uncounted []piece
+	var spent, nearlySpent, uncounted, unlimited []piece
 	for _, k := range listing.Keys {
+		href := "/admin/keys/" + url.PathEscape(k.Name)
 		if k.BudgetError {
-			uncounted = append(uncounted, piece{Text: k.Name, Href: "/admin/keys/" + url.PathEscape(k.Name)})
+			uncounted = append(uncounted, piece{Text: k.Name, Href: href})
 		}
-		b := budgetOf(k)
-		if b == nil || b.Word() == "" {
-			continue
+		if len(k.NoPrice) > 0 {
+			unlimited = append(unlimited, piece{Text: k.Name + ": " + strings.Join(k.NoPrice, ", "), Href: href})
 		}
-		p := piece{Text: k.Name + ": " + b.Spent + " of " + b.Limit, Href: "/admin/keys/" + url.PathEscape(k.Name)}
-		if b.Share.Over {
+		budgets := budgetsOf(k, a.euros) // the one nearer to its limit decides
+		p := piece{Text: k.Name + ": " + inLine(budgets), Href: href}
+		if slices.ContainsFunc(budgets, func(b budget) bool { return b.Share.Over }) {
 			spent = append(spent, p)
-		} else {
+		} else if slices.ContainsFunc(budgets, func(b budget) bool { return b.Share.Near() }) {
 			nearlySpent = append(nearlySpent, p)
 		}
 	}
-	const change = "Give its instances another key, or change the budget on the AI gateway's own page."
+	change := "Give its instances another key, or change the budget on the AI gateway's own page."
+	if a.euros > 0 {
+		change += " Euros are converted from US dollars, " + rate(a.euros) + "."
+	}
 	if len(spent) > 0 {
-		add("bad", count(len(spent), "AI key has", "AI keys have")+" used up the budget", "The AI gateway refuses requests until the budget starts again. "+change, spent...)
+		add("bad", count(len(spent), "AI key has", "AI keys have")+" used up the budget", refuses(listing.Keys, time.Now())+change, spent...)
 		notices[len(notices)-1].Guide = gatewayGuide
 	}
 	if len(nearlySpent) > 0 {
 		add("warn", count(len(nearlySpent), "AI key has", "AI keys have")+" nearly used up the budget", "Once it is used up, the AI gateway refuses requests until the budget starts again. "+change, nearlySpent...)
+		notices[len(notices)-1].Guide = gatewayGuide
+	}
+	if len(unlimited) > 0 {
+		add("warn", count(len(unlimited), "AI key has", "AI keys have")+" a budget that may not stop it", "These models were used, but cost nothing so far, so they may have no price in the AI gateway. Then only a token limit stops them, not money.", unlimited...)
 		notices[len(notices)-1].Guide = gatewayGuide
 	}
 	if len(uncounted) > 0 {
