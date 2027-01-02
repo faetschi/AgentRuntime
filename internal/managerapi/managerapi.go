@@ -51,7 +51,8 @@ type Status struct {
 	StartedAt string `json:"startedAt,omitempty"`
 	// Workers is the number of running Pi Roam session workers, or -1 when not asked for or not readable.
 	Workers int `json:"workers"`
-	// Programs is the number of other processes, workers and terminals among them, or -1 like Workers.
+	// Programs is the number of other processes, workers among them, or -1 like Workers. Shells that only wait for input
+	// in a terminal do not count.
 	Programs int `json:"programs"`
 }
 
@@ -187,6 +188,11 @@ type Client struct {
 // Ensure starts the instance if needed and returns once Pi Roam answers.
 func (c *Client) Ensure(ctx context.Context, id string) (Status, error) {
 	return call[Status](ctx, c, http.MethodPost, "/v1/instances/"+id+"/ensure", nil)
+}
+
+// Ready is Ensure for an instance that runs. It starts none: one that was stopped before its turn came stays stopped.
+func (c *Client) Ready(ctx context.Context, id string) (Status, error) {
+	return call[Status](ctx, c, http.MethodPost, "/v1/instances/"+id+"/ensure?running=1", nil)
 }
 
 // Stop stops the instance cleanly. Its data stays.

@@ -67,18 +67,30 @@ Stopping ends the programs and agents in an instance. Files and chats stay.
 
 An instance stops after 15 minutes without use. It goes on running while:
 
-- someone has it open in a browser, also in a forgotten tab, or
-- an agent or a chat in it is still at work.
+- someone has it open in a browser, also in a forgotten tab,
+- an agent or a chat in it is still at work, or
+- a program still runs in it, such as a build in a terminal or one started with `nohup`. This holds for 12 hours after the last use, so that a forgotten program doesn't take a place for good. A terminal that only waits for input doesn't count.
 
 At most 20 instances run at once. If all places are taken and someone opens another one, AgentRuntime stops the one that was unused for longest, if nobody has it open and nothing runs in it. If there is none, the person is asked to try again later.
 
-So a program that never ends takes a place for good. This shows the instances that nobody has open but that are still busy:
+This shows the instances that nobody has open but that are still busy:
 
 ```bash
 docker logs agentruntime-edge 2>&1 | grep "kept running: busy"
 ```
 
-`ar instance stop <id>` stops one, or **Stop** on its page.
+`workers` are agents and chats at work, `programs` is everything that runs, and `unused` is the time since the last use. `ar instance stop <id>` stops one, or **Stop** on its page.
+
+### Pages that were left open
+
+| The instance stopped because | An open page |
+|---|---|
+| nobody used it, another one needed the place, it crashed, or the server restarted | goes on by itself within seconds, for example when a laptop wakes up |
+| someone stopped it, restored a backup, or it was over its disk limit | says that it was stopped. Open it from AgentRuntime. If the instance is set to keep running, the page goes on by itself. |
+| and now all places are taken | says so. It pushes nobody out. Opening the instance from AgentRuntime stops an unused one, if there is one. |
+
+- Text that was not sent yet is kept in the browser.
+- A question sent at the moment an instance stops can get lost. Ask again if it isn't in the chat.
 
 To change the numbers, set `AGENTRUNTIME_IDLE_TIMEOUT` and `AGENTRUNTIME_MAX_RUNNING` in [`.env`](reference.md#limits).
 

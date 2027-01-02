@@ -169,7 +169,7 @@ func TestNothingUnconfirmedWithoutManager(t *testing.T) {
 			if change == nil {
 				m.hang.Store(true)
 				got := make(chan error, 1)
-				go func() { got <- v.e.admit(t.Context(), "it", true) }()
+				go func() { got <- v.e.admit(t.Context(), "it", byPortal) }()
 				eventually(t, func() bool { return m.hung.Load() == 1 })
 				v.e.forget("it")
 				if err := <-got; err == nil {
@@ -294,6 +294,10 @@ type uncheckedManager struct {
 	err    error
 	during func() // called by each check
 	checks int
+}
+
+func (m *uncheckedManager) Ready(ctx context.Context, id string) (managerapi.Status, error) {
+	return m.Ensure(ctx, id)
 }
 
 func (m *uncheckedManager) Ensure(ctx context.Context, id string) (managerapi.Status, error) {

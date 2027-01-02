@@ -55,6 +55,7 @@ type fakeManager struct {
 	usageErr             error
 	reach                int                         // if set, a Usage call has time for so many, and skips the others
 	reached              []string                    // by the last Usage call
+	queued               func()                      // called by Ready before its turn comes
 	onStop               func()                      // called by Stop, with mu held
 	still                map[string]managerapi.Usage // what UsageStill finds; an error if it is not there
 	health               map[string]managerapi.Health
@@ -169,6 +170,19 @@ func (m *fakeManager) Ensure(ctx context.Context, id string) (managerapi.Status,
 	}
 	m.ensures++
 	return m.status(id), nil
+}
+
+func (m *fakeManager) Ready(ctx context.Context, id string) (managerapi.Status, error) {
+	m.mu.Lock()
+	queued := m.queued
+	m.mu.Unlock()
+	if queued != nil {
+		queued()
+	}
+	if s, err := m.Status(ctx, id); err != nil || s.State != managerapi.Running {
+		return s, err
+	}
+	return m.Ensure(ctx, id)
 }
 
 func (m *fakeManager) Stop(_ context.Context, id string) (managerapi.Status, error) {
@@ -922,7 +936,7 @@ func TestRoomForTheNext(t *testing.T) {
 		v.manager.set(func() { _, ok = v.manager.running[id] })
 		return ok
 	}
-	open := func() error { return v.e.admit(t.Context(), "it", true) }
+	open := func() error { return v.e.admit(t.Context(), "it", byPortal) }
 	v.stopWatcher() // it holds an instance's lock now and then, and making room skips a locked one
 
 	reset("kept", "legal", "ops", "fresh")
@@ -978,7 +992,7 @@ func TestDeletedWhileWaiting(t *testing.T) {
 	i := v.e.instance("it")
 	i.mu.Lock()
 	done := make(chan error)
-	go func() { done <- v.e.admit(t.Context(), "it", true) }()
+	go func() { done <- v.e.admit(t.Context(), "it", byPortal) }()
 	v.must(v.db.DeleteInstance("it"))
 	i.mu.Unlock()
 	if err := <-done; err == nil || v.manager.count(&v.manager.ensures) != 0 {
@@ -991,7 +1005,7 @@ func TestDeletedWhileStarting(t *testing.T) {
 	hold := make(chan struct{})
 	v.manager.set(func() { v.manager.startHold = hold })
 	done := make(chan error)
-	go func() { done <- v.e.admit(t.Context(), "it", true) }()
+	go func() { done <- v.e.admit(t.Context(), "it", byPortal) }()
 	eventually(t, func() bool { return v.manager.count(&v.manager.asked) > 0 })
 	v.must(v.db.DeleteInstance("it"))
 	close(hold)

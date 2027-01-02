@@ -157,6 +157,41 @@ func TestParseWorkers(t *testing.T) {
 	}
 }
 
+func TestCountPrograms(t *testing.T) {
+	titles := []string{"UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"}
+	run := func(pid, parent, command string) []string {
+		return []string{"1000", pid, parent, "0", "10:00", "?", "00:00:00", command}
+	}
+	idle := [][]string{run("1", "9", "/sbin/docker-init -- /usr/local/bin/agentruntime-start"), run("2", "1", "node /usr/local/bin/pi-roam server")}
+	terminal := append(slices.Clone(idle), run("3", "2", "/opt/x/pi-env serve --token 12"), run("4", "1", "/opt/x/pi-env hold"))
+	for name, c := range map[string]struct {
+		more [][]string
+		want int
+	}{
+		"none":                       {nil, 0},
+		"a shell that waits":         {[][]string{run("5", "4", "-bash")}, 0},
+		"with its path and options":  {[][]string{run("5", "4", "/bin/bash --login -i")}, 0},
+		"a build in it":              {[][]string{run("5", "4", "-bash"), run("6", "5", "make")}, 2},
+		"a script":                   {[][]string{run("5", "4", "bash build.sh")}, 1},
+		"a command":                  {[][]string{run("5", "4", "bash -c while :; do :; done")}, 1},
+		"a shell not in a terminal":  {[][]string{run("5", "1", "bash")}, 1},
+		"a finished one":             {[][]string{run("5", "1", "[sleep] <defunct>")}, 0},
+		"one finished in a terminal": {[][]string{run("5", "4", "-bash"), run("6", "5", "[make] <defunct>")}, 0},
+		"another program":            {[][]string{run("5", "1", "vim")}, 1},
+	} {
+		if got := countPrograms(titles, append(slices.Clone(terminal), c.more...)); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+	if got := countPrograms(titles, idle); got != 0 {
+		t.Error("unused:", got)
+	}
+	// A ps with other columns: everything counts.
+	if got := countPrograms([]string{"PID", "COMMAND"}, [][]string{{"1", "init"}, {"2", "node"}, {"3", "bash"}}); got != 1 {
+		t.Error("other columns:", got)
+	}
+}
+
 func TestSpecAndFiles(t *testing.T) {
 	cfg, _ := configFromEnv(env(map[string]string{"AGENTRUNTIME_COMPANY_AI": "1", "AGENTRUNTIME_OPENCODE_PLAN": "go"}))
 	m := &manager{config: cfg, secret: keys.Secret("0123456789012345678901234567890123")}

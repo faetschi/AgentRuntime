@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -480,9 +481,41 @@ func (m *manager) status(ctx context.Context, id string, workers bool) (managera
 	if top, err := m.docker.ContainerTop(ctx, c.ID, client.ContainerTopOptions{}); err != nil {
 		slog.Warn("cannot list programs", "instance", id, "error", err)
 	} else {
-		s.Programs = max(0, len(top.Processes)-2) // without Docker's init and Pi Roam itself
+		s.Programs = countPrograms(top.Titles, top.Processes)
 	}
 	return s, nil
+}
+
+// countPrograms counts what runs besides Docker's init and Pi Roam itself, from the output of ps -ef. Left out are pi-env,
+// which Pi Roam leaves behind to hold terminals, and a terminal's shell that waits for input: pi-env started it with
+// nothing to run, and it has started nothing. The column TTY is no help: the server does not know a container's terminals.
+// shortcut: a loop typed into a shell that starts no program at all looks like one that waits, until ps shows states.
+func countPrograms(titles []string, processes [][]string) int {
+	pid, parent, command := slices.Index(titles, "PID"), slices.Index(titles, "PPID"), slices.Index(titles, "CMD")
+	n := len(processes)
+	if last := max(pid, parent, command); min(pid, parent, command) < 0 || slices.ContainsFunc(processes, func(p []string) bool { return len(p) <= last }) {
+		return max(0, n-2)
+	}
+	name := func(p []string) string {
+		program, _, _ := strings.Cut(p[command], " ")
+		return strings.TrimPrefix(path.Base(program), "-")
+	}
+	// One that has ended and was not cleared away by the program that started it.
+	processes = slices.DeleteFunc(processes, func(p []string) bool { return strings.HasSuffix(p[command], "<defunct>") })
+	n = len(processes)
+	busy, holder := map[string]bool{}, map[string]bool{} // by PID: has started something, and is pi-env
+	for _, p := range processes {
+		busy[p[parent]] = true
+		holder[p[pid]] = name(p) == "pi-env"
+	}
+	for _, p := range processes {
+		waits := holder[p[parent]] && !busy[p[pid]] && slices.Contains([]string{"bash", "sh", "dash", "zsh", "fish"}, name(p)) &&
+			!slices.ContainsFunc(strings.Fields(p[command])[1:], func(a string) bool { return !slices.Contains([]string{"-l", "-i", "--login"}, a) })
+		if holder[p[pid]] || waits {
+			n--
+		}
+	}
+	return max(0, n-2)
 }
 
 // parseWorkers reads the line "  workers         none" (or "… 41 57") of pi-roam status, or -1.

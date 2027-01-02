@@ -293,7 +293,7 @@ func (e *edge) openInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	var s *start
 	if r.Method == http.MethodPost {
-		s = e.startInstance(id, 0)
+		s = e.startInstance(id, byPortal)
 	} else if s = e.lastStart(id); s == nil {
 		// A GET only reports on a start: any site can send someone to this address.
 		http.Redirect(w, r, "/", http.StatusSeeOther)

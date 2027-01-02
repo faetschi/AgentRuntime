@@ -27,6 +27,7 @@ import (
 // manager is the part of managerapi.Client that edge uses.
 type manager interface {
 	Ensure(ctx context.Context, id string) (managerapi.Status, error)
+	Ready(ctx context.Context, id string) (managerapi.Status, error)
 	Status(ctx context.Context, id string) (managerapi.Status, error)
 	StatusWithWorkers(ctx context.Context, id string) (managerapi.Status, error)
 	Stop(ctx context.Context, id string) (managerapi.Status, error)
