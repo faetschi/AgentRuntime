@@ -317,6 +317,15 @@ try {
 	await until("Saved", `${keySign}.textContent === "Saved"`);
 	await open("/admin/instances/legal");
 
+	// On a key's page the row goes when its instance gets another key. What to do now stays.
+	await open("/admin/keys/sales");
+	await choose("td [name=key]", "trial");
+	await until("the row to go", `!document.querySelector("td [name=key]")`);
+	await sleep(8500);
+	ok("says to open the instance again, after its row went", await js(`!document.querySelector("td [name=key]") && ${q(".notice")}.textContent.includes("stop it and open it again")`));
+	await elsewhere("/admin/instances/sales/key", { key: "sales" });
+	await open("/admin/instances/legal");
+
 	ok("times are local", await js(`(() => { const t = document.querySelector("#jobs time"); return t.title === new Date(t.dateTime).toLocaleString("sv") + " your time"; })()`));
 
 	await open("/admin/people/tom");

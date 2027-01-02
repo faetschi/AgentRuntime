@@ -107,6 +107,35 @@ func TestUpgradeFromCompanyLogin(t *testing.T) {
 	}
 }
 
+// Without a record of the restart, nobody would know that what the person left running must end.
+func TestNoEndOfAccessWithoutRestart(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "db"))
+	must(t, s.AddUser("cy", "", "a long password"))
+	must(t, s.CreateInstance("it", "", false))
+	must(t, s.AddMember("it", "cy", false))
+	for what, end := range map[string]func() ([]Job, error){
+		"remove":  func() ([]Job, error) { return s.RemoveMember("it", "cy", true) },
+		"disable": func() ([]Job, error) { return s.Disable("cy", true) },
+		"delete":  func() ([]Job, error) { return s.DeleteUser("cy", true) },
+	} {
+		_, err := s.db.Exec(`CREATE TRIGGER full BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+		must(t, err)
+		if jobs, err := end(); err == nil || len(jobs) != 0 {
+			t.Error(what, jobs, err)
+		}
+		if members, err := s.Members("it"); err != nil || len(members) != 1 || members[0].Disabled {
+			t.Error(what, members, err)
+		}
+		_, err = s.db.Exec(`DROP TRIGGER full`)
+		must(t, err)
+	}
+	jobs, err := s.As("ann").RemoveMember("it", "cy", true)
+	must(t, err)
+	if left, err := s.UnfinishedJobs(); err != nil || len(left) != 1 || left[0] != jobs[0] || jobs[0].Actor != "ann" || jobs[0].Action != "restart" {
+		t.Error(left, jobs, err)
+	}
+}
+
 func TestDeleteUser(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "db"))
 	cy := login(t, s, "1", false, "cy")

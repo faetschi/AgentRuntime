@@ -99,6 +99,17 @@ func (e *edge) healths(ctx context.Context) (map[string]managerapi.Health, error
 		slog.Warn("reading the health of the instances", "error", err)
 		return nil, err
 	}
+	for id, h := range all {
+		if !h.Ended {
+			continue
+		}
+		// How the last run ended says nothing about data that was restored since.
+		if restored, err := e.store.RestoredSince(id, h.OutOfMemory); err != nil {
+			return nil, err
+		} else if restored {
+			delete(all, id)
+		}
+	}
 	return all, nil
 }
 

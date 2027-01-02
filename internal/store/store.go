@@ -99,6 +99,8 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	// edge looks at every running instance twice a second, all at once. Opening a connection costs more than that look.
+	db.SetMaxIdleConns(32)
 	_, err = db.Exec(schema)
 	if err == nil {
 		err = migrate(db)
@@ -255,24 +257,42 @@ func (s *Store) SetPassword(name, password string) error {
 	})
 }
 
-// SetDisabled disables or enables a user. Disabling ends their sessions.
+// SetDisabled disables or enables a user.
 func (s *Store) SetDisabled(name string, disabled bool) error {
-	name = strings.ToLower(name) // the audit log has names as they are stored
-	action := "user enable"
 	if disabled {
-		action = "user disable"
+		_, err := s.Disable(name, false)
+		return err
 	}
-	return s.change(action, name, func(tx *sql.Tx) error {
+	name = strings.ToLower(name) // the audit log has names as they are stored
+	return s.change("user enable", name, func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE users SET disabled = 0 WHERE name = ?`, name)
+		return one(res, err, fmt.Sprintf("no user %q", name))
+	})
+}
+
+// Disable disables a user and ends their sessions. With restart, it records restarts as DeleteUser does.
+func (s *Store) Disable(name string, restart bool) (jobs []Job, err error) {
+	name = strings.ToLower(name)
+	err = s.change("user disable", name, func(tx *sql.Tx) error {
 		id, err := userID(tx, name)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE users SET disabled = ? WHERE id = ?`, disabled, id); err != nil || !disabled {
+		if restart {
+			if jobs, err = s.addRestarts(tx, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE users SET disabled = 1 WHERE id = ?`, id); err != nil {
 			return err
 		}
 		_, err = tx.Exec(`DELETE FROM sessions WHERE user = ?`, id)
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return jobs, nil
 }
 
 // RenameUser changes the name people see. The user name stays.
@@ -307,28 +327,8 @@ func (s *Store) DeleteUser(name string, restart bool) (jobs []Job, err error) {
 			return fmt.Errorf("%q is a platform admin. First take the role away: agentruntime user admin %[1]s off", name)
 		}
 		if restart {
-			rows, err := tx.Query(`SELECT instance FROM members WHERE user = ? ORDER BY instance`, id)
-			if err != nil {
+			if jobs, err = s.addRestarts(tx, id); err != nil {
 				return err
-			}
-			defer rows.Close()
-			var theirs []string
-			for rows.Next() {
-				var instance string
-				if err := rows.Scan(&instance); err != nil {
-					return err
-				}
-				theirs = append(theirs, instance)
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			for _, instance := range theirs {
-				job, err := s.addJob(tx, instance, "restart", cmp.Or(s.actor, commandLine))
-				if err != nil {
-					return err
-				}
-				jobs = append(jobs, job)
 			}
 		}
 		_, err = tx.Exec(`DELETE FROM users WHERE id = ?`, id)
@@ -336,6 +336,34 @@ func (s *Store) DeleteUser(name string, restart bool) (jobs []Job, err error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	return jobs, nil
+}
+
+// addRestarts records a waiting restart of each instance of a user.
+func (s *Store) addRestarts(tx *sql.Tx, user string) (jobs []Job, err error) {
+	rows, err := tx.Query(`SELECT instance FROM members WHERE user = ? ORDER BY instance`, user)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var theirs []string
+	for rows.Next() {
+		var instance string
+		if err := rows.Scan(&instance); err != nil {
+			return nil, err
+		}
+		theirs = append(theirs, instance)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, instance := range theirs {
+		job, err := s.addJob(tx, instance, "restart", cmp.Or(s.actor, commandLine))
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
 	}
 	return jobs, nil
 }
@@ -462,18 +490,6 @@ func (s *Store) InstancesOf(user string) ([]Instance, error) {
 		JOIN members m ON m.instance = i.id WHERE m.user = ? ORDER BY i.name`, user)
 }
 
-// InstancesOfUser is InstancesOf by user name.
-func (s *Store) InstancesOfUser(name string) ([]Instance, error) {
-	var id string
-	err := s.db.QueryRow(`SELECT id FROM users WHERE name = ?`, strings.ToLower(name)).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("no user %q", name)
-	} else if err != nil {
-		return nil, err
-	}
-	return s.InstancesOf(id)
-}
-
 func scanInstance(r *sql.Rows, i *Instance) error {
 	return r.Scan(&i.ID, &i.Name, &i.KeepRunning, &i.LimitedUsers)
 }
@@ -499,9 +515,14 @@ type NoInstance string
 
 func (n NoInstance) Error() string { return fmt.Sprintf("no instance %q", string(n)) }
 
-// DeleteInstance forgets the instance, its members and their sessions there.
+// DeleteInstance forgets the instance, its members and their sessions there. Its restarts are over: what runs in it
+// ends with its container, and a new instance may get its ID.
 func (s *Store) DeleteInstance(id string) error {
 	return s.change("instance delete", id, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE jobs SET state = ?, message = 'The instance was deleted.' WHERE instance = ? AND action = 'restart' AND state IN (?, ?)`,
+			JobDone, id, JobWaiting, JobRetrying); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE instance = ?`, id); err != nil {
 			return err
 		}
@@ -576,10 +597,10 @@ func (s *Store) AddMember(instance, name string, admin bool) error {
 	})
 }
 
-// RemoveMember removes a member and ends their sessions there.
-func (s *Store) RemoveMember(instance, name string) error {
+// RemoveMember removes a member and ends their sessions there. With restart, it records one as DeleteUser does.
+func (s *Store) RemoveMember(instance, name string, restart bool) (jobs []Job, err error) {
 	name = strings.ToLower(name) // the audit log has names as they are stored
-	return s.change("member remove", instance+" "+name, func(tx *sql.Tx) error {
+	err = s.change("member remove", instance+" "+name, func(tx *sql.Tx) error {
 		id, err := userID(tx, name)
 		if err != nil {
 			return err
@@ -588,8 +609,17 @@ func (s *Store) RemoveMember(instance, name string) error {
 			return err
 		}
 		res, err := tx.Exec(`DELETE FROM members WHERE instance = ? AND user = ?`, instance, id)
-		return one(res, err, fmt.Sprintf("%q is not a member of %q", name, instance))
+		if err := one(res, err, fmt.Sprintf("%q is not a member of %q", name, instance)); err != nil || !restart {
+			return err
+		}
+		job, err := s.addJob(tx, instance, "restart", cmp.Or(s.actor, commandLine))
+		jobs = []Job{job}
+		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return jobs, nil
 }
 
 func (s *Store) Members(instance string) ([]Member, error) {

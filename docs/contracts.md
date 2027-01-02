@@ -268,7 +268,7 @@ Creating or replacing a key needs the admin's own password, slowed down like a l
 
 The keys page can release the assignment of an instance that no longer exists, and nothing else for it. Deleting on the page releases it too; if that fails the deletion still happens and says so. The command can't reach the key file and prints the command to run.
 
-Stop, backup, delete and the restarts after disabling, deleting or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. At start, `edge` runs unfinished restarts and deletes again, waiting as long as the manager isn't there, and marks the others failed. `instance backup` on the command line records there how it ended, so the overview also names a failed nightly backup.
+Stop, backup, delete and the restarts after disabling, deleting or removing someone run in `edge` in the background, one at a time per instance, and are recorded in the table `jobs` as `waiting`, `running`, `retrying`, `done` or `failed`. While one runs, further stops, backups and deletes are refused; restarts wait. A restart after someone lost access is recorded in the same transaction. If it can't end the run it found, it is `retrying`: `edge` tries again after 2 seconds, then after twice as long each time, at most 5 minutes, until that run has ended or the instance is deleted. In between, other actions go ahead. It never ends a later run. At start, `edge` runs unfinished restarts and deletes again, waiting as long as the manager isn't there, and marks the others failed. `instance backup` on the command line records there how it ended, so the overview also names a failed nightly backup.
 
 The commands and the page share `internal/store` and `internal/actions`. The audit log names the acting admin; commands are `command line`. User names are written in lower case, as stored.
 
@@ -313,9 +313,9 @@ instance backup <id> | restore <id> <file>
 member add <instance> <user> [--admin] | remove <instance> <user> [--no-restart] | list <instance>
 ```
 
-Removing a member and disabling a user restart the running instances concerned, so that programs the person left there end. With nobody left, an instance stays stopped, unless it is set to keep running.
+Removing a member and disabling a user restart the running instances concerned, so that programs the person left there end. With nobody left, an instance stays stopped, unless it is set to keep running. The restarts are recorded as waiting jobs in the same transaction. `edge` runs unfinished ones at its next start, also those of a command that was cut off. A restart that fails in a command is not tried again: the command says so, and how to end the programs.
 
-Deleting a user does the same. In one transaction it removes the account with its sessions, tickets, refresh tokens, company identity and memberships, and records the restarts as waiting jobs. `edge` runs unfinished ones at its next start, also those of a command that was cut off. Instances, files and the audit log stay. A platform admin is not deleted. A new user of the same name has a new ID. On the pages the role `member` is shown as "User" and instance admin as "Admin".
+Deleting a user does the same. In one transaction it removes the account with its sessions, tickets, refresh tokens, company identity and memberships, and records the restarts. Instances, files and the audit log stay. A platform admin is not deleted. A new user of the same name has a new ID. On the pages the role `member` is shown as "User" and instance admin as "Admin".
 
 In the egress container, `docker exec -it agentruntime-egress agentruntime …`:
 

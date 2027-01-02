@@ -26,6 +26,11 @@ type Entry struct {
 	ActorGone, UserGone       bool
 }
 
+// RestoredSince reports whether an instance's data was replaced with a backup since a time in RFC 3339, in UTC.
+func (s *Store) RestoredSince(id, at string) (bool, error) {
+	return exists(s.db, `SELECT 1 FROM audit WHERE target = ? AND action LIKE 'instance restore %' AND at >= ?`, id, at)
+}
+
 // AuditEntries lists the log newest first. A person or instance, if given, keeps only the lines about them.
 func (s *Store) AuditEntries(person, instance string, offset, limit int) ([]Entry, error) {
 	// Targets are a user name, an instance ID, "instance user" or "", which the action tells apart.
@@ -44,24 +49,27 @@ func (s *Store) AuditEntries(person, instance string, offset, limit int) ([]Entr
 		ORDER BY rowid DESC LIMIT ?3 OFFSET ?4`, person, instance, limit, offset)
 }
 
-// Job states. A job that is neither done nor failed was waiting or running when last heard of.
+// Job states. A job that is neither done nor failed was waiting or running when last heard of, or is a restart that
+// failed and is tried again.
 const (
-	JobWaiting = "waiting"
-	JobRunning = "running"
-	JobDone    = "done"
-	JobFailed  = "failed"
+	JobWaiting  = "waiting"
+	JobRunning  = "running"
+	JobRetrying = "retrying"
+	JobDone     = "done"
+	JobFailed   = "failed"
 )
 
 // Job is a long action on an instance that the admin page started.
 type Job struct {
 	ID                                          int64
 	Instance, Action, Actor, State, Message, At string
+	Run                                         string // when the run that a restart is to end began; "" if not known yet
 }
 
-const jobColumns = `SELECT id, instance, action, actor, state, message, at FROM jobs`
+const jobColumns = `SELECT id, instance, action, actor, state, message, at, run FROM jobs`
 
 func scanJob(r *sql.Rows, j *Job) error {
-	return r.Scan(&j.ID, &j.Instance, &j.Action, &j.Actor, &j.State, &j.Message, &j.At)
+	return r.Scan(&j.ID, &j.Instance, &j.Action, &j.Actor, &j.State, &j.Message, &j.At, &j.Run)
 }
 
 // AddJob records a waiting job.
@@ -85,6 +93,23 @@ func (s *Store) SetJob(id int64, state, message string) error {
 	return err
 }
 
+// StartJob marks a job as running, or reports that it is over: see DeleteInstance. One being tried again stays so.
+func (s *Store) StartJob(id int64) (ok bool, err error) {
+	res, err := s.db.Exec(`UPDATE jobs SET state = iif(state = ?1, ?1, ?2), at = ?3 WHERE id = ?4 AND state NOT IN (?5, ?6)`,
+		JobRetrying, JobRunning, s.Now().UTC().Format(time.RFC3339), id, JobDone, JobFailed)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// SetJobRun records which run a restart is about to end.
+func (s *Store) SetJobRun(id int64, run string) error {
+	_, err := s.db.Exec(`UPDATE jobs SET run = ? WHERE id = ?`, run, id)
+	return err
+}
+
 // Jobs are the latest jobs of an instance, newest first.
 func (s *Store) Jobs(instance string) ([]Job, error) {
 	return query(s.db, scanJob, jobColumns+` WHERE instance = ? ORDER BY id DESC LIMIT 5`, instance)
@@ -93,11 +118,11 @@ func (s *Store) Jobs(instance string) ([]Job, error) {
 // FailedJobs are the actions that failed after since and did not work since then, newest first, also those of deleted
 // instances. A backup and any other action are apart: a stop that worked says nothing about the backup.
 func (s *Store) FailedJobs(since time.Time) ([]Job, error) {
-	return query(s.db, scanJob, jobColumns+` WHERE state = ?1 AND id IN (SELECT max(id) FROM jobs
-		WHERE state IN (?1, ?2) AND at > ?3 GROUP BY instance, action = 'backup') ORDER BY id DESC`, JobFailed, JobDone, since.UTC().Format(time.RFC3339))
+	return query(s.db, scanJob, jobColumns+` WHERE state IN (?1, ?4) AND id IN (SELECT max(id) FROM jobs
+		WHERE state IN (?1, ?2, ?4) AND at > ?3 GROUP BY instance, action = 'backup') ORDER BY id DESC`, JobFailed, JobDone, since.UTC().Format(time.RFC3339), JobRetrying)
 }
 
 // UnfinishedJobs are those an earlier edge did not see to the end, oldest first.
 func (s *Store) UnfinishedJobs() ([]Job, error) {
-	return query(s.db, scanJob, jobColumns+` WHERE state IN (?, ?) ORDER BY id`, JobWaiting, JobRunning)
+	return query(s.db, scanJob, jobColumns+` WHERE state IN (?, ?, ?) ORDER BY id`, JobWaiting, JobRunning, JobRetrying)
 }

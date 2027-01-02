@@ -215,12 +215,35 @@ func TestHealthOnPages(t *testing.T) {
 			t.Error(p, page)
 		}
 	}
+	// A restore replaces what ran out of memory.
+	v.must(v.db.Record("instance restore legal-x.tar.gz", "legal"))
+	for _, p := range []string{"/admin/instances", "/admin/instances/legal"} {
+		if page := v.view(ann, p, 200); strings.Contains(strings.ToLower(page), "memory ran out") {
+			t.Error(p, page)
+		}
+	}
+	v.manager.set(func() {
+		v.manager.health["legal"] = managerapi.Health{Ended: true, OutOfMemory: now.Add(time.Minute).Format(time.RFC3339Nano)}
+	})
+	if page := v.view(ann, "/admin/instances/legal", 200); !strings.Contains(page, "Stopped: memory ran out") {
+		t.Error("ran out again after the restore", page)
+	}
 	v.manager.set(func() { v.manager.healthErr = errors.New("no answer") })
 	if page := v.view(ann, "/admin", 200); !strings.Contains(page, "Whether they answer is not known right now") || strings.Contains(page, "Healthy") {
 		t.Error(page)
 	}
 	if page := v.view(ann, "/admin/instances/it", 200); !strings.Contains(page, "not known now") || strings.Contains(page, "Healthy") {
 		t.Error(page)
+	}
+}
+
+func TestAuditLink(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	v.must(v.db.AddUser("a+b@example.com", "", password))
+	link := regexp.MustCompile(`/admin/audit\?person=[^"]+`).FindString(v.view(ann, "/admin/people/a+b@example.com", 200))
+	if page := v.view(ann, html.UnescapeString(link), 200); !strings.Contains(page, "created the user") {
+		t.Error(link, page)
 	}
 }
 

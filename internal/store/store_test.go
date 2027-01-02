@@ -212,6 +212,23 @@ func upgradeFrom(t *testing.T, from int) {
 	}
 }
 
+// Edge asks about every running instance at once, twice a second.
+func TestConnectionsAreKept(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "db"))
+	var all []*sql.Conn
+	for range 30 {
+		c, err := s.db.Conn(t.Context())
+		must(t, err)
+		all = append(all, c)
+	}
+	for _, c := range all {
+		must(t, c.Close())
+	}
+	if n := s.db.Stats().Idle; n != 30 {
+		t.Fatal("kept", n)
+	}
+}
+
 func TestChangingAndChecked(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "db"))
 	must(t, s.CreateInstance("it", "IT", false))
