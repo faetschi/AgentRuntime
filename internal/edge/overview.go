@@ -427,7 +427,7 @@ func byName(all []store.Instance) []store.Instance {
 func jobTexts(unfinished []store.Job) map[string]string {
 	texts := map[string]string{}
 	for _, j := range unfinished {
-		if texts[j.Instance] == "" { // the oldest runs, the others wait
+		if texts[j.Instance] == "" && j.State != store.JobRetrying { // the oldest runs, the others wait
 			texts[j.Instance] = cmp.Or(map[string]string{"backup": "Backing up", "stop": "Stopping", "restart": "Restarting", "delete": "Deleting"}[j.Action], j.Action)
 		}
 	}
@@ -499,7 +499,7 @@ func ended(j store.Job) string {
 	switch j.State {
 	case store.JobDone:
 		return map[string]string{"backup": "Backup done", "stop": "Stopped", "restart": "Restart done", "delete": "Deleted"}[j.Action]
-	case store.JobFailed:
+	case store.JobFailed, store.JobRetrying:
 		return strings.ToUpper(j.Action[:1]) + j.Action[1:] + " failed"
 	}
 	return ""

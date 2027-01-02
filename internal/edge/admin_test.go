@@ -772,7 +772,7 @@ func TestAdminJobsAfterEdgeRestart(t *testing.T) {
 	// Cut short by edge stopping, a job stays unfinished.
 	hold := make(chan struct{})
 	v.manager.set(func() { v.manager.hold = hold })
-	v.must(v.e.startJob("it", "backup", "ann", false, nil))
+	v.must(v.e.startJob("it", "backup", "ann", nil))
 	eventually(t, func() bool { return v.job("it").State == store.JobRunning })
 	v.e.jobs.stop()
 	v.e.jobs.wg.Wait()

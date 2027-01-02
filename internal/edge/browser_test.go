@@ -56,7 +56,7 @@ func (k *demoKeys) Assign(_ context.Context, instance, key string) (bool, error)
 		return false, errors.New("no such key")
 	}
 	k.uses[instance] = key
-	return false, nil
+	return key == "trial", nil
 }
 
 func (k *demoKeys) Save(context.Context, string, aikeys.Key, bool) error { return nil }

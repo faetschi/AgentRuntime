@@ -18,7 +18,7 @@ import (
 func TestMarkedUntilAnswered(t *testing.T) {
 	type action func(context.Context, *store.Store, *managerapi.Client) (int, error)
 	restart := func(ctx context.Context, db *store.Store, m *managerapi.Client) (int, error) {
-		return Restart(ctx, db, m, "it")
+		return Restart(ctx, db, m, &store.Job{Instance: "it"})
 	}
 	for _, a := range []struct {
 		name, call string // the call to the manager that ends as below

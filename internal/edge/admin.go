@@ -415,20 +415,14 @@ func (a *admin) disable() {
 		a.personError(http.StatusBadRequest, "state", "You can't disable yourself.")
 		return
 	}
-	theirs, err := actions.Disable(a.db, p.Name)
+	restarts, err := a.endAccess(func() ([]store.Job, error) { return a.db.Disable(p.Name, a.r.PostFormValue("no-restart") == "") })
 	if err != nil {
 		a.personError(http.StatusBadRequest, "state", sentence(err))
 		return
 	}
 	what := "disabled"
-	if a.r.PostFormValue("no-restart") == "" {
-		for _, i := range theirs {
-			if err := a.startJob(i.ID, "restart", a.me.Name, true, nil); err != nil {
-				fail(a.w, err)
-				return
-			}
-			what = "restarts"
-		}
+	if restarts > 0 {
+		what = "restarts"
 	}
 	a.toPerson(p.Name, what)
 }
@@ -819,15 +813,11 @@ func (a *admin) removeMember() {
 		return
 	}
 	name := a.r.PathValue("name")
-	if err := a.db.RemoveMember(id, name); err != nil {
+	if _, err := a.endAccess(func() ([]store.Job, error) {
+		return a.db.RemoveMember(id, name, a.r.PostFormValue("no-restart") == "")
+	}); err != nil {
 		a.instanceError(http.StatusBadRequest, "member", sentence(err))
 		return
-	}
-	if a.r.PostFormValue("no-restart") == "" {
-		if err := a.startJob(id, "restart", a.me.Name, true, nil); err != nil {
-			fail(a.w, err)
-			return
-		}
 	}
 	if a.r.PostFormValue("from") == "person" {
 		a.toPerson(name, "removed")
@@ -842,7 +832,7 @@ func (a *admin) long(action string) {
 	if !ok {
 		return
 	}
-	if err := a.startJob(id, action, a.me.Name, false, nil); err != nil {
+	if err := a.startJob(id, action, a.me.Name, nil); err != nil {
 		a.instanceError(http.StatusConflict, "job", sentence(err))
 		return
 	}
@@ -923,7 +913,7 @@ func (a *admin) delete() {
 		a.confirmDelete(http.StatusBadRequest, "Type "+id+" to confirm.")
 		return
 	}
-	if err := a.startJob(id, "delete", a.me.Name, false, func() error { return actions.Forget(a.db, id) }); err != nil {
+	if err := a.startJob(id, "delete", a.me.Name, func() error { return actions.Forget(a.db, id) }); err != nil {
 		a.confirmDelete(http.StatusConflict, sentence(err))
 		return
 	}

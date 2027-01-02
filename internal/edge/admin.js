@@ -76,7 +76,12 @@ const autosave = form => {
 					if ("live" in document.querySelector("main").dataset) document.dispatchEvent(new Event("refresh"));
 					else if (!leaving) return location.replace(form.dataset.page + "?done=" + done); // the page of a form that was refused
 				}
-				if (done === "reopen") { sign(at, "saved", message); continue; } // says what to do, so it stays
+				if (done === "reopen") { // says what to do, so it stays, and not in the form: that may leave the list of a key's page
+					notice("saved", message);
+					clearTimeout(document.querySelector(".notice").wait);
+					sign(at, "", "");
+					continue;
+				}
 				sign(at, "saved", "Saved");
 				if (kind === "text") document.title = saved + " – AgentRuntime";
 				setTimeout(() => { if (at.classList.contains("saved")) sign(at, "", ""); }, 4000);

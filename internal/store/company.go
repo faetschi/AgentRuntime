@@ -33,6 +33,8 @@ var migrations = []string{
 	ALTER TABLE instances ADD COLUMN run INTEGER NOT NULL DEFAULT 0;`,
 	// 4: limited rights for users.
 	`ALTER TABLE instances ADD COLUMN limited_users INTEGER NOT NULL DEFAULT 0;`,
+	// 5: the run a restart is to end, so that trying it again never ends a later one.
+	`ALTER TABLE jobs ADD COLUMN run TEXT NOT NULL DEFAULT '';`,
 }
 
 func migrate(db *sql.DB) error {
