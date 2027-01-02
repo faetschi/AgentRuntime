@@ -44,11 +44,11 @@ What people set in `.env` is in [Commands and settings](reference.md#settings). 
 
 ## Manager API
 
-`Authorization: Bearer <Secret.Manager()>`, JSON. Types and client in `internal/managerapi`. Calls for one instance run one after another. A call still waiting for its turn is dropped when its caller goes away; one that began is finished. IDs must pass `keys.ValidInstanceID`. No call takes container settings.
+`Authorization: Bearer <Secret.Manager()>`, JSON. Types and client in `internal/managerapi`. Calls for one instance run one after another. A call still waiting for its turn is dropped when its caller goes away; one that began is finished, or given up 10 minutes after its turn came, `backup` and `restore` after 6 hours. IDs must pass `keys.ValidInstanceID`. No call takes container settings.
 
 | Call | Does |
 |---|---|
-| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full, 503 `network` when the subnet pool is used up, 503 `restore` as explained under [Volumes](#volumes). |
+| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full, 503 `network` when the subnet pool is used up, 503 `restore` as explained under [Volumes](#volumes). If Pi Roam does not answer, that is an error, and the instance is stopped only if this call started it. |
 | `POST /v1/instances/{id}/stop` | Clean stop, up to 90 s |
 | `GET /v1/instances` | Every instance that has a container, by ID, with one look at Docker; a missing one is stopped. No start time, no workers. |
 | `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers and of programs besides Pi Roam. |

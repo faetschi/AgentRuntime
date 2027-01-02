@@ -270,7 +270,8 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 	if home == "" {
 		home = newHome(id)
 		if err := m.createVolume(ctx, id, home); err != nil {
-			return none, fmt.Errorf("volume: %w", err)
+			// Docker may still make it later, and with two homes the instance would stay closed.
+			return none, errors.Join(fmt.Errorf("volume: %w", err), m.discards.change("", home))
 		}
 	}
 	image, err := m.docker.ImageInspect(ctx, m.image)
@@ -350,9 +351,14 @@ func (m *manager) ensure(ctx context.Context, id string) (managerapi.Status, err
 		err = nil
 	}
 	if err != nil {
-		// Stopping frees the slot and lets the next call start afresh.
-		if stopErr := m.stop(ctx, id); stopErr != nil {
-			slog.Error("stop after failed start", "instance", id, "error", stopErr)
+		// Stopping frees the slot and lets the next call start afresh. In one that ran before, people are working: it goes
+		// on until an admin restarts it or the idle stop comes.
+		if !isRunning {
+			ctx, cancel := cleanup(ctx)
+			defer cancel()
+			if stopErr := m.stop(ctx, id); stopErr != nil {
+				slog.Error("stop after failed start", "instance", id, "error", stopErr)
+			}
 		}
 		return none, err
 	}
@@ -401,6 +407,8 @@ func (m *manager) start(ctx context.Context, name string, files []file, nanoCPUs
 
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, dockerTimeout)
+	defer cancel()
 	list, err := m.docker.ContainerList(ctx, client.ContainerListOptions{Filters: make(client.Filters).Add("label", labelConfig)})
 	if err != nil {
 		return err
@@ -548,6 +556,8 @@ func (m *manager) ensureNetwork(ctx context.Context, id string) (string, error) 
 	name := managerapi.NetworkName(id)
 	m.networkMu.Lock()
 	defer m.networkMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, dockerTimeout)
+	defer cancel()
 
 	res, err := m.docker.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
 	if err == nil {
@@ -662,9 +672,11 @@ func (m *manager) list(ctx context.Context) (map[string]managerapi.Status, error
 // repair reattaches edge and egress to running instances after either was recreated, and takes them off instances that
 // stopped by themselves.
 func (m *manager) repair(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, dockerTimeout) // the next round goes on with what is left
+	defer cancel()
 	all, err := m.list(ctx)
 	if err != nil {
-		if ctx.Err() == nil {
+		if !errors.Is(err, context.Canceled) {
 			slog.Error("list instances", "error", err)
 		}
 		return
@@ -678,6 +690,9 @@ func (m *manager) repair(ctx context.Context) {
 		}
 	}
 	for id, s := range all {
+		if ctx.Err() != nil {
+			return
+		}
 		if s.State != managerapi.Running && !joined[managerapi.NetworkName(id)] {
 			continue
 		}
@@ -700,7 +715,7 @@ func (m *manager) repair(ctx context.Context) {
 		} else if err == nil {
 			m.detach(ctx, id)
 		}
-		if err != nil && ctx.Err() == nil {
+		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("repair networks", "instance", id, "error", err)
 		}
 		<-lock

@@ -381,6 +381,7 @@ func TestUsageStillLetsGo(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			},
 			"POST /containers/create": func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(time.Second) // or two limits would end at the same moment
 				answer(w, http.StatusCreated, map[string]string{"Id": "c"})
 			},
 			"POST /containers/{id}/start": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
@@ -397,6 +398,7 @@ func TestUsageStillLetsGo(t *testing.T) {
 		if len(holds) != 1 || holds[0] > 2*time.Minute {
 			t.Error("held for", holds)
 		}
+		time.Sleep(2 * time.Hour) // until Docker is done too
 	})
 }
 
