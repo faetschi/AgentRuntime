@@ -358,9 +358,9 @@ func TestDeleteReleasesKey(t *testing.T) {
 func TestDiskWarning(t *testing.T) {
 	v := setup(t)
 	ann := v.boss()
-	for free, want := range map[int64]bool{90: false, 9: true} {
+	for free, want := range map[int64]string{90: "", 9: "Backups are refused now. Below 5.0 GB no instance starts", 4: "No instance starts now, and backups"} {
 		v.manager.set(func() { v.manager.limits = managerapi.Limits{DiskFree: free << 30, DiskTotal: 100 << 30} })
-		if page := v.view(ann, "/admin", 200); strings.Contains(page, "nearly full") != want {
+		if page := v.view(ann, "/admin", 200); strings.Contains(page, "nearly full") != (want != "") || !strings.Contains(page, want) {
 			t.Fatal(free, page)
 		}
 	}
