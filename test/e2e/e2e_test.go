@@ -62,7 +62,7 @@ var envFile string
 func cleanup() {
 	os.Remove(caFile)
 	// The services first, or they start a keep-running instance again.
-	compose("--profile", "company", "down", "-v", "--remove-orphans") // without it, down leaves Keycloak
+	compose("--profile", "company", "--profile", "gateway", "down", "-v", "--remove-orphans") // it leaves those of other profiles, and these replace COMPOSE_PROFILES
 	for _, id := range instances {
 		docker("", "rm", "-f", "ar-i-"+id)
 	}

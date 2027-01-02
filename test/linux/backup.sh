@@ -167,7 +167,7 @@ saved)
 restored)
 	mv "$to/state.txt" "$to/chat.log" /root/
 	# the guide's own commands
-	awk '/^### Everything, on a new server/ { on = 1; next } /^##/ { on = 0 } on && /^```/ { code = !code; next } on && code' docs/setup.md >/root/restore.sh
+	awk '/^## Restore everything on a new server/ { on = 1; next } /^##/ { on = 0 } on && /^```/ { code = !code; next } on && code' docs/backup.md >/root/restore.sh
 	check "the guide has the commands" grep -q 'instance restore' /root/restore.sh
 	: >"$to/it-20990101T000000.000Z.tar.gz"
 	refute "a restore with a backup from the future" sh -c 'sh /root/restore.sh >/root/restore.log 2>&1'

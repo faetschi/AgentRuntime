@@ -1,4 +1,4 @@
-// Package cli is the admin commands, as listed in docs/contracts.md.
+// Package cli is the admin commands, as listed in docs/reference.md and docs/contracts.md.
 package cli
 
 import (
