@@ -56,10 +56,16 @@ func pageVisit(r *http.Request) bool {
 	if r.Method != http.MethodGet || r.Header.Get("Upgrade") != "" {
 		return false
 	}
-	if mode := r.Header.Get("Sec-Fetch-Mode"); mode != "" {
-		return mode == "navigate"
+	html := strings.Contains(r.Header.Get("Accept"), "text/html")
+	switch r.Header.Get("Sec-Fetch-Mode") {
+	case "navigate":
+		return true
+	case "same-origin": // a visit that Pi Roam's service worker passes on in Firefox
+		return html && r.Header.Get("Upgrade-Insecure-Requests") == "1"
+	case "":
+		return html
 	}
-	return strings.Contains(r.Header.Get("Accept"), "text/html")
+	return false
 }
 
 // reconnects reports whether an open page wants its live connection back. Browsers always send the Origin, which

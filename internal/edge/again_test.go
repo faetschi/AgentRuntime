@@ -320,3 +320,93 @@ func TestProgramsKeepInstanceRunning(t *testing.T) {
 		t.Error("the idle check counts as a use, or looks again at once")
 	}
 }
+
+// Firefox lets Pi Roam's service worker pass a page visit on, which then no longer looks like one.
+func TestPageVisitInFirefox(t *testing.T) {
+	v := setup(t)
+	session := v.enter(v.login("ann"), "it")
+	v.stopWatcher()
+	v.gone("it")
+	starts := v.starts()
+	sameOrigin, html := header("Sec-Fetch-Mode", "same-origin"), header("Accept", "text/html,*/*;q=0.8")
+	upgrade := header("Upgrade-Insecure-Requests", "1")
+	v.want(v.get(it, "/", session, sameOrigin, html), 503)
+	v.want(v.get(it, "/", session, sameOrigin, upgrade), 503)
+	v.want(v.get(it, "/", session, header("Sec-Fetch-Mode", "cors"), html, upgrade), 503)
+	if v.starts() != starts {
+		t.Fatal("a script's request started it")
+	}
+	v.want(v.get(it, "/", session, sameOrigin, html, upgrade), 200)
+	v.must(actions.Stop(t.Context(), v.db, v.manager, "it"))
+	if page := text(v.want(v.get(it, "/", session, sameOrigin, html, upgrade), 503)); !strings.Contains(page, `href="https://`+host+`/"`) {
+		t.Fatal("no way on:", page)
+	}
+}
+
+// An open page may not start the instance just now. Someone who loads a page may.
+func TestOpenPageKeepsNobodyOut(t *testing.T) {
+	v := setup(t)
+	session := v.enter(v.login("ann"), "it") // started just now
+	v.stopWatcher()
+	v.gone("it")
+	if s := v.live("it", session); s != 503 {
+		t.Fatal(s)
+	}
+	v.want(v.get(it, "/", session, navigate), 200)
+
+	// A stop that was cut off leaves its mark.
+	_, err := v.db.Changing("it")
+	v.must(err)
+	v.gone("it")
+	v.later()
+	if s := v.live("it", session); s != 503 {
+		t.Fatal(s)
+	}
+	v.want(v.get(it, "/", session, navigate), 200)
+}
+
+func TestKeepRunningComesBackAfterStop(t *testing.T) {
+	v := setup(t)
+	session := v.enter(v.login("ann"), "it")
+	v.stopWatcher()
+	v.must(v.db.SetKeepRunning("it", true))
+	v.must(actions.Stop(t.Context(), v.db, v.manager, "it"))
+	v.want(v.get(it, versionPath, session), 503) // not told that it stays stopped
+	v.later()
+	if s := v.live("it", session); s != 101 {
+		t.Fatal(s)
+	}
+}
+
+// A start that takes longer than edge waits for it is a start all the same.
+func TestLateStartCounts(t *testing.T) {
+	v := setup(t)
+	session := v.enter(v.login("ann"), "it")
+	v.stopWatcher()
+	stopped := func() (yes bool) {
+		yes, err := v.db.StoppedOnPurpose("it")
+		v.must(err)
+		return yes
+	}
+	v.must(actions.Stop(t.Context(), v.db, v.manager, "it"))
+	v.manager.set(func() { v.manager.running["it"] = "late" })
+
+	// While it is being stopped again, that it runs says nothing.
+	done, err := v.db.Changing("it")
+	v.must(err)
+	v.want(v.get(it, "/api", session), 200)
+	if !stopped() {
+		t.Fatal("a run that is being stopped counts as a start")
+	}
+	done()
+	v.e.forget("it")
+	v.want(v.get(it, "/api", session), 200)
+	if stopped() {
+		t.Fatal("still counts as stopped on purpose")
+	}
+	v.gone("it")
+	v.later()
+	if s := v.live("it", session); s != 101 {
+		t.Fatal("after a crash:", s)
+	}
+}

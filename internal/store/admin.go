@@ -32,11 +32,13 @@ func (s *Store) RestoredSince(id, at string) (bool, error) {
 }
 
 // StoppedOnPurpose reports whether the last stop of an instance was meant to last, so that only someone who opens it
-// starts it again: by an admin, for a restore, or over its disk limit. After any other it may come back by itself.
+// starts it again: by an admin, for a restore, or over its disk limit. After any other it may come back by itself, and
+// one that is set to keep running after each.
 func (s *Store) StoppedOnPurpose(id string) (bool, error) {
-	return exists(s.db, `SELECT 1 FROM (SELECT action FROM audit WHERE target = ?
+	return exists(s.db, `SELECT 1 FROM (SELECT action FROM audit WHERE target = ?1
 		AND (action IN ('start', 'instance stop') OR action LIKE 'stop %' OR action LIKE 'instance restore %')
-		ORDER BY rowid DESC LIMIT 1) WHERE action NOT IN ('start', 'stop idle', 'stop to make room')`, id)
+		ORDER BY rowid DESC LIMIT 1) WHERE action NOT IN ('start', 'stop idle', 'stop to make room')
+		AND NOT EXISTS (SELECT 1 FROM instances WHERE id = ?1 AND keep_running)`, id)
 }
 
 // AuditEntries lists the log newest first. A person or instance, if given, keeps only the lines about them.

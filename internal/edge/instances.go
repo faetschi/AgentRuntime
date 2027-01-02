@@ -256,7 +256,16 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, by wake)
 		} else if err != nil {
 			return err
 		}
-		if !wasRunning {
+		started := !wasRunning
+		if wasRunning {
+			// One that took longer than edge waited for it was not recorded. The same run: it is not just being stopped.
+			purpose, err := e.store.StoppedOnPurpose(id)
+			if err != nil {
+				return err
+			}
+			started = purpose && e.sameRun(ctx, id, status.StartedAt, now.run) == nil
+		}
+		if started {
 			i.began = time.Now()
 			slog.Info("instance started", "instance", id)
 			if err := e.store.Audit("edge", "start", id); err != nil {

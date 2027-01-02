@@ -500,6 +500,9 @@ func countPrograms(titles []string, processes [][]string) int {
 		program, _, _ := strings.Cut(p[command], " ")
 		return strings.TrimPrefix(path.Base(program), "-")
 	}
+	// One that has ended and was not cleared away by the program that started it.
+	processes = slices.DeleteFunc(processes, func(p []string) bool { return strings.HasSuffix(p[command], "<defunct>") })
+	n = len(processes)
 	busy, holder := map[string]bool{}, map[string]bool{} // by PID: has started something, and is pi-env
 	for _, p := range processes {
 		busy[p[parent]] = true

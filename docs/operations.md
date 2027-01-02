@@ -86,7 +86,7 @@ docker logs agentruntime-edge 2>&1 | grep "kept running: busy"
 | The instance stopped because | An open page |
 |---|---|
 | nobody used it, another one needed the place, it crashed, or the server restarted | goes on by itself within seconds, for example when a laptop wakes up |
-| someone stopped it, restored a backup, or it was over its disk limit | says that it was stopped. Open it from AgentRuntime. |
+| someone stopped it, restored a backup, or it was over its disk limit | says that it was stopped. Open it from AgentRuntime. If the instance is set to keep running, the page goes on by itself. |
 | and now all places are taken | says so. It pushes nobody out. Opening the instance from AgentRuntime stops an unused one, if there is one. |
 
 - Text that was not sent yet is kept in the browser.

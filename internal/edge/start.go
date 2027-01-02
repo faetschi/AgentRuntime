@@ -48,10 +48,14 @@ func (s *start) serves(by wake) bool {
 	if !s.finished() {
 		return s.by >= by
 	}
+	// Only a page that was left open gets this, and only for the moment: it says nothing about the next try.
+	if errors.Is(s.err, errStopped) {
+		return false
+	}
 	age := time.Since(s.at)
 	switch by {
 	case byReconnect:
-		return s.err != nil && !errors.Is(s.err, errStopped) && age < reconnectEvery
+		return s.err != nil && age < reconnectEvery
 	case byVisit:
 		// So the starting page's reload shows a failure instead of starting over. A page left open loads itself again
 		// to show why its instance did not start, maybe with nobody there: that must not do what only a person may.

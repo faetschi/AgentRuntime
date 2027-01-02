@@ -168,14 +168,16 @@ func TestCountPrograms(t *testing.T) {
 		more [][]string
 		want int
 	}{
-		"none":                      {nil, 0},
-		"a shell that waits":        {[][]string{run("5", "4", "-bash")}, 0},
-		"with its path and options": {[][]string{run("5", "4", "/bin/bash --login -i")}, 0},
-		"a build in it":             {[][]string{run("5", "4", "-bash"), run("6", "5", "make")}, 2},
-		"a script":                  {[][]string{run("5", "4", "bash build.sh")}, 1},
-		"a command":                 {[][]string{run("5", "4", "bash -c while :; do :; done")}, 1},
-		"a shell not in a terminal": {[][]string{run("5", "1", "bash")}, 1},
-		"another program":           {[][]string{run("5", "1", "vim")}, 1},
+		"none":                       {nil, 0},
+		"a shell that waits":         {[][]string{run("5", "4", "-bash")}, 0},
+		"with its path and options":  {[][]string{run("5", "4", "/bin/bash --login -i")}, 0},
+		"a build in it":              {[][]string{run("5", "4", "-bash"), run("6", "5", "make")}, 2},
+		"a script":                   {[][]string{run("5", "4", "bash build.sh")}, 1},
+		"a command":                  {[][]string{run("5", "4", "bash -c while :; do :; done")}, 1},
+		"a shell not in a terminal":  {[][]string{run("5", "1", "bash")}, 1},
+		"a finished one":             {[][]string{run("5", "1", "[sleep] <defunct>")}, 0},
+		"one finished in a terminal": {[][]string{run("5", "4", "-bash"), run("6", "5", "[make] <defunct>")}, 0},
+		"another program":            {[][]string{run("5", "1", "vim")}, 1},
 	} {
 		if got := countPrograms(titles, append(slices.Clone(terminal), c.more...)); got != c.want {
 			t.Errorf("%s: %d, want %d", name, got, c.want)
