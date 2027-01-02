@@ -129,13 +129,15 @@ done
 two=
 touch /to/same.tmp && [ ! -e /from/same.tmp ] && two=1
 rm -f /to/same.tmp
+# The disk says only once that it failed to write a file. So that copy goes, or the next run would take it for a good one.
+written() { sync "$1" || { rm -f "$1"; false; }; }
 unproven=
 [ -z "$two" ] || for id in $(ls /from | sed -n "s/-[0-9]*T[0-9.]*Z[.]tar[.]gz\$//p" | sort | uniq -c | awk "\$1 > 2 { print \$2 }"); do
 	newer=0
 	for f in $(ls -r "/from/$id"-????????T??????.???Z.tar.gz); do
 		if [ $newer -lt 2 ]; then
 			if ! future "$f" && good "$f"; then newer=$((newer + 1)); fi
-		elif good "/to/${f##*/}" && cmp -s "$f" "/to/${f##*/}" && sync "/to/${f##*/}" && sync; then
+		elif good "/to/${f##*/}" && cmp -s "$f" "/to/${f##*/}" && written "/to/${f##*/}" && sync; then
 			rm -f "$f"
 		else
 			echo "stays in Docker, as there is no good and identical copy in the folder: ${f##*/}" >&2

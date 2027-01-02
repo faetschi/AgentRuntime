@@ -73,9 +73,9 @@ The last backups of a deleted instance stay in both places, at most 2. Delete th
 
 Without the script, for example on a PC with Docker Desktop, nothing is ever deleted.
 
-**Plan the disk space.** 10 people with 2 GB each, in files that hardly compress, need about 320 GB (calculated): 280 GB in the folder for 14 nights, and 40 GB in Docker. Add 40 GB, because each run saves first and deletes afterwards.
+**Plan the disk space.** 10 people with 2 GB each, in files that hardly compress, need about 340 GB (calculated): 300 GB in the folder, where up to 15 nights are there after a run, and 40 GB in Docker. Add 40 GB, because each run saves first and deletes afterwards.
 
-**A new instance with the ID of a deleted one counts as the same one.** After 14 days its backups replace the old ones. Copy those away first if you need them.
+**A new instance with the ID of a deleted one counts as the same one.** Its backups replace the old ones after 14 days, or from the second night on if the old ones are older than that. Copy those away first if you need them.
 
 ### Change the folder or the number of days
 
@@ -85,7 +85,7 @@ Put them before `sh` in the cron line:
 BACKUP_DIR=/mnt/other-disk/agentruntime BACKUP_DAYS=30 sh deploy/backup.sh
 ```
 
-The folder must be for these backups only. Make it yourself, inside the mounted disk and not the mount point itself. The script fails if it is missing, so it notices when the disk is not mounted. A new folder gets only the 2 newest backups of each instance, as Docker has no older ones: copy the files of the old folder into it too.
+The folder must be for these backups only. Make it yourself, inside the mounted disk and not the mount point itself. The script fails if it is missing, so it notices when the disk is not mounted. A new folder gets only the 2 newest backups of each instance, as Docker has no older ones: copy the files of the old folder into it too. The same holds for a second cron line with a folder of its own: if it runs once a week, that folder gets 2 backups of each instance a week, and not 7.
 
 ## Save one instance by hand
 
@@ -116,7 +116,7 @@ docker run --rm -v agentruntime-backups:/b -v "${PWD}:/in" alpine cp /in/<file> 
 ar instance restore it <file>
 ```
 
-The file must be in the Docker volume `agentruntime-backups`. The nightly script leaves only the 2 newest there. **For an older one,** find its name in the backup folder and copy it back first:
+The file must be in the Docker volume `agentruntime-backups`. The nightly script leaves only the 2 newest there. **For an older one,** find its name in the backup folder and copy it back first. If your backups are in another folder, put it in place of `/var/backups/agentruntime`:
 
 ```bash
 sudo ls /var/backups/agentruntime
@@ -292,13 +292,25 @@ If the script can't save an instance and the `manager` log says `nearly out of d
 
 ### A backup stays in Docker
 
-The log names an old backup that should leave Docker. The script found no good and identical copy in the backup folder, so it deleted nothing. If the log also says `too little room`, [solve that first](#too-little-room-for-the-backups). Otherwise check both files:
+The log names an old backup that should leave Docker. The script found no good and identical copy in the backup folder, so it deleted nothing. If the log also says `too little room`, [solve that first](#too-little-room-for-the-backups). If it says `I/O error`, a disk fails, most likely the one with the backup folder: use [another one](#change-the-folder-or-the-number-of-days). Otherwise check both files. If your backups are in another folder, put it in place of `/var/backups/agentruntime`:
 
 ```bash
-docker run --rm -v agentruntime-backups:/b -v /var/backups/agentruntime:/in:ro alpine gzip -t /b/<file> /in/<file>
+docker run --rm -v agentruntime-backups:/b -v /var/backups/agentruntime:/in:ro alpine \
+  sh -c 'for f in "/b/$1" "/in/$1"; do gzip -t "$f" && echo "good: $f" || echo "DAMAGED OR MISSING: $f"; done' sh <file>
 ```
 
-It names a damaged one. Delete only that one. If it was the one in the folder, the next run copies the good one there again. If it names none, the two differ. Then move the one in the folder to another place, and the next run copies the one from Docker.
+`/b` is Docker, `/in` is the folder.
+
+| It says | Do |
+|---|---|
+| Only the one in `/b` is good | Delete the one in the folder: `sudo rm /var/backups/agentruntime/<file>`. The next run copies the good one there again. If it is missing, the log says why it was not copied. |
+| Only the one in `/in` is good | Delete the damaged one from Docker with the command below |
+| Both are good | They differ. Move the one in the folder to another place. The next run copies the one from Docker. |
+| Neither is good | It can't be restored, but 2 newer good ones are in Docker. Delete what is there, in both places. |
+
+```bash
+docker run --rm -v agentruntime-backups:/b alpine rm /b/<file>
+```
 
 ### The server's clock was wrong
 
