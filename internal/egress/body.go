@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
@@ -21,8 +22,8 @@ const (
 )
 
 // checkBody looks into the requests where the path alone does not say enough: all to the gateway but Google's, whose
-// model is in the path, and every OpenAI Responses request. An accepted body is forwarded byte for byte. When ok, call
-// done once the request is over; otherwise it has been answered.
+// model is in the path, and every OpenAI Responses request. An accepted body is forwarded byte for byte, and its memory
+// given back once it was read to the end. When ok, call done once the request is over; otherwise it has been answered.
 func (e *egress) checkBody(w http.ResponseWriter, r *http.Request, log *slog.Logger, instance string, key aikeys.Key) (done func(), ok bool) {
 	provider, rest, _ := strings.Cut(r.URL.Path[1:], "/")
 	refuse := func(status int, param, message string) (func(), bool) {
@@ -60,14 +61,13 @@ func (e *egress) checkBody(w http.ResponseWriter, r *http.Request, log *slog.Log
 		return refuse(http.StatusRequestEntityTooLarge, "", "the request is larger than 32 MB")
 	}
 	var size int64
-	done = func() {
+	give := sync.OnceFunc(func() {
 		e.buffered.Give(instance, size)
 		e.held.Give("", size)
-	}
-	release := done
+	})
 	defer func() {
 		if !ok {
-			release()
+			give()
 		}
 	}()
 	body, err := e.readBody(w, r, func(more int64) bool {
@@ -122,8 +122,39 @@ func (e *egress) checkBody(w http.ResponseWriter, r *http.Request, log *slog.Log
 			return refuse(http.StatusBadRequest, "stream_options", `a streamed request needs "stream_options": {"include_usage": true}, so that its use is counted`)
 		}
 	}
-	r.Body, r.ContentLength, r.TransferEncoding, r.Trailer = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil, nil
-	return done, true
+	accepted := &checkedBody{r: bytes.NewReader(body), give: give}
+	r.Body, r.ContentLength, r.TransferEncoding, r.Trailer = io.NopCloser(accepted), int64(len(body)), nil, nil
+	return accepted.end, true
+}
+
+// checkedBody gives its memory back at the last byte, as the answer may stream for many minutes after it. Closing it
+// must not: the transport closes a body it has not read yet and then sends it on another connection. And over HTTP/2 it
+// closes one it has read only when the answer ends.
+type checkedBody struct {
+	mu   sync.Mutex // the transport may still read when the request is over
+	r    *bytes.Reader
+	give func()
+}
+
+func (b *checkedBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.r == nil {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	n, err := b.r.Read(p)
+	if b.r.Len() == 0 {
+		b.r.Reset(nil)
+		b.give()
+	}
+	return n, err
+}
+
+func (b *checkedBody) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.r = nil
+	b.give()
 }
 
 var (
