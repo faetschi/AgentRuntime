@@ -246,9 +246,26 @@ Pi Roam can't read data of a newer version. So going back means restoring the ba
 | `another backup is running` | Wait for it |
 | `there is no folder …, or its disk is not mounted` | Mount the disk, or make the folder |
 | An instance's name | `docker logs agentruntime-manager` says why. If it has folders so deep in each other that a path is longer than 4,093 bytes, the message shows where: delete or move them in the instance. |
+| `the copies of the instances`, or `the database …`, and the log says `too little room` | See [below](#too-little-room-for-the-backups) |
 | `check the server's clock first` | See [below](#the-servers-clock-was-wrong) |
 
 **If everything was killed during a backup** and the login page hangs: `docker unpause agentruntime-edge agentruntime-gateway`. A reboot does it too.
+
+### Too little room for the backups
+
+The script always leaves 10% of the backup folder's disk free, at most 10 GB. If a copy does not fit, the log says `too little room` and names it, and the last line says `FAILED`. What was copied before is good.
+
+Don't delete the newest backups. Do one of these:
+
+- **Keep fewer nights.** Run this twice, as the script copies first and deletes old backups afterwards. It deletes one only if a newer good one is there. If your cron line sets `BACKUP_DIR`, add the same after `sudo`. Then put the same number in the [cron line](#change-the-folder-or-the-number-of-days).
+
+  ```bash
+  sudo BACKUP_DAYS=7 sh deploy/backup.sh
+  ```
+
+- **Use a larger disk,** with [another folder](#change-the-folder-or-the-number-of-days).
+
+If the script can't save an instance and the `manager` log says `nearly out of disk space`, less than 10% (at most 10 GB) of Docker's disk is free. [Make room there](disk.md#make-room-on-the-server).
 
 ### The server's clock was wrong
 

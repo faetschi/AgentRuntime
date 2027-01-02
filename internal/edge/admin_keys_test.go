@@ -110,6 +110,9 @@ func TestAdminKeys(t *testing.T) {
 	try(303, "/admin/keys/team/replace", "provider", aikeys.OpenCode, "secret", secret+"-2")
 	uses("it", "team", secret+"-2")
 	try(404, "/admin/keys/nope/replace", "provider", aikeys.OpenCode)
+	if page := v.view(ann, "/admin/keys/budget", 200); !strings.Contains(page, `href="`+gatewayGuide+`"`) {
+		t.Fatal("no link to the guide about budgets")
+	}
 	if page := v.view(ann, "/admin/keys/budget/replace", 200); !strings.Contains(page, `value="openai azure/gpt-x"`) || !strings.Contains(page, "<option selected>gateway") {
 		t.Fatal(page)
 	}

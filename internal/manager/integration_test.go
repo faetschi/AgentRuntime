@@ -850,7 +850,7 @@ func TestIntegration(t *testing.T) {
 	if _, err := m.helper(ctx, "", false, unfinishedScript, now.Format(backupTime)); err != nil {
 		t.Fatal(err)
 	}
-	out, err := m.helper(ctx, "", false, `cd /backup && ls -A | grep -e tmp -e restore; ls | grep -c 'gz$'`)
+	out, err := m.helper(ctx, "", false, `cd /backup && ls -A | grep -e '[.]tmp$' -e '^[.]restore'; ls | grep -c 'gz$'`)
 	if want := unfinished(now.Add(time.Second)) + "\n"; err != nil || !strings.HasPrefix(out, want) || strings.HasSuffix(out, "\n0\n") {
 		t.Errorf("left in the backup volume: %q %v", out, err)
 	}

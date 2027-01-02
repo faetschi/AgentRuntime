@@ -19,7 +19,7 @@ var _ = template.Must(pages.Parse(`
 <li class="{{.Level}}">{{if eq .Level "hint"}}{{icon "user-plus"}}{{else if eq .Level "warn"}}{{icon "triangle-alert"}}{{else if eq .Level "unsure"}}{{icon "circle-help"}}{{else}}{{icon "circle-alert"}}{{end}}<div><strong>{{.Title}}</strong>
 {{with .Links}}<p class="links">{{range .}}{{template "piece" .}} {{end}}</p>{{end}}
 {{with .More}}<details class="more"><summary>{{len .}} more</summary><p class="links">{{range .}}{{template "piece" .}} {{end}}</p></details>{{end}}
-<details class="more advice"><summary>What to do</summary><p>{{.Text}}{{with .Run}} <code>{{.}}</code>{{end}}</p></details></div></li>{{end}}
+<details class="more advice"><summary>What to do</summary><p>{{.Text}}{{with .Run}} <code>{{.}}</code>{{end}}{{with .Guide}} <a href="{{.}}" rel="noreferrer">The guide says how</a>{{end}}</p></details></div></li>{{end}}
 </ul>{{end}}{{template "panelEnd"}}
 
 {{if or .Instances .Running}}{{template "panel" (panel "health" "Health")}}
@@ -53,8 +53,8 @@ var _ = template.Must(pages.Parse(`
 <div><dt>Running and stopped</dt><dd>A running instance uses memory on the server. It stops by itself after {{.Idle}} without use, and starts when a member opens it, which takes a moment. Files and chats stay.</dd></div>
 <div><dt>Keep running</dt><dd>The instance also runs when nobody uses it, and starts again after a crash. Only while the server's disk is low and the instance is over its disk limit does it stop. Turn it on only if something in it must work around the clock: it always takes a place.</dd></div>
 <div><dt>Health</dt><dd><strong>Not answering:</strong> it runs, but was asked more than once and did not answer. Stop it, then open it again. <strong>Nearly full:</strong> 90% of its memory or disk is taken. <strong>Answers slowly:</strong> an answer took a second or more. <strong>Stopped</strong> is normal: nobody uses it. <strong>Memory ran out:</strong> its programs needed more than it may use, or the whole server had no memory left, and that ended it. Opening it starts it again.</dd></div>
-<div><dt>AI key</dt><dd>What pays for the AI. <strong>default</strong> is the company's shared key. A <strong>named key</strong> is for some teams or people. <strong>none</strong> means no company key: the instance uses a plan of its own, which an Admin of it adds in Pi Roam, under Models → Add provider.</dd></div>
-<div><dt>User, Admin, platform admin</dt><dd>A User can open the instance. An Admin can also change its settings, such as an own AI plan. A platform admin sees these admin pages.</dd></div>
+<div><dt>AI key</dt><dd>What pays for the AI. <strong>default</strong> is the company's shared key. A <strong>named key</strong> is for some teams or people. <strong>none</strong> means no company key: the instance uses a plan of its own, which someone in it adds in Pi Roam, under Models → Add provider.</dd></div>
+<div><dt>User, Admin, platform admin</dt><dd>A User works in the instance and can also change its settings, such as an own AI plan, unless the rights of Users are limited. An Admin always can, and can also give roles and invite in Pi Roam. A platform admin sees these admin pages.</dd></div>
 <div><dt>Disable and delete</dt><dd>A disabled person can't log in, and can be enabled again. A deleted instance is gone from here, but its files and backups stay on the server.</dd></div>
 </dl>{{end}}
 
@@ -92,7 +92,7 @@ var _ = template.Must(pages.Parse(`
 <div class="do">{{if .P.Disabled}}{{if not .P.Admin}}<form method="post" action="/admin/people/{{.P.Name}}/enable"><button>{{icon "user-check"}}Enable</button></form>{{end}}{{else if not .Self}}<a class="button stop" href="/admin/people/{{.P.Name}}/disable" data-ask>{{icon "user-x"}}Disable</a>{{end}}{{template "menu" ((menu .P.Display).Item "scroll-text" (printf "/admin/audit?person=%s" (urlquery .P.Name)) "Audit log")}}</div></div>
 {{template "done" .Done}}{{template "errs" .Err}}
 <div class="cols"><div class="stack">
-{{template "panel" (((panel "add" "Instances").Of (len .P.In)).Help "roles" "A User works in the instance. An Admin can also change its settings.")}}
+{{template "panel" (((panel "add" "Instances").Of (len .P.In)).Help "roles" "A User works in the instance and can change its settings, unless the rights of Users are limited. An Admin always can, and can also give roles.")}}
 {{if .P.In}}<table class="members">
 <thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col"><span class="hidden">Remove</span></th></tr></thead>
 <tbody>{{range .P.In}}<tr>
@@ -110,7 +110,7 @@ var _ = template.Must(pages.Parse(`
 <p class="buttons"><button class="quiet">Set password</button></p></form>{{template "panelEnd"}}{{end}}
 <section class="plate one"><h2>Platform admin <span class="count">{{if .P.Admin}}Yes{{else}}No{{end}}</span>{{template "info" (info "platform admins" "Sees these admin pages and can change everything here.")}}</h2>
 <details class="more"><summary>Change</summary><p>By command on the server only, so that a stolen browser session can't make or take over an admin:</p>
-<p><code>agentruntime user admin {{.P.Name}} {{if .P.Admin}}off{{else}}on{{end}}</code></p>{{if .P.Admin}}{{if not .P.Company}}<p><code>agentruntime user passwd {{.P.Name}}</code></p>{{end}}{{if .P.Disabled}}<p><code>agentruntime user enable {{.P.Name}}</code></p>{{end}}{{end}}</details>{{template "panelEnd"}}
+<p><code>docker exec -it agentruntime-edge agentruntime user admin {{.P.Name}} {{if .P.Admin}}off{{else}}on{{end}}</code></p>{{if .P.Admin}}{{if not .P.Company}}<p><code>docker exec -it agentruntime-edge agentruntime user passwd {{.P.Name}}</code></p>{{end}}{{if .P.Disabled}}<p><code>docker exec -it agentruntime-edge agentruntime user enable {{.P.Name}}</code></p>{{end}}{{end}}</details>{{template "panelEnd"}}
 </div></div>
 <p class="end">{{if .Self}}<small>This is you. You can't disable or delete yourself.</small>{{else if .P.Admin}}<small>A platform admin can't be deleted. First take the role away.</small>{{else}}<a class="button grave" href="/admin/people/{{.P.Name}}/delete" data-ask>{{icon "trash-2"}}Delete person</a>{{end}}</p>
 <datalist id="places">{{range .Others}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</datalist>{{end}}
@@ -149,7 +149,7 @@ var _ = template.Must(pages.Parse(`
 {{template "ask" (ask (printf "/admin/instances/%s/members" .ID) (printf "Make %s a User?" .User))}}
 <ul>
 {{template "warnings" .Warnings}}
-{{template "ends" "Nobody in it can change its settings, such as an own AI plan"}}
+{{template "ends" "Nobody in it can give roles or invite in Pi Roam. With limited rights, nobody can change its shared settings either"}}
 {{template "stays" "The members can go on working"}}
 </ul>
 <input type="hidden" name="user" value="{{.User}}"><input type="hidden" name="role" value="member"><input type="hidden" name="confirm" value="yes">
@@ -208,7 +208,7 @@ var _ = template.Must(pages.Parse(`
 <p class="end"><a class="button grave" href="/admin/instances/{{.I.ID}}/delete" data-ask>{{icon "trash-2"}}Delete instance</a> <small>Files and backups stay on the server.</small></p>{{end}}
 
 {{define "instance-who"}}<div class="stack" id="who">
-{{template "panel" (((panel "member" "Members").Of (len .I.Members)).Help "members" "Members share all files, chats and agents in it. An Admin can also change its settings.")}}
+{{template "panel" (((panel "member" "Members").Of (len .I.Members)).Help "members" "Members share all files, chats and agents in it, and can change its settings, unless the rights of Users are limited. An Admin always can, and can also give roles.")}}
 {{if .I.Members}}<table class="members">
 <thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col"><span class="hidden">Remove</span></th></tr></thead>
 <tbody>{{range .I.Members}}<tr>
@@ -227,7 +227,7 @@ var _ = template.Must(pages.Parse(`
 <dl class="facts">{{if .I.Health.Running}}{{if .I.Health.Measured}}<div><dt>Last answer</dt><dd>{{with .I.Health.Answered}}{{template "time" (ago .)}}{{else}}none yet{{end}}</dd></div>{{else}}<div><dt>Memory and answers</dt><dd>not known now</dd></div>{{end}}{{with .I.Health.Since}}<div><dt>Running for</dt><dd>{{template "time" (lasting .)}}</dd></div>{{end}}{{end}}
 {{with .I.Health.RanOut}}<div class="warn"><dt>{{icon "triangle-alert"}}Memory ran out</dt><dd>{{template "time" (ago .)}}</dd></div>{{end}}{{if eq .I.Disk.Enforced "not enforced"}}<div><dt>Disk limit</dt><dd>not enforced</dd></div>{{end}}</dl>
 {{template "panelEnd"}}
-{{template "panel" ((panel "key" "AI key").Help "the AI key" "Pays for the AI in this instance. default is the company's shared key. With none, an Admin adds a plan of their own in Pi Roam, under Models → Add provider. After a change to another provider or to none, stop the instance and open it again.")}}
+{{template "panel" ((panel "key" "AI key").Help "the AI key" "Pays for the AI in this instance. default is the company's shared key. With none, someone in it adds a plan of their own in Pi Roam, under Models → Add provider. After a change to another provider or to none, stop the instance and open it again.")}}
 {{if .KeysDown}}<p class="hint">The AI keys can't be read right now.</p>{{else}}
 <form method="post" action="/admin/instances/{{.I.ID}}/key" class="auto" autocomplete="off" data-auto="reload" data-page="/admin/instances/{{.I.ID}}">{{template "key" (keyChoice .Keys .I.Key)}}<button class="quiet nojs">Save</button>{{template "sign"}}</form>
 {{with .KeyEntry}}<p class="hint">{{.Provider}}, <a href="/admin/keys/{{.Name}}">details</a></p>{{with budget .}}{{template "budget" .}}{{end}}{{else}}<p class="hint">{{.KeyNote}}</p>{{end}}{{end}}{{template "panelEnd"}}

@@ -324,7 +324,7 @@ func (s *Store) DeleteUser(name string, restart bool) (jobs []Job, err error) {
 		if admin, err := exists(tx, `SELECT 1 FROM users WHERE id = ? AND admin != 0`, id); err != nil {
 			return err
 		} else if admin {
-			return fmt.Errorf("%q is a platform admin. First take the role away: agentruntime user admin %[1]s off", name)
+			return fmt.Errorf("%q is a platform admin. First take the role away: docker exec -it agentruntime-edge agentruntime user admin %[1]s off", name)
 		}
 		if restart {
 			if jobs, err = s.addRestarts(tx, id); err != nil {
@@ -548,20 +548,43 @@ func (s *Store) SetLimitedUsers(id string, on bool) error {
 
 // Changing marks that an instance's run is about to be stopped or replaced, also for edge when this is another
 // process, and returns how to say that this is over. Run is odd in between, and different afterwards. Never said, it
-// stays odd until the next change is over.
+// stays odd until the next change is over. Each change makes it another odd number: see Ended.
 func (s *Store) Changing(id string) (done func(), err error) {
-	mark := func(q string) error {
-		_, err := s.db.Exec(q, id)
-		return err
-	}
-	if err := mark(`UPDATE instances SET run = run | 1 WHERE id = ?`); err != nil {
+	if _, err := s.db.Exec(`UPDATE instances SET run = (run + 1) | 1 WHERE id = ?`, id); err != nil {
 		return nil, err
 	}
+	return s.changed(id), nil
+}
+
+func (s *Store) changed(id string) func() {
 	return func() {
-		if err := mark(`UPDATE instances SET run = (run | 1) + 1 WHERE id = ?`); err != nil {
+		if _, err := s.db.Exec(`UPDATE instances SET run = (run | 1) + 1 WHERE id = ?`, id); err != nil {
 			slog.Error("marking an instance's run", "instance", id, "error", err)
 		}
-	}, nil
+	}
+}
+
+// ChangingFor is Changing for a restart. The job keeps the mark if nothing else may be changing the instance.
+func (s *Store) ChangingFor(job *Job) (done func(), err error) {
+	err = s.db.QueryRow(`UPDATE instances SET run = (run + 1) | 1 WHERE id = ? AND (run % 2 = 0 OR run = ?) RETURNING run`,
+		job.Instance, job.mark).Scan(&job.mark)
+	if errors.Is(err, sql.ErrNoRows) {
+		job.mark = 0
+		return s.Changing(job.Instance)
+	} else if err != nil {
+		return nil, err
+	}
+	return s.changed(job.Instance), nil
+}
+
+// Ended says that the change of an earlier try is over, whose answer got lost. The mark stays if anything else may be
+// changing the instance: edge would let requests through to a run it has not synced.
+func (s *Store) Ended(job *Job) error {
+	if job.mark == 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE instances SET run = run + 1 WHERE id = ? AND run = ?`, job.Instance, job.mark)
+	return err
 }
 
 // Run is the mark Changing leaves, 0 for an instance never changed or not there.

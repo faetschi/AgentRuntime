@@ -153,6 +153,7 @@ summary::-webkit-details-marker { display: none; }
 .info .pop { width: 18rem; padding: .8rem 1rem; color: var(--ink); font: .875rem/1.45 var(--text); }
 .pop a { display: flex; align-items: center; gap: .7rem; padding: .5rem .65rem; border-radius: 8px; color: var(--ink); text-decoration: none; }
 .pop a:hover { background: var(--fill); }
+.info .pop a { display: inline; padding: 0; color: var(--link); text-decoration: underline; }
 .pop .grave { color: var(--bad); }
 .more summary { color: var(--link); font-size: .875rem; cursor: pointer; }
 .more p { margin-top: .4rem; color: var(--soft); max-width: 44rem; }
