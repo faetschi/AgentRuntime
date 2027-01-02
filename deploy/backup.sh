@@ -126,7 +126,7 @@ for d in /to /from; do
 done
 # Is the folder the volume itself? Then each file is there only once.
 two=
-: >/to/same.tmp && [ ! -e /from/same.tmp ] && two=1
+touch /to/same.tmp && [ ! -e /from/same.tmp ] && two=1
 rm -f /to/same.tmp
 unproven=
 [ -z "$two" ] || for id in $(ls /from | sed -n "s/-[0-9]*T[0-9.]*Z[.]tar[.]gz\$//p" | sort | uniq -c | awk "\$1 > 2 { print \$2 }"); do
