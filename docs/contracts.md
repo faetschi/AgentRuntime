@@ -252,7 +252,7 @@ On port 3129, for `edge`'s admin page, at `http://egress-admin:3129`, a name onl
 
 | Call | Does |
 |---|---|
-| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use", "budget", "budgetError"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. For `budget` see [AI gateway](#ai-gateway). |
+| `GET /_agentruntime/keys` | `{"defaultProvider", "keys": [{"name", "provider", "instances", "use", "budget", "tokens", "noPrice", "priceUnknown", "budgetError"}]}`. `defaultProvider` is empty without `OPENCODE_API_KEY`; the entry `none` lists the instances with no key. For `budget` and what follows see [AI gateway](#ai-gateway). |
 | `POST /_agentruntime/assign` `{"instance", "key"}` | Assigns a key, `default` or `none`. Answers `{"reopen"}`: whether a running instance must be stopped and opened again. |
 | `POST /_agentruntime/save` `{"name", "key": {"provider", "secret", "use"}, "replace"}` | Creates a key; 400 if the name exists. With `replace`, replaces it; 400 if it does not. |
 | `POST /_agentruntime/remove` `{"name", "inUse"}` | Deletes a key. `inUse` must name exactly the instances that use it, or it is 400 and nothing changes. They get `none`. |
@@ -312,11 +312,19 @@ For the key list, `egress` asks the gateway `GET /api/governance/virtual-keys/qu
 | `resetsExpected` | `resets` is what to expect, not certain, see below. |
 | `partial` | The key has no budget for all its requests. This one is for a single provider or model, so the key may have spent more than `spent`. |
 
+`tokens` is the key's token limit, missing without one. It has the same fields, with `limit` and `spent` in tokens. The gateway counts the sum of input, cached input and output with reasoning, on all the routes above, streamed or not, also for models without a price.
+
+`noPrice` and `priceUnknown` are lists of `<gateway provider>/<model>` that money may not stop. They are only given with a `budget` that has a `limit` and without `tokens`. `noPrice`: models used since the budget's last start whose tokens cost $0; a price of 0 looks the same. `priceUnknown`: models in `use` of the company's own providers that were not used since. The gateway gives no price itself without its admin password, which `egress` does not have.
+
 `budgetError` is true, without a `budget`, when the gateway did not answer in time or refused the key (deleted, expired), or its answer was longer than 256 KB.
 
-- **Several budgets:** the gateway gives those of the whole key, of its providers and of single models. `budget` is the one of the whole key that is nearest to its limit. Only if there is none, it is the nearest of the others, and `partial` is true. A provider's budget can therefore be used up while `budget` is not.
+- **Several budgets or token limits:** the gateway gives those of the whole key, of its providers and of single models. `budget` is the one of the whole key that is nearest to its limit. Only if there is none, it is the nearest of the others, and `partial` is true. A provider's budget can therefore be used up while `budget` is not.
 - **Not given:** budgets of the team or customer the key belongs to, although they can stop it too.
 - **`resets`:** with "Align to calendar cycle" on, a budget starts again at midnight UTC on the first day of the month, week, quarter or year. Without it, which is the gateway's default, `1M` is **30 days counted from the budget's creation**. The gateway doesn't say which one applies, so `egress` tells by the budget's last start. If someone turns that setting **on or off** for an existing budget, `resets` can therefore be wrong until the budget's next start. For turned on, `resetsExpected` is true whenever that is possible, so also for each budget that never followed the calendar. For turned off, nothing marks it.
+- **A new token limit** is different: the gateway puts it on the calendar only at its first start there. Until the calendar's next period begins, `resets` is that day and `resetsExpected` is true, as nothing says whether the limit follows the calendar.
+- **The 31st:** with "Align to calendar cycle" on, Bifrost 2.10.0 does not enforce a token limit of `1M` once 30 days have passed since its last start, so not on the 31st. `spent` goes on counting, and the page says "Used up". Seen in a test with the clock put forward; `1w`, limits off the calendar, and budgets in money held.
+
+With `AGENTRUNTIME_EUR_PER_USD` set, `edge` multiplies the amounts with it when it shows them. This API stays in US dollars. `edge` does not start with a value that is not a number from 0.1 to 10.
 
 ## Commands
 

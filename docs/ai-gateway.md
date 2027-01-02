@@ -1,6 +1,6 @@
 # AI gateway
 
-**Goal:** each team has a monthly AI budget, you see what it costs, and teams can also use OpenAI, Gemini, Azure or your own AI server.
+**Goal:** each team has a monthly AI budget, in money, in tokens or both. You see what it costs, and teams can also use OpenAI, Gemini, Azure or your own AI server.
 
 **You need it only for that.** For one OpenCode or Anthropic key, [AI keys and models](ai-keys.md) is enough.
 
@@ -48,15 +48,34 @@ Go to **Models → Model Providers → Add New Provider**, then **Add Key** with
 1. Open it and choose **Edit Provider Config**.
 2. Open the tab **Passthrough**. On a normal screen it is hidden: click the number at the right end of the tabs.
 3. Set **Allowed routes** to **Custom**, add `POST` with `/v1/chat/completions`, and save.
-4. Set its prices under **Models → Pricing Overrides**. Without a price, no budget applies to it.
+4. Set its prices under **Models → Pricing Overrides**, or use a [token limit](#limit-money-tokens-or-both). Without a price, no budget in money stops it.
 
 ### Make a virtual key for each team
 
-Open <http://localhost:8090/workspace/governance/virtual-keys> and choose **Add Virtual Key**. Pick its providers and models, and a monthly budget.
+Open <http://localhost:8090/workspace/governance/virtual-keys> and choose **Add Virtual Key**. Pick its providers and models, and [its limits](#limit-money-tokens-or-both).
 
-Turn on **Align to calendar cycle** if the budget should start again on the first of the month (midnight UTC). Otherwise it starts again every 30 days, counted from its creation.
+Turn on **Align to calendar cycle** if the limits should start again on the first of the month (midnight UTC). Otherwise they start again every 30 days, counted from their creation.
 
 Copy the virtual key.
+
+### Limit money, tokens or both
+
+A virtual key can have a budget in money, a token limit, or both. What is used up first stops the key.
+
+| The team uses | Set |
+|---|---|
+| Only models with a price: Claude, GPT, Gemini | A budget in money |
+| A custom provider whose prices you don't know | A token limit |
+| Both, or very new models | Both |
+
+- **Money:** under **Budget Configuration**, in US dollars.
+- **Tokens:** under **Maximum Tokens**. Also choose the period beside it, such as monthly: at first it says **Hourly**.
+
+**How many tokens?** Divide the money you would allow by the model's price for input. For $200 and a model at about $1 for a million input tokens, set 200 million: `200000000`. Most tokens of an agent are input. Look at the use after a week and correct it.
+
+All tokens count the same: input, output, thinking, and also input that the provider reads from its cache and sells cheaper. Agents send the whole chat again with each step, so the number grows faster than you may expect.
+
+**On the 31st, a monthly token limit that follows the calendar does not stop anyone.** That is a mistake in Bifrost 2.10.0. If that day matters, choose weekly, or leave **Align to calendar cycle** off. Budgets in money are not affected.
 
 ## 3. Tell AgentRuntime
 
@@ -76,10 +95,21 @@ For `anthropic`, `openai` and `google`, Pi Roam shows **its whole list**. If som
 ## Budgets and costs
 
 - **Costs are estimates. The provider's bill is what counts.**
-- When a budget is used up, requests are refused until it starts again. The request that crosses the line still runs, and so do others already running.
-- To change a budget, use the gateway's page.
-- **A model without a price is not counted, so no budget applies to it.** That is the case for custom providers until you set prices, and for models newer than the price list.
+- When a budget or token limit is used up, requests are refused until it starts again. The request that crosses the line still runs, and so do others already running. Pi Roam shows the gateway's message: "Budget exceeded", or "token limit exceeded (442/400, resets every 1M)", where `1M` is one month. For tokens it tries again for some seconds first.
+- To change a budget, use the gateway's page. AgentRuntime only shows it, under **AI keys**: what is used, the limit, and when it starts again.
+- **A model without a price costs nothing in the gateway's numbers, so money never stops it. Only a token limit does.** That is the case for custom providers until you set prices, and for models newer than the price list.
+- The admin page warns about such models if the key has a budget in money and no token limit. It says "may have no price", because it only sees what a model has cost so far. For a custom provider it says so until the model was used once in the period. It also says so for a model with the price 0.
 - A program that streams Chat Completions through the gateway must send `"stream_options": {"include_usage": true}`. Otherwise it is refused, because its use could not be counted. Pi Roam always sends it.
+
+### Show euros
+
+The gateway counts in US dollars. To see euros on the admin page, put your own rate into `.env`, and run the [start command](reference.md#start-command) again:
+
+```bash
+AGENTRUNTIME_EUR_PER_USD=0.92   # one US dollar is 0.92 euros
+```
+
+Only the display changes: budgets stay in dollars on the gateway's page. AgentRuntime never looks up a rate, so correct yours from time to time.
 
 ### Where the prices come from
 

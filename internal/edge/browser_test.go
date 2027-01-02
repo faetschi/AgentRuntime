@@ -32,10 +32,14 @@ func (k *demoKeys) List(context.Context) (aikeys.Listing, error) {
 		"legal-team": {Name: "legal-team", Provider: aikeys.Gateway, Use: []string{"anthropic"}, Budget: &aikeys.Budget{Limit: 100, Spent: 62.4, Resets: "2027-02-01T00:00:00Z"}},
 		"marketing":  {Name: "marketing", Provider: aikeys.Anthropic},
 		"research":   {Name: "research", Provider: aikeys.Gateway, Use: []string{"anthropic", "openai"}, Budget: &aikeys.Budget{Limit: 200, Spent: 191.1, Resets: "2027-02-01T00:00:00Z", ResetsExpected: true, Partial: true}},
-		"sales":      {Name: "sales", Provider: aikeys.Gateway, Use: []string{"openai"}, Budget: &aikeys.Budget{Limit: 80, Spent: 80.12}},
-		"trial":      {Name: "trial", Provider: aikeys.Gateway, Use: []string{"google"}, Budget: &aikeys.Budget{}},
-		"unreached":  {Name: "unreached", Provider: aikeys.Gateway, Use: []string{"google"}, BudgetError: true},
-		"none":       {Name: "none"},
+		"office": {Name: "office", Provider: aikeys.Gateway, Use: []string{"anthropic", "office/local-model"}, NoPrice: []string{"office/local-model"},
+			Budget: &aikeys.Budget{Limit: 40, Spent: 3.1, Resets: "2027-02-01T00:00:00Z"}},
+		"team": {Name: "team", Provider: aikeys.Gateway, Use: []string{"anthropic", "office/local-model"},
+			Budget: &aikeys.Budget{Limit: 40, Spent: 12.4, Resets: "2027-02-01T00:00:00Z"}, Tokens: &aikeys.Budget{Limit: 5e6, Spent: 5123456, Resets: "2027-02-01T00:00:00Z", ResetsExpected: true}},
+		"sales":     {Name: "sales", Provider: aikeys.Gateway, Use: []string{"openai"}, Budget: &aikeys.Budget{Limit: 80, Spent: 80.12}},
+		"trial":     {Name: "trial", Provider: aikeys.Gateway, Use: []string{"google"}, Budget: &aikeys.Budget{}},
+		"unreached": {Name: "unreached", Provider: aikeys.Gateway, Use: []string{"google"}, BudgetError: true},
+		"none":      {Name: "none"},
 	}
 	for id, name := range k.uses {
 		if e := entries[name]; e != nil {
@@ -71,8 +75,8 @@ func TestInBrowser(t *testing.T) {
 		t.Skip("CHROME is not set")
 	}
 	v := setup(t, func(c *config) {
-		c.keyStore = &demoKeys{uses: map[string]string{"legal": "legal-team", "research": "research", "sales": "sales", "jo-berg": "none"},
-			names: []string{"legal-team", "marketing", "research", "sales", "trial", "unreached", "none"}}
+		c.keyStore = &demoKeys{uses: map[string]string{"legal": "legal-team", "research": "research", "sales": "sales", "jo-berg": "none", "finance": "team", "product": "office"},
+			names: []string{"legal-team", "marketing", "office", "research", "sales", "team", "trial", "unreached", "none"}}
 	})
 	v.boss()
 	v.must(v.db.RenameUser("ann", "Ann Admin"))

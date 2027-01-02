@@ -37,7 +37,8 @@ var partFuncs = template.FuncMap{
 	"ask":       func(action, title string) question { return question{Action: action, Title: title} },
 	"buttons":   func(icon, label, cancel string) buttons { return buttons{Icon: icon, Label: label, Cancel: cancel} },
 	"keyChoice": func(keys []aikeys.Entry, current string) keyChoice { return keyChoice{keys, current} },
-	"budget":    budgetOf,
+	"budgets":   budgetsOf,
+	"rate":      rate,
 	"ago":       agoMoment,
 	"lasting":   lasting,
 	"clock":     clock,
@@ -246,7 +247,7 @@ const uiParts = `
 {{define "sign"}}<span class="sign" role="status"></span>{{end}}
 {{define "bar"}}<svg class="bar{{if .Over}} over{{else if .Near}} near{{end}}" aria-hidden="true"><rect width="{{.Percent}}%" height="100%"/></svg>{{end}}
 {{define "meter"}}<div class="meter"><p><span>{{.Label}}</span><span class="num"><strong>{{.Of.Text}}</strong>{{with .Limit}} of {{.}}{{end}}</span></p>{{if .Limit}}{{template "bar" .Of}}{{end}}</div>{{end}}
-{{define "budget"}}<div class="meter">{{if .Unknown}}<p class="hint">Not known right now</p>{{else if not .Limit}}<p class="hint">No budget</p>{{else}}<p><span class="num"><strong>{{.Spent}}</strong> of {{.Limit}}</span>{{if .Share.Over}}{{template "lamp" (lamp "failed" .Word)}}{{else if .Share.Near}}{{template "lamp" (lamp "warn" .Word)}}{{end}}</p>{{template "bar" .Share}}{{if .Resets}}<small>Starts again{{if .Expected}}, expected{{end}} on {{template "time" (day .Resets)}}</small>{{end}}{{if .Partial}}<small>For some of its models only</small>{{end}}{{end}}</div>{{end}}
+{{define "budget"}}<div class="meter">{{if .Unknown}}<p class="hint">Not known right now</p>{{else if not .Limit}}<p class="hint">No budget</p>{{else}}<p><span class="num"><strong>{{.Spent}}</strong> of {{.Limit}}</span>{{if .Share.Over}}{{template "lamp" (lamp "failed" .Word)}}{{else if .Share.Near}}{{template "lamp" (lamp "warn" .Word)}}{{end}}</p>{{template "bar" .Share}}{{if .Resets}}<small>Starts again{{if .Expected}}, expected{{end}} on {{template "time" (day .Resets)}}</small>{{end}}{{if .Partial}}<small>For some of its models only</small>{{end}}{{with .Note}}<small class="warn">{{icon "triangle-alert"}}{{.}}</small>{{end}}{{end}}</div>{{end}}
 
 {{define "done"}}{{with .}}<p class="done{{if lt (len .) 60}} short{{end}}" role="status">{{icon "check"}}<span>{{.}}</span></p>{{end}}{{end}}
 {{define "err"}}{{with .}}<p class="error" role="alert">{{icon "circle-alert"}}<span>{{.}}</span></p>{{end}}{{end}}

@@ -184,6 +184,7 @@ func (a *admin) page(status int, name string, d data) {
 	d["Done"] = done[a.r.URL.Query().Get("done")]
 	d["F"] = a.r.PostForm // what was typed; templates never put a password back
 	d["Me"] = a.me
+	d["Euros"] = a.euros
 	section, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a.r.URL.Path, "/admin"), "/"), "/")
 	d["Section"] = section
 	// The pages that show what goes on, so the script keeps them up to date.

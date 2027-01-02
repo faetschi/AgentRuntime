@@ -77,7 +77,7 @@ func TestUI(t *testing.T) {
 		"Warnings": []string{"Nobody else can open it."}, "Busy": true, "Jobs": jobs, "Failed": jobs[:1],
 		"Lamps": []string{"running", "enabled", "warn", "failed", "busy", "ok", "stopped", "disabled", "unknown"},
 		"Bar":   size{Text: "4.0 GB", Percent: 40}, "Near": size{Text: "9.4 GB", Percent: 94}, "Full": size{Text: "11.0 GB", Percent: 100, Over: true},
-		"Budgets": []budget{{Unknown: true}, {}, {Limit: "$100", Spent: "$62.40", Share: size{Percent: 62}, Resets: "2027-02-01T00:00:00Z", Partial: true}, {Limit: "$80", Spent: "$79", Share: size{Percent: 98}}, {Limit: "$80", Spent: "$81", Share: size{Percent: 100, Over: true}}},
+		"Budgets": []budget{{Unknown: true}, {}, {Limit: "$100", Spent: "$62.40", Share: size{Percent: 62}, Resets: "2027-02-01T00:00:00Z", Partial: true}, {Limit: "$80", Spent: "$79", Share: size{Percent: 98}}, {Limit: "$80", Spent: "$81", Share: size{Percent: 100, Over: true}, Note: "azure/gpt-x may have no price."}, {Limit: "5 million tokens", Spent: "1.2 million", Share: size{Percent: 24}}},
 		"What":    []piece{{Text: "A link", Href: "#"}, {Text: " and "}, {Text: "AgentRuntime", Tag: "system"}}, "Keys": []aikeys.Entry{{Name: "team", Provider: "anthropic"}}}
 	for file, name := range map[string]string{"sample.html": "sample", "gate.html": "sample-gate"} {
 		var b strings.Builder

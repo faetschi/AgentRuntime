@@ -450,7 +450,7 @@ try {
 	})`;
 	const pages = { overview: "", people: "/people", "people-none": "/people?q=zzz", "person-new": "/new-person", person: "/people/tom", "person-self": "/people/ann", "person-disabled": "/people/kim", "person-disable": "/people/tom/disable",
 		"person-delete": "/people/tom/delete", instances: "/instances", "instance-new": "/new-instance", instance: "/instances/legal", "instance-silent": "/instances/support", "instance-stopped": "/instances/sales", "instance-empty": "/instances/old",
-		"instance-stop": "/instances/legal/stop", "instance-backup": "/instances/legal/backup", "instance-remove": "/instances/legal/members/mia/remove", "instance-delete": "/instances/legal/delete", keys: "/keys", key: "/keys/legal-team", "key-plain": "/keys/marketing",
+		"instance-stop": "/instances/legal/stop", "instance-backup": "/instances/legal/backup", "instance-remove": "/instances/legal/members/mia/remove", "instance-delete": "/instances/legal/delete", keys: "/keys", key: "/keys/legal-team", "key-plain": "/keys/marketing", "key-tokens": "/keys/team", "key-no-price": "/keys/office", "instance-tokens": "/instances/finance",
 		"key-new": "/new-key", "key-replace": "/keys/legal-team/replace", "key-delete": "/keys/legal-team/delete", audit: "/audit", help: "/help" };
 	await open("/admin/instances"); // starts measuring the disks
 	await sleep(500);
@@ -505,7 +505,7 @@ try {
 	await fill(".rename textarea", "W".repeat(80));
 	await enter();
 	await until("Saved", `${q(".rename .sign")}.textContent === "Saved"`);
-	for (const width of [320, 390, 768, 1024, 1440]) for (const path of ["", "/instances", "/instances/legal", "/instances/legal/stop", "/keys", "/keys/legal-team", "/people", "/people/mia", "/audit"]) {
+	for (const width of [320, 390, 768, 1024, 1440]) for (const path of ["", "/instances", "/instances/legal", "/instances/legal/stop", "/keys", "/keys/legal-team", "/keys/team", "/keys/office", "/people", "/people/mia", "/audit"]) {
 		await page("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
 		await open("/admin" + path);
 		const wide = (await js(look + "(false)")).filter(w => w.startsWith("scrolls"));

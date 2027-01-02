@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func testGateway(t *testing.T, ada *person) {
 		gatewayAPI(t, "POST", "/api/providers", `{"provider":"`+name+`","network_config":{"base_url":"https://fakeai:8000`+path+`","allow_private_network":true},"proxy_config":{"type":"environment"}`+custom+`}`)
 		gatewayAPI(t, "POST", "/api/providers/"+name+"/keys", `{"name":"e2e-`+name+`","value":"real-provider-key","models":["*"],"weight":1}`)
 	}
-	virtualKey := func(name, dollars string) string {
+	virtualKey := func(name, limits string) string {
 		var configs []string
 		for _, p := range []string{"anthropic", "openai", "gemini", "office"} {
 			configs = append(configs, `{"provider":"`+p+`","allowed_models":["*"],"key_ids":["*"],"weight":1}`)
@@ -60,7 +61,7 @@ func testGateway(t *testing.T, ada *person) {
 			Key struct{ Value string } `json:"virtual_key"`
 		}
 		answer := gatewayAPI(t, "POST", "/api/governance/virtual-keys", `{"name":"`+name+`","is_active":true,"calendar_aligned":true,`+
-			`"budgets":[{"max_limit":`+dollars+`,"reset_duration":"1M"}],"provider_configs":[`+strings.Join(configs, ",")+`]}`)
+			limits+`,"provider_configs":[`+strings.Join(configs, ",")+`]}`)
 		if err := json.Unmarshal([]byte(answer), &out); err != nil || !strings.HasPrefix(out.Key.Value, "sk-bf-") {
 			t.Fatalf("no virtual key: %v", err)
 		}
@@ -75,7 +76,8 @@ func testGateway(t *testing.T, ada *person) {
 	add := func(name, value string) {
 		key(value+"\n", "add", name, "--gateway", "--use", "anthropic", "--use", "openai", "--use", "google", "--use", "office/local-model")
 	}
-	team, poor := virtualKey("team", "100"), virtualKey("poor", "0.0005")
+	dollars := func(limit string) string { return `"budgets":[{"max_limit":` + limit + `,"reset_duration":"1M"}]` }
+	team, poor := virtualKey("team", dollars("100")), virtualKey("poor", dollars("0.0005"))
 	add("team-gateway", team)
 	add("poor-gateway", poor)
 	key("", "assign", "it", "team-gateway")
@@ -151,7 +153,11 @@ func testGateway(t *testing.T, ada *person) {
 			t.Fatal(err)
 		}
 		budgets := map[string]aikeys.Budget{}
+		var noPrice []string
 		for _, k := range list.Keys {
+			if k.Name == "team-gateway" {
+				noPrice = k.NoPrice
+			}
 			if k.Budget != nil {
 				budgets[k.Name] = *k.Budget
 			}
@@ -159,7 +165,8 @@ func testGateway(t *testing.T, ada *person) {
 		used, poor := budgets["team-gateway"], budgets["poor-gateway"]
 		now := time.Now().UTC()
 		next := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
-		return used.Limit == 100 && used.Spent > 0 && used.Spent < 1 && used.Period == "1M" && used.Resets == next && poor.Limit == 0.0005 && poor.Spent == 0
+		return used.Limit == 100 && used.Spent > 0 && used.Spent < 1 && used.Period == "1M" && used.Resets == next && poor.Limit == 0.0005 && poor.Spent == 0 &&
+			slices.Equal(noPrice, []string{"office/local-model"})
 	})
 	if out, _ := docker("", "exec", "agentruntime-gateway", "sh", "-c", "grep -l -a -F 'Run the check command' /app/data/*"); out != "" {
 		t.Error("a prompt is stored:", out)
@@ -171,5 +178,18 @@ func testGateway(t *testing.T, ada *person) {
 	if out, err := turn("Anthropic", "claude-sonnet-4-6", "hello-from-it"); err == nil || !strings.Contains(out, "Budget exceeded") {
 		t.Errorf("a reached budget: %v %s", err, out)
 	}
+	// A model without a price never reaches a budget in money. The token limit stops it, and the admin sees why.
+	add("token-gateway", virtualKey("token", dollars("100")+`,"rate_limit":{"token_max_limit":400,"token_reset_duration":"1M"}`))
+	key("", "assign", "it", "token-gateway")
+	if out, err := turn("gw-office", "local-model", "hello-from-it"); err == nil || !strings.Contains(out, "token limit exceeded (442/400") {
+		t.Errorf("a reached token limit: %v %s", err, out)
+	}
+	boss := newPerson(t)
+	boss.login("root", pass)
+	eventually(t, 60*time.Second, "the key's page says that the tokens are used up, not the money", func() bool {
+		_, body := boss.do("GET", origin(domain)+"/admin/keys/token-gateway", "", "", "")
+		return strings.Contains(body, "<strong>$0</strong> of $100") && strings.Contains(body, "<strong>442</strong> of 400 tokens") && strings.Contains(body, "Used up") &&
+			!strings.Contains(body, "may have no price")
+	})
 	key("", "assign", "it", "default")
 }

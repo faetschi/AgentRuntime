@@ -2,7 +2,10 @@ package edge
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -113,7 +116,7 @@ func (e *edge) healths(ctx context.Context) (map[string]managerapi.Health, error
 	return all, nil
 }
 
-// budget is what a key of the AI gateway has spent, in words.
+// budget is what a key of the AI gateway has used of its budget or of its token limit, in words.
 type budget struct {
 	Unknown  bool   // the gateway did not answer
 	Limit    string // "" when there is none, and then the gateway does not say what was spent
@@ -122,6 +125,8 @@ type budget struct {
 	Resets   string // RFC 3339, "" when not known
 	Expected bool   // Resets may turn out wrong
 	Partial  bool   // it covers only some of the key's models
+	Note     string // what it may not stop
+	Rate     string // how dollars became euros, if they did
 }
 
 func (b budget) Word() string {
@@ -134,28 +139,82 @@ func (b budget) Word() string {
 	return ""
 }
 
-func usd(amount float64) string {
-	if amount > 0 && amount < 0.005 {
-		return "less than $0.01"
+func money(dollars, euros float64) string {
+	sign, amount := "$", dollars
+	if euros > 0 {
+		sign, amount = "€", dollars*euros
 	}
-	return "$" + strings.TrimSuffix(strconv.FormatFloat(amount, 'f', 2, 64), ".00")
+	if amount > 0 && amount < 0.005 {
+		return "less than " + sign + "0.01"
+	}
+	return sign + strings.TrimSuffix(strconv.FormatFloat(amount, 'f', 2, 64), ".00")
 }
 
-// budgetOf is nil for a key that has none to know: only the gateway counts.
-func budgetOf(k aikeys.Entry) *budget {
+// tokens never rounds up, so that nothing looks used up before it is.
+func tokens(n float64) string {
+	if n >= 1e6 {
+		return strconv.FormatFloat(math.Floor(n/1e4)/100, 'f', -1, 64) + " million"
+	}
+	s := strconv.Itoa(int(n))
+	if len(s) > 3 {
+		s = s[:len(s)-3] + "," + s[len(s)-3:]
+	}
+	return s
+}
+
+// rate says how dollars become euros, or nothing if they don't.
+func rate(euros float64) string {
+	if euros == 0 {
+		return ""
+	}
+	return "$1 = €" + strconv.FormatFloat(euros, 'f', -1, 64)
+}
+
+// budgetsOf are the budget and the token limit of a key, one that says there is neither, or none for a key that has none
+// to know: only the gateway counts. euros is how many of them a dollar is, or 0 to show dollars.
+func budgetsOf(k aikeys.Entry, euros float64) (all []budget) {
 	if k.BudgetError {
-		return &budget{Unknown: true}
+		return []budget{{Unknown: true}}
 	}
 	if k.Budget == nil {
 		return nil
 	}
-	if k.Budget.Limit <= 0 {
-		return &budget{}
+	of := func(from aikeys.Budget, spent, limit string) *budget {
+		b := budget{Limit: limit, Spent: spent, Partial: from.Partial}
+		b.Share = size{Percent: int(min(from.Spent/from.Limit, 1) * 100), Over: from.Spent >= from.Limit}
+		if _, err := time.Parse(time.RFC3339, from.Resets); err == nil {
+			b.Resets, b.Expected = from.Resets, from.ResetsExpected
+		}
+		all = append(all, b)
+		return &all[len(all)-1]
 	}
-	b := &budget{Limit: usd(k.Budget.Limit), Spent: usd(k.Budget.Spent), Partial: k.Budget.Partial}
-	b.Share = size{Percent: int(min(k.Budget.Spent/k.Budget.Limit, 1) * 100), Over: k.Budget.Spent >= k.Budget.Limit}
-	if _, err := time.Parse(time.RFC3339, k.Budget.Resets); err == nil {
-		b.Resets, b.Expected = k.Budget.Resets, k.Budget.ResetsExpected
+	if m := *k.Budget; m.Limit > 0 {
+		b := of(m, money(m.Spent, euros), money(m.Limit, euros))
+		b.Rate = rate(euros)
+		if models := slices.Concat(k.NoPrice, k.PriceUnknown); len(models) == 1 {
+			b.Note = models[0] + " may have no price. Then only a token limit stops it, not money."
+		} else if len(models) > 1 {
+			b.Note = fmt.Sprintf("%s and %d more may have no price. Then only a token limit stops them, not money.", models[0], len(models)-1)
+		}
 	}
-	return b
+	if t := k.Tokens; t != nil && t.Limit > 0 {
+		of(*t, tokens(t.Spent), tokens(t.Limit)+" tokens")
+	}
+	if all == nil {
+		all = []budget{{}}
+	}
+	return all
+}
+
+// inLine is a key's budgets for a list of links.
+func inLine(all []budget) string {
+	var parts []string
+	for _, b := range all {
+		text := b.Spent + " of " + b.Limit
+		if b.Resets != "" {
+			text += map[bool]string{false: " until ", true: " until about "}[b.Expected] + day(b.Resets).Text
+		}
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, ", ")
 }

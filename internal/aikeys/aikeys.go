@@ -302,6 +302,12 @@ type Entry struct {
 	// Budget is nil for a key that is not the gateway's, and when the gateway did not answer.
 	Budget      *Budget `json:"budget,omitempty"`
 	BudgetError bool    `json:"budgetError,omitempty"` // the gateway did not answer
+	// Tokens is the key's token limit, counted in tokens, and nil without one.
+	Tokens *Budget `json:"tokens,omitempty"`
+	// What the budget may not stop, as <gateway provider>/<model>, if no token limit does: models whose tokens have cost
+	// nothing so far, and those of the company's own providers that nobody has used since the budget started.
+	NoPrice      []string `json:"noPrice,omitempty"`
+	PriceUnknown []string `json:"priceUnknown,omitempty"`
 }
 
 // Budget is what a gateway key may spend and has spent, in US dollars. The gateway estimates it.

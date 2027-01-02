@@ -29,7 +29,7 @@ One word for each thing. The guides use these words, and no others for the same 
 | **Service** | One of AgentRuntime's own containers: Caddy, edge, manager, egress, and the AI gateway if you use it. |
 | **Start command** | The [command](reference.md#start-command) that builds and starts AgentRuntime. |
 | **Team instance** | An instance with several members. They share everything in it. |
-| **Token** | What an instance has in place of the AI key. It works only at egress. |
+| **Token** | What an instance has in place of the AI key. It works only at egress. In a token limit: a piece of text, which AI providers count and charge for. |
 | **User** | The normal role of a member in an instance. |
-| **Virtual key** | A key that the AI gateway gives out, with allowed models and a budget. |
+| **Virtual key** | A key that the AI gateway gives out, with allowed models and a budget in money, in tokens or both. |
 | **Volume** | Storage that Docker keeps outside a container, so it survives a restart. |
