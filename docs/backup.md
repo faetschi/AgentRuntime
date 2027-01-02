@@ -62,11 +62,20 @@ A name that ends in `.tmp` is not a finished backup.
 
 ### How long backups are kept
 
-14 days. An old one is deleted only if a newer one of the same thing can be read to its end. So the last good one always stays, also that of a deleted instance. Delete it by hand when nobody needs it.
+| Where | What stays |
+|---|---|
+| The backup folder | Everything of the last 14 days. An old one is deleted only if a newer one of the same thing can be read to its end. |
+| The Docker volume `agentruntime-backups` | The 2 newest good backups of each instance, for a quick restore. The script deletes an older one only after it has read the same file in the folder and found no difference. |
 
-**Plan the disk space.** Backups of instances are kept twice, in the folder and in the Docker volume `agentruntime-backups`. So 10 people with 2 GB each, in files that hardly compress, need about 560 GB for 14 nights (calculated).
+**Backups that people make on the admin page count too.** They are in the same volume. The next nightly run copies them to the folder, where they are deleted after 14 days like all others. To keep one longer, [copy it out](#save-one-instance-by-hand).
 
-**A new instance with the ID of a deleted one counts as the same one.** After 14 days its backups replace the old ones. Copy those away first if you need them.
+The last backups of a deleted instance stay in both places, at most 2. Delete them by hand when nobody needs them.
+
+Without the script, for example on a PC with Docker Desktop, nothing is ever deleted.
+
+**Plan the disk space.** 10 people with 2 GB each, in files that hardly compress, need about 340 GB (calculated): 300 GB in the folder, where up to 15 nights are there after a run, and 40 GB in Docker. Add 40 GB, because each run saves first and deletes afterwards.
+
+**A new instance with the ID of a deleted one counts as the same one.** Its backups replace the old ones after 14 days, or from the second night on if the old ones are older than that. Copy those away first if you need them.
 
 ### Change the folder or the number of days
 
@@ -76,7 +85,7 @@ Put them before `sh` in the cron line:
 BACKUP_DIR=/mnt/other-disk/agentruntime BACKUP_DAYS=30 sh deploy/backup.sh
 ```
 
-The folder must be for these backups only. Make it yourself, inside the mounted disk and not the mount point itself. The script fails if it is missing, so it notices when the disk is not mounted.
+The folder must be for these backups only. Make it yourself, inside the mounted disk and not the mount point itself. The script fails if it is missing, so it notices when the disk is not mounted. A new folder gets only 3 backups of each instance, the 2 that Docker has and the one this run makes: copy the files of the old folder into it too. The same holds for a second cron line with a folder of its own: if it runs once a week, that folder gets 3 backups of each instance a week, and not 7.
 
 ## Save one instance by hand
 
@@ -107,7 +116,16 @@ docker run --rm -v agentruntime-backups:/b -v "${PWD}:/in" alpine cp /in/<file> 
 ar instance restore it <file>
 ```
 
-The file must be in the volume `agentruntime-backups`. The instance is stopped afterwards: open it and check.
+The file must be in the Docker volume `agentruntime-backups`. The nightly script leaves only the 2 newest there. **For an older one,** find its name in the backup folder and copy it back first. If your backups are in another folder, put it in place of `/var/backups/agentruntime`:
+
+```bash
+sudo ls /var/backups/agentruntime
+docker run --rm -v agentruntime-backups:/b -v /var/backups/agentruntime:/in:ro alpine cp /in/<file> /b/
+```
+
+Restore it on the same day: the next nightly run deletes it from the volume again. The one in the folder stays.
+
+The instance is stopped afterwards: open it and check.
 
 A restore that fails or is cut off changes nothing. It needs free space for a second copy of the instance, and the files must fit its [disk limit](disk.md).
 
@@ -171,6 +189,8 @@ done
 docker compose -f deploy/docker-compose.yml --env-file .env up -d --wait
 ```
 
+Until the first nightly backup, the new server has all backups of instances twice: in the folder and in Docker.
+
 It takes the newest backup of each thing and shows its name, which has the date. Nobody can log in before the end, and the end comes only if everything was restored. You can run it again.
 
 - **It names a backup with a time in the future:** check the clock, then [rename that file](#the-servers-clock-was-wrong).
@@ -198,6 +218,8 @@ From a version until 2026-12? Read [this](#versions-until-2026-12) first.
    ```bash
    sudo sh deploy/backup.sh
    ```
+
+   From a version until 2027-01-02, this first run also deletes the older backups of instances inside Docker, [all but the 2 newest](#how-long-backups-are-kept). Those in the folder stay. It compares each one first, so it takes longer.
 
 3. Start the new version. Caddy and the AI gateway don't notice changed settings files, so restart them. With [images from a registry](company-network.md#images-from-a-registry), set the new version in `.env` and use the commands there in place of the first one.
 
@@ -247,6 +269,7 @@ Pi Roam can't read data of a newer version. So going back means restoring the ba
 | `there is no folder …, or its disk is not mounted` | Mount the disk, or make the folder |
 | An instance's name | `docker logs agentruntime-manager` says why. If it has folders so deep in each other that a path is longer than 4,093 bytes, the message shows where: delete or move them in the instance. |
 | `the copies of the instances`, or `the database …`, and the log says `too little room` | See [below](#too-little-room-for-the-backups) |
+| `the copies of the instances`, and the log says `stays in Docker` | See [below](#a-backup-stays-in-docker) |
 | `check the server's clock first` | See [below](#the-servers-clock-was-wrong) |
 
 **If everything was killed during a backup** and the login page hangs: `docker unpause agentruntime-edge agentruntime-gateway`. A reboot does it too.
@@ -266,6 +289,28 @@ Don't delete the newest backups. Do one of these:
 - **Use a larger disk,** with [another folder](#change-the-folder-or-the-number-of-days).
 
 If the script can't save an instance and the `manager` log says `nearly out of disk space`, less than 10% (at most 10 GB) of Docker's disk is free. [Make room there](disk.md#make-room-on-the-server).
+
+### A backup stays in Docker
+
+The log names an old backup that should leave Docker. The script found no good and identical copy in the backup folder, so it deleted nothing. If the log also says `too little room`, [solve that first](#too-little-room-for-the-backups). If it says `I/O error` or `No space left on device`, a disk fails or is full, most likely the one with the backup folder: use [another one](#change-the-folder-or-the-number-of-days). Otherwise check both files. If your backups are in another folder, put it in place of `/var/backups/agentruntime`:
+
+```bash
+docker run --rm -v agentruntime-backups:/b -v /var/backups/agentruntime:/in:ro alpine \
+  sh -c 'for f in "/b/$1" "/in/$1"; do gzip -t "$f" && echo "good: $f" || echo "DAMAGED OR MISSING: $f"; done' sh <file>
+```
+
+`/b` is Docker, `/in` is the folder.
+
+| It says | Do |
+|---|---|
+| Only the one in `/b` is good | Delete the one in the folder: `sudo rm /var/backups/agentruntime/<file>`. The next run copies the good one there again. If it is missing, the log says why it was not copied. |
+| Only the one in `/in` is good | Delete the damaged one from Docker with the command below |
+| Both are good | They differ. Move the one in the folder to another place. The next run copies the one from Docker. |
+| Neither is good | It can't be restored, but 2 newer good ones are in Docker. Delete what is there, in both places. |
+
+```bash
+docker run --rm -v agentruntime-backups:/b alpine rm /b/<file>
+```
 
 ### The server's clock was wrong
 

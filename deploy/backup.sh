@@ -45,7 +45,8 @@ set -o pipefail
 # stops at files with holes, which GNU tar in the manager packs in its own way.
 head -c 1024 /dev/zero >/tmp/end
 good() { gzip -dc "$1" 2>/dev/null | tail -c 1024 | cmp -s - /tmp/end; }
-finish() { good "$1.tmp" && sync && mv "$1.tmp" "$1" && sync; }
+# Only "sync <file>" says that the disk failed to write it. Reading it again can still find it good, in memory.
+finish() { good "$1.tmp" && sync "$1.tmp" && mv "$1.tmp" "$1" && sync; }
 # How many bytes may still be written to the folder. A tenth of its disk, at most 10 GB, stays free, as in the manager
 # (BackupLevel in internal/managerapi), because at half of that no instance starts. A disk that does not tell its size
 # has room. The columns are counted from the right: the name of a network share can have spaces.
@@ -106,6 +107,8 @@ for id in $(echo "$list" | awk 'NR > 1 { print $1 }'); do
 		lost "instance $id"
 	fi
 done
+# Then the folder keeps its nights, and the volume the 2 newest good ones of each instance. One leaves the volume only when
+# the same file was just read to its end in the folder. Without that proof it stays, and the run fails.
 # A file from the future, made while the clock was wrong, would be the newest for ever: it is named, and never counts as newer.
 future=$(inside -v "$volume:/from" --entrypoint sh "$image" -c "$lib"'
 full=
@@ -117,18 +120,40 @@ for f in /from/*.tar.gz; do
 done
 future() { t=${1##*-}; [ "${t%.tar.gz}" \> "$now" ]; }
 for d in /to /from; do
-	now=$(date -u +%Y%m%dT%H%M%S.999Z) # again for each: reading the first can take long, and people save by hand meanwhile
+	now=$(date -u +%Y%m%dT%H%M%S.999Z) # again for each: people save by hand meanwhile
 	for f in "$d"/*-????????T??????.???Z.tar.gz; do
 		if [ -e "$f" ] && future "$f"; then echo "${f##*/}"; fi
 	done
-	for f in $(find "$d" -maxdepth 1 -name "*-????????T??????.???Z.tar.gz" -mtime "+$1"); do
-		for newer in $(ls -r "${f%-*}"-????????T??????.???Z.tar.gz); do
-			[ "$newer" != "$f" ] || break
-			if ! future "$newer" && good "$newer"; then rm -f "$f"; break; fi
-		done
+done
+# Is the folder the volume itself? Then each file is there only once.
+two=
+touch /to/same.tmp && [ ! -e /from/same.tmp ] && two=1
+rm -f /to/same.tmp
+# The disk says only once that it failed to write a file. So that copy goes, or the next run would take it for a good one.
+# It has no name meanwhile, so a run killed in between leaves only a .tmp, which the next one deletes.
+written() { mv "$1" "$1.tmp" && { sync "$1.tmp" && mv "$1.tmp" "$1" || { rm -f "$1.tmp"; false; }; }; }
+unproven=
+[ -z "$two" ] || for id in $(ls /from | sed -n "s/-[0-9]*T[0-9.]*Z[.]tar[.]gz\$//p" | sort | uniq -c | awk "\$1 > 2 { print \$2 }"); do
+	newer=0
+	for f in $(ls -r "/from/$id"-????????T??????.???Z.tar.gz); do
+		if [ $newer -lt 2 ]; then
+			if ! future "$f" && good "$f"; then newer=$((newer + 1)); fi
+		elif good "/to/${f##*/}" && cmp -s "$f" "/to/${f##*/}" && written "/to/${f##*/}" && sync; then
+			rm -f "$f"
+		else
+			echo "stays in Docker, as there is no good and identical copy in the folder: ${f##*/}" >&2
+			unproven=1
+		fi
 	done
 done
-[ -z "$full" ]' sh "$days") || lost "the copies of the instances"
+for f in $(find /to -maxdepth 1 -name "*-????????T??????.???Z.tar.gz" -mtime "+$1"); do
+	[ -z "$two" ] || [ ! -e "/from/${f##*/}" ] || continue # the next run would copy it again
+	for newer in $(ls -r "${f%-*}"-????????T??????.???Z.tar.gz); do
+		[ "$newer" != "$f" ] || break
+		if ! future "$newer" && good "$newer"; then rm -f "$f"; break; fi
+	done
+done
+[ -z "$full$unproven" ]' sh "$days") || lost "the copies of the instances"
 [ -z "$future" ] || lost "check the server's clock first (date). If it is right, these have a time in the future, give them the right one in $to and in the volume $volume: $(echo "$future" | sort -u | tr '\n' ' ')"
 for file in $files; do
 	[ -f "$to/$file" ] || lost "the copy of $file"

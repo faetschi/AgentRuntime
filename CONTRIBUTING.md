@@ -82,4 +82,4 @@ curl -fsSL https://codeload.github.com/tanishqkancharla/pi-roam-maui/tar.gz/<com
 
 ## Security problems
 
-Don't write the details into a public issue. There is no private form yet: open an [issue](https://github.com/faetschi/AgentRuntime/issues) that only says you found a security problem, and ask for a private contact.
+Don't write about them in a public issue. Use the [private form](https://github.com/faetschi/AgentRuntime/security/advisories/new).
