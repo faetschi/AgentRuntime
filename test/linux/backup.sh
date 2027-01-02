@@ -11,6 +11,7 @@ edge_ok() { # not its health: Docker asks for that again only half a minute afte
 	[ "$(docker inspect -f '{{.State.Status}}' agentruntime-edge)" = running ] && web -f -m 10 -o /dev/null "https://$DOMAIN/"
 }
 all_good() { for f in "$to"/*.tar.gz; do gzip -t "$f" || return 1; done; }
+in_docker() { ls "$(docker volume inspect -f '{{.Mountpoint}}' other-backups)" | grep -c "^it-[0-9TZ.]*[.]tar[.]gz$"; } # how many of "it"
 newest() { ls "$to" | grep "^$1-[0-9TZ.]*[.]tar[.]gz$" | tail -n 1; }
 gateway() { curl -sf -u "admin:gateway-test-password" -H 'Content-Type: application/json' "http://127.0.0.1:8090/api/governance/virtual-keys" "$@"; }
 # what must be the same on the new server
@@ -71,6 +72,7 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 	echo "--- weeks of failed backups"
 	for d in "$to" "$volume"; do
 		good=$(ls "$d"/it-*.tar.gz | tail -n 1)
+		cp "$good" "$d/it-20191231T000000.000Z.tar.gz"
 		cp "$good" "$d/it-20200101T000000.000Z.tar.gz"
 		cp "$good" "$d/it-20200102T000000.000Z.tar.gz"
 		head -c 1000000 "$good" >"$d/it-20200103T000000.000Z.tar.gz" # cut off
@@ -91,24 +93,67 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 	check "healthy again" wait_until 90 healthy
 	check "the admin overview names the failed backup" sh -c '. /src/test/linux/lib.sh; login alice /root/alice.jar && web -b /root/alice.jar "https://$DOMAIN/admin" | grep -q "actions* failed"'
 	for d in "$to" "$volume"; do
-		check "the last good one is kept in $d" test -f "$d/it-20200102T000000.000Z.tar.gz"
-		check "an older one with a newer good one is deleted" test ! -e "$d/it-20200101T000000.000Z.tar.gz"
+		check "the 2 last good ones are kept in $d" sh -c "ls $d/it-20200101* $d/it-20200102*"
+		check "an older one is deleted" test ! -e "$d/it-20191231T000000.000Z.tar.gz"
 	done
 	refute "exit code 0 with a backup from the future" run
 	rm "${to:?}/it-20990101T000000.000Z.tar.gz" "${volume:?}/it-20990101T000000.000Z.tar.gz"
+	refute "exit code 0 with old damaged ones" run
+	check "the last line says it" last 'FAILED.*copies of the instances'
+	check "the log names them" grep -q 'stays in Docker.*it-20200105' /root/backup.log
+	check "they stay" sh -c "ls $volume/it-20200103* $volume/it-20200104* $volume/it-20200105*"
+	rm "$to"/it-2020010[345]* "$volume"/it-2020010[345]*
 	check "exit code 0 again" run
 	for d in "$to" "$volume"; do
-		check "with a new good one, the old and the damaged ones are deleted" sh -c "! ls $d/it-2020*"
+		check "with 2 new good ones, the old ones are deleted" sh -c "! ls $d/it-2020*"
 		check "the last ones of deleted instances are kept" sh -c "ls $d/gone-2020* $d/it-2-2020*"
 	done
 	rm "$to"/it-2-2020* "$volume"/it-2-2020*
 	refute "a failed backup on the overview now" sh -c '. /src/test/linux/lib.sh; web -b /root/alice.jar "https://$DOMAIN/admin" | grep "actions* failed"'
+
+	echo "--- Docker keeps the 2 newest, the folder all"
+	good=$to/$(newest it)
+	for n in 1 2 3 4; do cp "$good" "$volume/it-2021010${n}T000000.000Z.tar.gz"; done
+	head -c 1000000 "$good" >"$volume/it-20210105T000000.000Z.tar.gz"
+	cp "$good" "$to/it-20210101T000000.000Z.tar.gz"
+	head -c 1000000 "$good" >"$to/it-20210103T000000.000Z.tar.gz"
+	cp "$to/$(newest alice)" "$to/it-20210104T000000.000Z.tar.gz"
+	refute "exit code 0 with copies that are not the same" run
+	check "the last line says it" last 'FAILED.*copies of the instances'
+	check "one that is the same in the folder leaves Docker" test ! -e "$volume/it-20210101T000000.000Z.tar.gz"
+	check "also one that was copied just now" test ! -e "$volume/it-20210102T000000.000Z.tar.gz"
+	check "one with a damaged copy stays" test -f "$volume/it-20210103T000000.000Z.tar.gz"
+	check "one with a different copy stays" test -f "$volume/it-20210104T000000.000Z.tar.gz"
+	check "a damaged one without a copy stays" test -f "$volume/it-20210105T000000.000Z.tar.gz"
+	check "the log names these 3" [ "$(grep -c 'stays in Docker.*it-2021010[345]' /root/backup.log)" = 3 ]
+	rm "$to"/it-2021010[34]* "$volume"/it-20210105*
+	check "without the bad copies it says OK" run
+	check "Docker has the 2 newest" [ "$(in_docker)" = 2 ]
+	check "they are the newest" test -f "$volume/$(newest it)"
+	check "the folder has all" sh -c "cd $to && ls it-20210101* it-20210102* it-20210103* it-20210104* && sha256sum it-2021* | awk '{ print \$1 }' | uniq | wc -l | grep -qx 1"
+
+	echo "--- an old one from the folder"
+	touch "$(files_of it)/made-later"
+	old=it-20210101T000000.000Z.tar.gz
+	refute "a restore of one that is only in the folder" ar instance restore it $old
+	check "guide: copy it back into Docker" sh -c "cd $to && docker run --rm -v other-backups:/b -v \"\$PWD:/in\" alpine cp /in/$old /b/"
+	check "guide: restore it" ar instance restore it $old
+	check "the instance is as it was then" sh -c "[ -s $(files_of it)/backup.bin ] && [ ! -e $(files_of it)/made-later ]"
+
+	echo "--- the folder is Docker's volume itself"
+	ls "$volume" >/root/before
+	check "it says OK" sh -c "BACKUP_DIR=$volume sh deploy/backup.sh >/root/backup.log 2>&1"
+	check "nothing was deleted" sh -c "ls $volume | sort - /root/before | uniq -d | diff - /root/before"
+	rm "${volume:?}"/_*
+	check "with the usual folder again" run
+	check "Docker has the 2 newest" [ "$(in_docker)" = 2 ]
 
 	echo "--- a full disk"
 	mkdir -p /root/small && mount -t tmpfs -o size=20m tmpfs /root/small
 	refute "exit code 0 on a full disk" sh -c 'BACKUP_DIR=/root/small sh deploy/backup.sh >/root/backup.log 2>&1'
 	check "the last line says it" last 'FAILED.*copy of it-'
 	check "nothing there looks good but is not" sh -c 'cd /root/small && ! ls *.tmp 2>/dev/null && ! ls it-* 2>/dev/null && for f in *.tar.gz; do gzip -t $f || exit 1; done'
+	check "what could not be copied stays in Docker" [ "$(in_docker)" = 3 ]
 	check "edge runs" edge_ok
 	umount /root/small
 
@@ -217,6 +262,7 @@ restored)
 	check "the page" page_ok it /root/alice.jar
 	check "the old chat is there and goes on, with the assigned key" sh -c "sh test/load/node.sh chat.mjs again \"\$(sed -n 's/^SESSION //p' /root/chat.log)\" >/root/chat2.log 2>&1 || { tail -5 /root/chat2.log; false; }"
 	check "a backup of the new server" run
+	check "Docker has the 2 newest" [ "$(in_docker)" = 2 ]
 	;;
 esac
 finish
