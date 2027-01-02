@@ -148,8 +148,10 @@ td .state, td .tag { white-space: nowrap; }
 .list .tag { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
 .name { min-width: 8rem; }
 .state { display: inline-flex; align-items: center; gap: var(--space-2); font-weight: 600; vertical-align: middle; }
-.running::before, .enabled::before, .stopped::before, .disabled::before, .unknown::before { content: ""; width: .7em; height: .7em; border: 2px solid var(--edge); border-radius: 50%; flex: none; }
+.running::before, .enabled::before, .unchecked::before, .stopped::before, .disabled::before, .unknown::before { content: ""; width: .7em; height: .7em; border: 2px solid var(--edge); border-radius: 50%; flex: none; }
 .running::before, .enabled::before { border-color: var(--on); background: var(--on); }
+/* Runs, and nobody knows how well: neither green nor a warning, and not hollow like a stopped one. */
+.unchecked::before { background: var(--edge); }
 .unknown::before { border-color: var(--warn); border-style: dotted; }
 .stopped, .disabled { color: var(--soft); }
 .state.warn, .busy { color: var(--warn); }
@@ -235,7 +237,7 @@ main > .crumb { margin-bottom: var(--space-3); }
 .head:has(.switches) .do { justify-content: flex-end; max-width: 34rem; }
 .sub { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); font-size: var(--text-s); color: var(--soft); }
 .sub .state { font-size: var(--text-m); }
-.sub .running, .sub .enabled { color: var(--ink); }
+.sub .running, .sub .enabled, .sub .unchecked { color: var(--ink); }
 .rename { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; margin-left: calc(-1 * var(--space-2)); }
 .rename label { display: flex; align-items: center; min-width: 0; padding-right: var(--space-2); border: 1px solid transparent; border-radius: var(--radius-m); cursor: text; }
 .rename label:hover { border-color: var(--edge); }
@@ -291,13 +293,13 @@ main > .crumb { margin-bottom: var(--space-3); }
 /* Overview */
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); margin-bottom: var(--space-4); }
 .tile { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 0 var(--space-2); align-items: baseline; padding-block: var(--space-3); color: inherit; text-decoration: none; }
-.tile > span:first-child { grid-column: 1 / -1; color: var(--soft); font-size: var(--text-s); }
+.tile > span:first-child { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--space-2); color: var(--soft); font-size: var(--text-s); }
 .tile strong { font: 600 var(--text-xl)/1.3 var(--din); }
 .tile strong, .tile small, .whole { white-space: nowrap; }
 .tile strong small { font: var(--text-s) var(--text); }
 a.tile:hover > span:first-child { color: var(--link); text-decoration: underline; }
-.tile .sockets, .tile .bar { grid-area: 2 / 3; align-self: center; justify-self: end; }
-.tile .bar { max-width: 6rem; }
+.tile .sockets { grid-area: 2 / 3; align-self: center; justify-self: end; }
+.tile .bar { grid-column: 1 / -1; margin-top: var(--space-1); }
 .sockets { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
 .sockets i { width: .7rem; height: .7rem; border: 2px solid var(--edge); border-radius: 50%; }
 .sockets .lit { background: var(--on); border-color: var(--on); }
@@ -431,7 +433,7 @@ dialog::backdrop { background: #1f272b99; }
 @media (max-width: 71.99rem) {
 	.tile { display: flex; flex-wrap: wrap; align-content: start; }
 	.tile > span:first-child { flex-basis: 100%; }
-	.tile .sockets, .tile .bar { display: none; } /* the number says it */
+	.tile .sockets { display: none; } /* the number says it */
 	.cols > .stack { display: contents; }
 	#jobs, #latest { order: 1; }
 	.head:has(.switches) .do { max-width: none; justify-content: flex-start; }
@@ -541,7 +543,9 @@ dialog::backdrop { background: #1f272b99; }
 	.list tr { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1) var(--space-4); }
 	.list td.name { grid-area: 1 / 1 / 2 / 3; padding-right: var(--control); }
 	.list td.act { grid-area: 1 / 2; justify-self: end; }
-	.list td:nth-child(2) { grid-area: 2 / 1 / 3 / 3; }
+	.list td:nth-child(2) { grid-area: 2 / 1 / 3 / 3; padding-right: 7rem; } /* the key stands beside it */
+	.list .state { white-space: normal; }
+	.list td:nth-child(4) .tag { max-width: 6.5rem; }
 	.list td:nth-child(3) { display: none; }
 	.list td:nth-child(4) { grid-area: 2 / 2; justify-self: end; }
 	.list td:nth-child(5), .list td:nth-child(6) { grid-column: auto; align-self: start; }

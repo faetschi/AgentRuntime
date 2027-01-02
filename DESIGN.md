@@ -7,6 +7,8 @@ The web pages (`internal/edge`): portal, admin pages, login. Server-rendered, on
 Its own, chosen by the owner: a control cabinet. Dark side bar, light grey housing, white panels, DIN lettering for
 titles and numbers, lamps for what is on. Blue is for links and buttons. Any other colour is a state, and a state always
 has a word. Light and dark.
+Green means known to be well. What runs without anyone knowing how well has a filled grey lamp, what is stopped a hollow
+one. A bar shows what is used, and so does the number beside it.
 
 ## Scales
 

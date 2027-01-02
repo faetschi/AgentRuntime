@@ -392,6 +392,16 @@ try {
 	await loaded(() => js(create.replace("NAME", "nora2")));
 	ok("after Back and a mistake the form still works", await until("the person", `location.pathname === "/admin/people/nora2"`));
 
+	// One that runs, and nobody knows how well, looks neither healthy nor stopped. The same on every page.
+	const lampOf = (word, near = "") => js(`{ const e = [...document.querySelectorAll("${near} .state")].find(e => e.textContent === ${JSON.stringify(word)}); e ? getComputedStyle(e, "::before").backgroundColor : "" }`);
+	for (const [path, near] of [["", "#health"], ["/instances", ".list"], ["/instances/it", ".sub"]]) {
+		await open("/admin" + path);
+		const lamp = await lampOf("Running, health not known", near);
+		ok("health that is not known is said on /admin" + path, lamp !== "" && lamp !== await lampOf("Healthy") && lamp !== await lampOf("Stopped"));
+	}
+	await open("/admin");
+	ok("the disk's bar is as long as its number", await js(`{ const t = [...document.querySelectorAll(".tile")].at(-1), b = t.querySelector(".bar"); t.innerText.includes("288 GB") && Math.abs(b.firstElementChild.getBoundingClientRect().width / b.getBoundingClientRect().width - 288 / 500) < .01 }`));
+
 	// By keyboard alone: everything can be reached and shows it.
 	await open("/admin/instances/legal");
 	const seen = await (async () => {

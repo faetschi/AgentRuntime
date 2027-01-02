@@ -565,7 +565,7 @@ func diskText(all map[string]managerapi.Usage, at time.Time, id string) diskRow 
 func limitText(bytes int64) string { return strings.Replace(gb(bytes), ".0 GB", " GB", 1) }
 
 // lampOrder is how lists are sorted: what needs a look first, and what is stopped last.
-var lampOrder = []string{"failed", "unknown", "warn", "busy", "running", "stopped"}
+var lampOrder = []string{"failed", "unknown", "warn", "busy", "unchecked", "running", "stopped"}
 
 // diskHelp says what the limit does.
 func (d diskRow) diskHelp() string {
@@ -642,9 +642,9 @@ func (a *admin) instanceList() {
 	}
 	q := strings.TrimSpace(a.r.URL.Query().Get("q"))
 	total := len(instances)
-	states, healths := a.states(a.r.Context(), instances), map[string]managerapi.Health{}
+	states, healths, healthErr := a.states(a.r.Context(), instances), map[string]managerapi.Health{}, error(nil)
 	if total > 0 {
-		healths, _ = a.healths(a.r.Context()) // the rows say what is not known
+		healths, healthErr = a.healths(a.r.Context()) // the rows say what is not known
 	}
 	listing, keyErr := a.listKeys()
 	sizes, at := a.measured(instances)
@@ -663,7 +663,7 @@ func (a *admin) instanceList() {
 			}
 		}
 		rows = append(rows, instanceRow{i, states[i.ID], keyName(listing, keyErr, i.ID), membersOf(memberships, i.ID), disk,
-			healthOf(states[i.ID], doing[i.ID], healths[i.ID], disk), m.Grave("trash-2", instanceHref(i.ID)+"/delete", "Delete instance")})
+			a.healthNow(i.ID, healthErr == nil, states[i.ID], doing[i.ID], healths[i.ID], disk), m.Grave("trash-2", instanceHref(i.ID)+"/delete", "Delete instance")})
 	}
 	slices.SortStableFunc(rows, func(a, b instanceRow) int {
 		return slices.Index(lampOrder, a.Health.Kind) - slices.Index(lampOrder, b.Health.Kind)
@@ -728,9 +728,9 @@ func (a *admin) instancePage(status int, errs map[string]string) {
 	listing, keyErr := a.listKeys()
 	sizes, at := a.measured(instances) // all of them: the measurement is shared with the list
 	state, disk := a.states(a.r.Context(), instances[n:n+1])[id], diskText(sizes, at, id)
-	healths, _ := a.healths(a.r.Context()) // the page says what is not known
+	healths, healthErr := a.healths(a.r.Context()) // the page says what is not known
 	row := instanceRow{Instance: instances[n], State: state, Key: keyName(listing, keyErr, id), Members: membersOf(memberships, id),
-		Disk: disk, Health: healthOf(state, jobTexts(unfinished)[id], healths[id], disk)}
+		Disk: disk, Health: a.healthNow(id, healthErr == nil, state, jobTexts(unfinished)[id], healths[id], disk)}
 	// The key itself, if it has a page.
 	var entry any
 	note := "Its members use a plan of their own."

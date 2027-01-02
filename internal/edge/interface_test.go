@@ -169,15 +169,15 @@ func TestHealthOf(t *testing.T) {
 		{"well", "running", "", good, diskRow{}, "running", "Healthy"},
 		{"stopped, whatever was measured", "stopped", "", good, diskRow{}, "stopped", "Stopped"},
 		{"ended by memory", "stopped", "", managerapi.Health{Ended: true, OutOfMemory: at(0)}, diskRow{}, "stopped", "Stopped: memory ran out"},
-		{"ended by memory, started again", "running", "", managerapi.Health{Ended: true, OutOfMemory: at(0)}, diskRow{}, "running", "Running"},
+		{"ended by memory, started again", "running", "", managerapi.Health{Ended: true, OutOfMemory: at(0)}, diskRow{}, "unchecked", "Running, health not known"},
 		{"stopped and full", "stopped", "", managerapi.Health{}, full, "stopped", "Stopped"},
 		{"the manager does not answer", "unknown", "", managerapi.Health{}, diskRow{}, "unknown", "Not known"},
-		{"never asked", "running", "", managerapi.Health{}, diskRow{}, "running", "Running"},
-		{"asked too long ago", "running", "", with(func(h *managerapi.Health) { h.CheckedAt, h.AnsweredAt = at(10*time.Minute), at(10*time.Minute) }), diskRow{}, "running", "Running"},
+		{"never asked", "running", "", managerapi.Health{}, diskRow{}, "unchecked", "Running, health not known"},
+		{"asked too long ago", "running", "", with(func(h *managerapi.Health) { h.CheckedAt, h.AnsweredAt = at(10*time.Minute), at(10*time.Minute) }), diskRow{}, "unchecked", "Running, health not known"},
 		{"one answer missing", "running", "", with(func(h *managerapi.Health) { h.AnsweredAt = at(35 * time.Second) }), diskRow{}, "running", "Healthy"},
 		{"two missing", "running", "", with(func(h *managerapi.Health) { h.AnsweredAt = at(time.Minute) }), diskRow{}, "failed", "Not answering"},
 		{"never answered", "running", "", with(func(h *managerapi.Health) { h.AnsweredAt = "" }), diskRow{}, "failed", "Not answering"},
-		{"just started", "running", "", with(func(h *managerapi.Health) { h.AnsweredAt, h.StartedAt = "", at(5*time.Second) }), diskRow{}, "running", "Running"},
+		{"just started", "running", "", with(func(h *managerapi.Health) { h.AnsweredAt, h.StartedAt = "", at(5*time.Second) }), diskRow{}, "unchecked", "Just started"},
 		{"slow", "running", "", with(func(h *managerapi.Health) { h.AnswerMS = 1000 }), diskRow{}, "warn", "Answers slowly"},
 		{"not slow", "running", "", with(func(h *managerapi.Health) { h.AnswerMS = 999 }), diskRow{}, "running", "Healthy"},
 		{"memory at 90%", "running", "", with(func(h *managerapi.Health) { h.Memory = h.MemoryLimit/10*9 + 10 }), diskRow{}, "warn", "Memory nearly full"},
@@ -235,6 +235,25 @@ func TestHealthOnPages(t *testing.T) {
 	}
 	if page := v.view(ann, "/admin/instances/it", 200); !strings.Contains(page, "not known now") || strings.Contains(page, "Healthy") {
 		t.Error(page)
+	}
+}
+
+// The number, the bar and what is free say the same.
+func TestDiskTile(t *testing.T) {
+	v := setup(t)
+	ann := v.boss()
+	for _, c := range []struct {
+		free, total int64
+		want        string
+	}{
+		{212 << 30, 500 << 30, `212 GB free</span></span><strong>288 GB</strong><small>of 500 GB used</small><svg class="bar" aria-hidden="true"><rect width="58%"`},
+		{212<<30 + 600<<20, 500 << 30, "212 GB free</span></span><strong>288 GB</strong>"},
+		{9 << 30, 100 << 30, `9 GB free</span></span><strong>91 GB</strong><small>of 100 GB used</small><svg class="bar over" aria-hidden="true"><rect width="91%"`},
+	} {
+		v.manager.set(func() { v.manager.limits = managerapi.Limits{DiskFree: c.free, DiskTotal: c.total} })
+		if page := v.view(ann, "/admin", 200); !strings.Contains(page, c.want) {
+			t.Errorf("no %s in %s", c.want, page)
+		}
 	}
 }
 
@@ -429,7 +448,17 @@ func TestNotAllKnown(t *testing.T) {
 	if page, right := v.overview(ann); !right {
 		t.Error(page)
 	}
+	everywhere := func(word string) {
+		t.Helper()
+		for _, p := range []string{"/admin", "/admin/instances", "/admin/instances/it"} {
+			if page := v.view(ann, p, 200); !strings.Contains(page, `<span class="state unchecked">`+word+"</span>") || regexp.MustCompile(`state running">(Running|Healthy)<`).MatchString(page) {
+				t.Errorf("%s does not say %q: %s", p, word, page)
+			}
+		}
+	}
+	everywhere("Just started")
 	v.manager.set(func() { v.manager.running["it"] = at(5 * time.Minute) }) // never asked
+	everywhere("Running, health not known")
 	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) || !strings.Contains(page, "Not known how 1 instance does") || !strings.Contains(page, `<a href="/admin/instances/it">IT</a>`) {
 		t.Error(page)
 	}
@@ -445,6 +474,7 @@ func TestNotAllKnown(t *testing.T) {
 	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) {
 		t.Error(page)
 	}
+	everywhere("Running, health not known")
 	v.manager.set(func() { v.manager.healthErr = nil })
 	v.e.keyStore = &demoKeys{uses: map[string]string{}, names: []string{"unreached"}}
 	if page, right := v.overview(ann); right || !strings.Contains(page, unsure) || !strings.Contains(page, `<a href="/admin/keys/unreached">unreached</a>`) {

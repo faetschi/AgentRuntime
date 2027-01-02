@@ -134,9 +134,9 @@ func (a *admin) overview() {
 	var silent, fullMemory, fullDisk []piece // the last two only nearly
 	for _, i := range byName(instances) {
 		disk := diskText(sizes, at, i.ID)
-		h := healthOf(cmp.Or(states[i.ID].State, managerapi.Stopped), doing[i.ID], healths[i.ID], disk)
+		h := a.healthNow(i.ID, healthErr == nil, cmp.Or(states[i.ID].State, managerapi.Stopped), doing[i.ID], healths[i.ID], disk)
 		p := link(i.ID)
-		if healthErr == nil && h.Running && !h.Measured && doing[i.ID] == "" && !a.justStarted(i.ID) {
+		if healthErr == nil && h.Running && !h.Measured && doing[i.ID] == "" && !h.JustStarted {
 			unasked = append(unasked, p)
 		}
 		if h.Silent {
@@ -167,7 +167,7 @@ func (a *admin) overview() {
 		if names[id] != "" || states[id].State != managerapi.Running {
 			continue
 		}
-		p := place{Instance: store.Instance{ID: id, Name: id}, Job: doing[id], Lamp: lamp{"running", "Running"}}
+		p := place{Instance: store.Instance{ID: id, Name: id}, Job: doing[id], Lamp: lamp{"unchecked", justStarted}}
 		// The instances were read before the manager was asked: one created in between is no leftover.
 		var missing store.NoInstance
 		if err := a.store.HasInstance(id); err == nil {
@@ -219,7 +219,8 @@ func (a *admin) overview() {
 		notices[len(notices)-1].Run = "df -h"
 	}
 	if limits.DiskTotal > 0 {
-		disk = data{"Free": room(limits.DiskFree), "Total": room(limits.DiskTotal),
+		// Used is counted from what is shown as free, so that the two add up.
+		disk = data{"Free": room(limits.DiskFree), "Used": room((limits.DiskTotal>>30 - limits.DiskFree>>30) << 30), "Total": room(limits.DiskTotal),
 			"Bar": size{Percent: int(100 - limits.DiskFree*100/limits.DiskTotal), Over: diskLow(limits)}}
 	}
 	// Before the manager refuses starts, at half of this.
