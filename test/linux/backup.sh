@@ -117,11 +117,13 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 	head -c 1000000 "$good" >"$volume/it-20210105T000000.000Z.tar.gz"
 	cp "$good" "$to/it-20210101T000000.000Z.tar.gz"
 	head -c 1000000 "$good" >"$to/it-20210103T000000.000Z.tar.gz"
+	echo half >"$to/it-20210102T000000.000Z.tar.gz.tmp" # from a run that was killed
 	cp "$to/$(newest alice)" "$to/it-20210104T000000.000Z.tar.gz"
 	refute "exit code 0 with copies that are not the same" run
 	check "the last line says it" last 'FAILED.*copies of the instances'
 	check "one that is the same in the folder leaves Docker" test ! -e "$volume/it-20210101T000000.000Z.tar.gz"
 	check "also one that was copied just now" test ! -e "$volume/it-20210102T000000.000Z.tar.gz"
+	check "nothing unfinished is left" sh -c "! ls $to/*.tmp"
 	check "one with a damaged copy stays" test -f "$volume/it-20210103T000000.000Z.tar.gz"
 	check "one with a different copy stays" test -f "$volume/it-20210104T000000.000Z.tar.gz"
 	check "a damaged one without a copy stays" test -f "$volume/it-20210105T000000.000Z.tar.gz"

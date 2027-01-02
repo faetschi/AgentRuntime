@@ -130,7 +130,8 @@ two=
 touch /to/same.tmp && [ ! -e /from/same.tmp ] && two=1
 rm -f /to/same.tmp
 # The disk says only once that it failed to write a file. So that copy goes, or the next run would take it for a good one.
-written() { sync "$1" || { rm -f "$1"; false; }; }
+# It has no name meanwhile, so a run killed in between leaves only a .tmp, which the next one deletes.
+written() { mv "$1" "$1.tmp" && { sync "$1.tmp" && mv "$1.tmp" "$1" || { rm -f "$1.tmp"; false; }; }; }
 unproven=
 [ -z "$two" ] || for id in $(ls /from | sed -n "s/-[0-9]*T[0-9.]*Z[.]tar[.]gz\$//p" | sort | uniq -c | awk "\$1 > 2 { print \$2 }"); do
 	newer=0

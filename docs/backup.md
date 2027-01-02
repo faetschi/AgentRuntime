@@ -85,7 +85,7 @@ Put them before `sh` in the cron line:
 BACKUP_DIR=/mnt/other-disk/agentruntime BACKUP_DAYS=30 sh deploy/backup.sh
 ```
 
-The folder must be for these backups only. Make it yourself, inside the mounted disk and not the mount point itself. The script fails if it is missing, so it notices when the disk is not mounted. A new folder gets only the 2 newest backups of each instance, as Docker has no older ones: copy the files of the old folder into it too. The same holds for a second cron line with a folder of its own: if it runs once a week, that folder gets 2 backups of each instance a week, and not 7.
+The folder must be for these backups only. Make it yourself, inside the mounted disk and not the mount point itself. The script fails if it is missing, so it notices when the disk is not mounted. A new folder gets only 3 backups of each instance, the 2 that Docker has and the one this run makes: copy the files of the old folder into it too. The same holds for a second cron line with a folder of its own: if it runs once a week, that folder gets 3 backups of each instance a week, and not 7.
 
 ## Save one instance by hand
 
@@ -292,7 +292,7 @@ If the script can't save an instance and the `manager` log says `nearly out of d
 
 ### A backup stays in Docker
 
-The log names an old backup that should leave Docker. The script found no good and identical copy in the backup folder, so it deleted nothing. If the log also says `too little room`, [solve that first](#too-little-room-for-the-backups). If it says `I/O error`, a disk fails, most likely the one with the backup folder: use [another one](#change-the-folder-or-the-number-of-days). Otherwise check both files. If your backups are in another folder, put it in place of `/var/backups/agentruntime`:
+The log names an old backup that should leave Docker. The script found no good and identical copy in the backup folder, so it deleted nothing. If the log also says `too little room`, [solve that first](#too-little-room-for-the-backups). If it says `I/O error` or `No space left on device`, a disk fails or is full, most likely the one with the backup folder: use [another one](#change-the-folder-or-the-number-of-days). Otherwise check both files. If your backups are in another folder, put it in place of `/var/backups/agentruntime`:
 
 ```bash
 docker run --rm -v agentruntime-backups:/b -v /var/backups/agentruntime:/in:ro alpine \
