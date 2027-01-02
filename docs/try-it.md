@@ -5,7 +5,7 @@
 ## You need
 
 - Windows, macOS or Linux, with [Git](https://git-scm.com/downloads).
-- [Docker Desktop](https://docs.docker.com/desktop/), started. On Linux also [Docker Engine](https://docs.docker.com/engine/install/) 28 or newer with Compose, and your user in the `docker` group.
+- [Docker Desktop](https://docs.docker.com/desktop/), started. On Linux, [Docker Engine](https://docs.docker.com/engine/install/) 28 or newer with Compose is enough, with your user in the `docker` group.
 - About 5 GB of disk and 3 GB of free memory.
 - Chrome, Firefox 147 or Safari 26.2, or newer.
 - For the last step: an API key for OpenCode or Anthropic, or another AI plan that Pi Roam knows. Everything before works without one.
@@ -102,7 +102,7 @@ In a company you would not hand out the key like this. AgentRuntime can keep it 
 
 ## Remove everything
 
-**This deletes AgentRuntime, all instances with their files, and all backups in Docker.** There is no undo.
+**This deletes AgentRuntime, all instances with their files, and the backups in Docker.** There is no undo.
 
 ```bash
 docker compose -f deploy/docker-compose.yml --env-file .env --profile gateway down -v
@@ -113,5 +113,7 @@ docker volume rm agentruntime-backups
 ```
 
 If a command says that it needs an argument, or that there is no such volume, there was nothing to delete.
+
+The images stay. To delete them too: `docker image rm agentruntime:dev agentruntime-instance:dev`. On a server, also delete `/etc/cron.d/agentruntime`, the nightly backups in `/var/backups/agentruntime` and the certificate's key in `/etc/ssl/agentruntime`.
 
 If your browser or PC trusts AgentRuntime's certificate authority, [remove that too](https.md#trust-it-on-your-own-test-pc).

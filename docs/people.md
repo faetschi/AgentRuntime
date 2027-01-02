@@ -12,7 +12,7 @@
 | Good for | Most people | A team that works on the same files and chats |
 | What members see of each other | Nothing | Everything |
 
-**People who share an instance must trust each other.** With the terminal or an agent, each of them can read and change all files in it, and even make themselves its owner. Different instances are separate: a container, a network and storage of their own. If in doubt, give each person an instance.
+**People who share an instance must trust each other.** With the terminal or an agent, each of them can read and change all files in it, and give themselves every right in it. Different instances are separate: a container, a network and storage of their own. If in doubt, give each person an instance.
 
 ## Add a team
 

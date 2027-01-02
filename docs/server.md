@@ -9,7 +9,7 @@ If you don't know AgentRuntime yet, [try it on your PC](try-it.md) first.
 ## You need
 
 - A Linux server with an x64 processor, and [Docker Engine](https://docs.docker.com/engine/install/) 28 or newer with Compose.
-- `sudo` on that server. Anyone who may use Docker there [can do everything root can](https://docs.docker.com/engine/install/linux-postinstall/), so limit who can log in.
+- `sudo` on that server, and your user in the `docker` group: run `sudo usermod -aG docker "$USER"`, then log out and in again. That group [can do everything root can](https://docs.docker.com/engine/install/linux-postinstall/), so limit who is in it.
 - A domain of its own, such as `ai.company.com`, and someone who can set its DNS records.
 - A certificate for `ai.company.com` **and** `*.ai.company.com`.
 - Access to the internet, or a [company proxy](company-network.md#the-way-out).
@@ -27,7 +27,7 @@ Only running instances use memory, and they stop when nobody uses them. So count
 
 These numbers are calculated, not measured: 2 GB of memory for the server, 1 GB for each instance at work, and a reserve. Big builds need up to 4 GB in one instance. For the disk: 20 GB for the system and images, and 5 GB for each instance, also for stopped ones. CPUs are not sized. [What was measured](reference.md#measured)
 
-**Backups can need far more disk than the instances.** The nightly script keeps 14 nights and has each backup twice. So 10 people with 2 GB each, in files that hardly compress, need about 560 GB (calculated). Plan for that, or [keep fewer nights](backup.md#change-the-folder-or-the-number-of-days).
+**Backups can need far more disk than the instances.** The nightly script keeps 14 nights, and each backup twice. [Plan for that](backup.md#how-long-backups-are-kept).
 
 On Linux 7.0, one program that uses up an instance's memory can end the whole instance. We saw that on 7.0, not on 5.15 and 6.8.
 
@@ -88,7 +88,7 @@ getent hosts ai.company.com test.ai.company.com
 
 ## 5. Put the certificate in place
 
-Follow [Use your own certificate](https.md#use-your-own-certificate). It ends with two lines in `.env`.
+Follow [Use your own certificate](https.md#use-your-own-certificate) up to the two lines in `.env`. Step 6 here starts AgentRuntime.
 
 Without them, AgentRuntime makes its own certificate and every browser warns.
 
@@ -105,6 +105,8 @@ This is the [start command](reference.md#start-command). Run it again after each
 ```bash
 curl -fsS https://ai.company.com/healthz
 ```
+
+With a certificate from your company's own authority, add `--cacert company-root.pem`.
 
 ## 7. Make yourself a platform admin
 
@@ -139,6 +141,7 @@ Follow [Back up every night](backup.md#back-up-every-night), run the script once
 
 - [ ] The address opens without a warning on a colleague's PC, and so does one instance.
 - [ ] The last line of the backup log says `OK`, and you tried a [restore on a spare machine](backup.md#restore-everything-on-a-new-server) once.
+- [ ] An agent answers in an instance: [AI keys and models](ai-keys.md).
 - [ ] You know [how the disk limit works on this server](disk.md#which-kind-do-you-have).
 - [ ] You know who gets [which rights](people.md#roles), and that members of one instance can see everything in it.
 

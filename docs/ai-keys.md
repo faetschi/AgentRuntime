@@ -21,10 +21,10 @@ This works with OpenCode. Put the key into `.env` and run the [start command](re
 
 ```bash
 OPENCODE_API_KEY=...
-#AGENTRUNTIME_OPENCODE_PLAN=go
+#AGENTRUNTIME_OPENCODE_PLAN=zen
 ```
 
-OpenCode has two plans. If your key is for OpenCode Go and not for OpenCode Zen, also remove the `#` from the second line.
+OpenCode has two plans. If your key is for OpenCode Go and not for OpenCode Zen, change the second line to `AGENTRUNTIME_OPENCODE_PLAN=go`, without the `#`.
 
 Stop instances that are running and open them again. **You should see** OpenCode's models in Pi Roam, and an agent that answers.
 

@@ -93,7 +93,7 @@ In scripts, leave out `-t`. Passwords and keys are asked for, never given as par
 
 | For | Rule |
 |---|---|
-| Instance ID | a-z, 0-9 and `-`, starts with a letter, at most 30 characters |
+| Instance ID | a-z, 0-9 and `-`, starts with a letter, doesn't end with `-`, no `--`, at most 30 characters |
 | User name | Letters without accents, digits and `. _ @ + -`, at most 64 characters. Always lower case. |
 | Names people see | At most 80 characters |
 | Password | At least 12 characters, at most 72 bytes |

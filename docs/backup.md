@@ -36,14 +36,14 @@ Then let cron run it. Save this as `/etc/cron.d/agentruntime`, with the path of 
 
 **Plan the time.** Instances are saved one after the other, in our test about 45 seconds for 0.9 GB. So 10 instances with 2 GB each take about 17 minutes (calculated).
 
-What people notice: each running instance is stopped while it is saved, so **running agent tasks are cut off**. Logging in and using the AI gateway wait for a moment while their data is copied.
+What people notice: each running instance is stopped while it is saved, so **running agent tasks are cut off**. While the people's data is copied, everything waits for a moment, also open instances. The AI gateway waits while its own data is copied.
 
 ### Copy the backups to another machine
 
-Until you do this, a broken disk takes the backups with it. For example as a second line in cron:
+Until you do this, a broken disk takes the backups with it. For example as a second line in `/etc/cron.d/agentruntime`. Root needs an SSH key for the other server.
 
-```bash
-rsync -a --exclude='*.tmp' /var/backups/agentruntime/ backup@other-server:agentruntime/
+```text
+30 6 * * * root rsync -a --exclude='*.tmp' /var/backups/agentruntime/ backup@other-server:agentruntime/
 ```
 
 Don't add `--delete`, so that a broken server can't empty the copy. Delete old ones there yourself.
@@ -58,7 +58,7 @@ Don't add `--delete`, so that a broken server can't empty the copy. Delete old o
 
 A name that ends in `.tmp` is not a finished backup.
 
-**Not saved:** your own certificate files, the files in `deploy/ca`, changes you made to the code, instances' `/tmp`, and the files of deleted instances that have no backup yet. The volume `agentruntime_manager` needs no backup, and must not be restored.
+**Not saved:** your own certificate files, the files in `deploy/ca`, files you added or changed in AgentRuntime's folder, instances' `/tmp`, and the files of deleted instances that have no backup yet. The volume `agentruntime_manager` needs no backup, and must not be restored.
 
 ### How long backups are kept
 
@@ -88,10 +88,16 @@ It prints the name of the file, such as `it-20270102T023000.000Z.tar.gz`. The fi
 
 ```bash
 docker run --rm -v agentruntime-backups:/b alpine ls /b
-docker run --rm -v agentruntime-backups:/b -v "$HOME":/out alpine cp /b/<file> /out/
+docker run --rm -v agentruntime-backups:/b -v "${HOME}:/out" alpine cp /b/<file> /out/
 ```
 
 On Windows, use PowerShell for this. On Linux the copy belongs to root: `sudo chown "$USER" <file>`.
+
+To copy one back into the volume, run this in the folder with the file:
+
+```bash
+docker run --rm -v agentruntime-backups:/b -v "${PWD}:/in" alpine cp /in/<file> /b/
+```
 
 ## Restore one instance
 
@@ -107,7 +113,7 @@ A restore that fails or is cut off changes nothing. It needs free space for a se
 
 ## Restore only the people and AI keys
 
-**This replaces the people, members, audit log and AI keys that are there now.** People you removed since then are members again, so check that afterwards.
+**This replaces the people, members, audit log and AI keys that are there now.** People you removed since then are members again, so check that afterwards. If your backups are in another folder, put it in place of `/var/backups/agentruntime`.
 
 ```bash
 docker stop agentruntime-edge agentruntime-egress
@@ -167,16 +173,18 @@ docker compose -f deploy/docker-compose.yml --env-file .env up -d --wait
 
 It takes the newest backup of each thing and shows its name, which has the date. Nobody can log in before the end, and the end comes only if everything was restored. You can run it again.
 
-- **It names a backup with a time in the future:** check the clock, then rename that file.
+- **It names a backup with a time in the future:** check the clock, then [rename that file](#the-servers-clock-was-wrong).
 - **It says `NOT RESTORED` for an instance:** that backup is damaged. Move the file out of the folder and run `restore.sh` again. It then takes the one before. If there is none left, the instance opens empty.
 
 Afterwards:
 
 1. Read what it says about each instance. Log in, open one, look at a file and a chat, and ask the AI something.
 2. Make `.env` yours again, as root wrote it: `sudo chown "$USER" .env`.
-3. Set up cron for the backup again.
+3. Point the [DNS records](server.md#4-set-the-dns-records) at this server, and set up the [firewall](server.md#8-limit-who-can-reach-it) and [cron](#back-up-every-night) again.
 
 ## Update
+
+From a version until 2026-12? Read [this](#versions-until-2026-12) first.
 
 1. Note the version you have, then get the new one. Nothing that runs changes yet.
 
@@ -185,13 +193,13 @@ Afterwards:
    git pull
    ```
 
-2. Back up. Go on only if the last line says `OK`.
+2. Back up. If your cron line sets `BACKUP_DIR` or `BACKUP_DAYS`, put the same after `sudo`, or the script fills the default folder on the system disk. Go on only if the last line says `OK`.
 
    ```bash
    sudo sh deploy/backup.sh
    ```
 
-3. Start the new version. Caddy and the AI gateway don't notice changed settings files, so restart them.
+3. Start the new version. Caddy and the AI gateway don't notice changed settings files, so restart them. With [images from a registry](company-network.md#images-from-a-registry), set the new version in `.env` and use the commands there in place of the first one.
 
    ```bash
    docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --wait
@@ -207,11 +215,15 @@ Afterwards:
 
 Pi Roam can't read data of a newer version. So going back means restoring the backup from step 2, **and losing what people did since then**:
 
-1. `git checkout <the version you noted>`, then the [start command](reference.md#start-command). Before the next update, run `git checkout main`.
-2. [Restore the people and AI keys](#restore-only-the-people-and-ai-keys).
-3. [Restore each instance](#restore-one-instance).
+1. Is that version from 2026? Read [this](#versions-until-2026-12) first.
+2. `git checkout <the version you noted>`, then the [start command](reference.md#start-command). Before the next update, run `git checkout main`.
+3. [Restore the people and AI keys](#restore-only-the-people-and-ai-keys).
+4. [Restore each instance](#restore-one-instance).
 
 ### Versions until 2026-12
+
+<details>
+<summary>Only if you update from, or go back to, a version from 2026</summary>
 
 **Updating from one of them:** make sure no restore is running. One that the update cuts off is done again from the same backup, and the instance stays closed until then. If you used the backup script that the old setup guide showed, remove it from cron and use `deploy/backup.sh`. Its folders, one for each night, stay until you delete them.
 
@@ -225,6 +237,8 @@ Pi Roam can't read data of a newer version. So going back means restoring the ba
    docker exec agentruntime-manager agentruntime volume rm <name>
    ```
 
+</details>
+
 ## When the backup fails
 
 | The last line says | Do |
@@ -232,17 +246,24 @@ Pi Roam can't read data of a newer version. So going back means restoring the ba
 | `another backup is running` | Wait for it |
 | `there is no folder …, or its disk is not mounted` | Mount the disk, or make the folder |
 | An instance's name | `docker logs agentruntime-manager` says why. If it has folders so deep in each other that a path is longer than 4,093 bytes, the message shows where: delete or move them in the instance. |
-| `check the server's clock first` | See below |
+| `check the server's clock first` | See [below](#the-servers-clock-was-wrong) |
 
 **If everything was killed during a backup** and the login page hangs: `docker unpause agentruntime-edge agentruntime-gateway`. A reboot does it too.
 
-**If the server's clock was wrong,** the last line names backups with a time in the future. They never count as newer. First check the clock with `date`. If it is behind, all good backups seem to be from the future: correct it and rename nothing. Otherwise give each file its right time (UTC), in the folder and in the volume, in exactly this form, and the same date to the file itself:
+### The server's clock was wrong
+
+<details>
+<summary>How to repair the times of the backups</summary>
+
+The last line names backups with a time in the future. They never count as newer. First check the clock with `date`. If it is behind, all good backups seem to be from the future: correct it and rename nothing. Otherwise give each file its right time (UTC), in the folder and in the volume, in exactly this form, and the same date to the file itself:
 
 ```bash
 docker run --rm -v agentruntime-backups:/b alpine sh -c 'mv /b/<file> /b/it-20261210T023000.000Z.tar.gz && touch -d "2026-12-10 02:30" /b/it-20261210T023000.000Z.tar.gz'
 ```
 
 Delete one only if there is another good one. With the clock in the future, older ones may be gone.
+
+</details>
 
 ## Where next
 

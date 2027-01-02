@@ -175,6 +175,9 @@ In Firefox on Linux, or a browser installed as a snap or Flatpak, import `root.c
 
 **Avoid this way if you can.** The root's key lies on the server, in the Docker volume `agentruntime_caddy-data`. Whoever gets it can make certificates for **any** website, and every PC with the root trusts them. If the volume is lost, Caddy makes a new root, and you have to send out that one.
 
+<details>
+<summary>How to send the root certificate to all PCs</summary>
+
 [Export the root](#trust-it-on-your-own-test-pc) as above and send it out:
 
 - **Windows, Group Policy:** Computer Configuration → Policies → Windows Settings → Security Settings → Public Key Policies → Trusted Root Certification Authorities → Import.
@@ -182,6 +185,8 @@ In Firefox on Linux, or a browser installed as a snap or Flatpak, import `root.c
 - **macOS:** a Certificates payload from your MDM.
 - **Linux:** browsers keep their own list. Have your configuration tool run the Linux commands above for each user.
 - **Firefox:** on Windows and macOS it takes over what the system trusts. The policy `Certificates` → `ImportEnterpriseRoots` makes sure of it. On Linux use the policy `Certificates` → `Install`.
+
+</details>
 
 ## Where next
 
