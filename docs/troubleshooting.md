@@ -50,7 +50,7 @@ All services should be `healthy`. If a service restarts again and again, its log
 
 | You see | Cause and what to do |
 |---|---|
-| "The instance is not available right now" | See the `manager` log. Often the image was not built: run the [start command](reference.md#start-command). If the instance runs but does not answer, an admin can press **Stop** on its page, and the next visit starts it again. |
+| "The instance is not available right now" | See the `manager` log. Often the image was not built: run the [start command](reference.md#start-command). If the instance runs but does not answer, an admin can press **Stop** on its page, and the next visit starts it again. If the message never goes away, `docker logs ar-i-<id>` shows why the instance doesn't start. |
 | "Too many instances are running right now" | All places are taken. Stop one, or raise [`AGENTRUNTIME_MAX_RUNNING`](reference.md#limits). |
 | "The server's disk is almost full", or that the instance holds more than its disk limit | [Make room](disk.md#make-room-on-the-server) |
 | "The server has no free network" | Each instance, also a stopped one, needs a small network. Delete instances nobody needs, or set a larger [`AGENTRUNTIME_SUBNET_POOL`](reference.md#limits). |

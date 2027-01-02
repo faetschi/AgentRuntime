@@ -49,12 +49,13 @@ if (hasPiRoam) {
 	after(() => t?.close(v1.BACKGROUND_CONTEXT));
 }
 
-function post(path: string, claims: object): Promise<{ status: number; body: any }> {
+function post(path: string, claims: object, token?: string): Promise<{ status: number; body: any }> {
 	const all = { aud: "it", exp: Math.floor(Date.now() / 1000) + 60, jti: randomUUID(), ...claims };
 	const body = Buffer.from(JSON.stringify(all)).toString("base64url");
 	const note = `${body}.${createHmac("sha256", KEY).update(body).digest("base64url")}`;
 	return new Promise((resolve, reject) => {
-		const headers = { "content-type": "application/json", origin: `http://${HOST}:${t.port}` };
+		const headers: Record<string, string> = { "content-type": "application/json", origin: `http://${HOST}:${t.port}` };
+		if (token !== undefined) headers.authorization = `Bearer ${token}`;
 		const asked = http.request({ host: HOST, port: t.port, path: `/_pi-roam/sign-in/agentruntime/${path}`, method: "POST", headers }, (res) => {
 			let text = "";
 			res.on("data", (more) => (text += more));
@@ -188,6 +189,34 @@ test("a project follows its person's name, until someone renames it", real, asyn
 	await place.setName({ name: "My corner" }, v1.BACKGROUND_CONTEXT);
 	await sync(all, ["mia"], { ...names, ben: "Benny" });
 	assert.equal(await nameNow(), "My corner");
+});
+
+test("a person's name follows a rename, until they choose one themselves", real, async () => {
+	const open = async (name: string, token?: string) => {
+		const { status, body } = await post("", { act: "login", sub: "ada", name, role: "member" }, token);
+		assert.equal(status, 200);
+		return body.token as string | undefined;
+	};
+	await sync(["mia", "ben", "eva", "zoe", "ada"], ["mia"], names);
+	const token = await open("Ada");
+	const { person } = await login("ada");
+	const me = await (await t.client({ kind: "person", person, name: "Ada" }, v1.BACKGROUND_CONTEXT)).get(v1.Person, { person }, v1.BACKGROUND_CONTEXT);
+	await v1.until(me.info, (info: any) => info.name === "Ada", v1.BACKGROUND_CONTEXT);
+	const becomes = async (name: string) => {
+		for (let n = 0; n < 100 && me.info.value.name !== name; n++) await new Promise((r) => setTimeout(r, 50));
+		assert.equal(me.info.value.name, name);
+	};
+	assert.equal(await open("Ada Berg", token), undefined, "the browser keeps its sign-in");
+	await becomes("Ada Berg");
+	await open("Ada Roth", token);
+	await becomes("Ada Roth");
+	await v1.withTicks(me, "rename").renamePerson({ name: "Addy" }, v1.BACKGROUND_CONTEXT);
+	await becomes("Addy");
+	await open("Ada Roth", token);
+	await open("Ada Sand", token);
+	await new Promise((r) => setTimeout(r, 300));
+	assert.equal(me.info.value.name, "Addy");
+	assert.deepEqual(errors, []);
 });
 
 test("a restart keeps whose project is whose, an archived one comes back, a deleted one is replaced", real, async () => {

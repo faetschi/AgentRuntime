@@ -60,7 +60,7 @@ func TestScriptedAnswers(t *testing.T) {
 	if status, r := v.scripted(ann, "/admin/instances/it/members", "user", "ann", "role", "member"); status != 200 || r.Done != "" || !strings.Contains(r.Message, `class="ask"`) {
 		t.Error("taking away the last Admin does not ask", status, r)
 	}
-	if status, r := v.scripted("", "/admin/instances/it/rename", "name", "x"); status != 404 || r.Done != "" {
+	if status, r := v.scripted("", "/admin/instances/it/rename", "name", "x"); status != 401 || r.Done != "" || !strings.Contains(r.Error, "not saved") {
 		t.Error(status, r)
 	}
 }

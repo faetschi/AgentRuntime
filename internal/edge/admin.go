@@ -61,7 +61,7 @@ var done = map[string]string{
 	"keydeleted": "Key deleted. Instances that used it have no company key now. Assign another one, or let someone in the instance add a plan in it. Then stop the running ones and open them again.",
 }
 
-// adminHandler serves /admin. Anyone but an enabled platform admin, checked on every request, sees an unknown page.
+// adminHandler serves /admin. Who is logged in and no platform admin, checked on every request, sees an unknown page.
 func (e *edge) adminHandler() http.Handler {
 	mux := http.NewServeMux()
 	type key struct{}
@@ -146,7 +146,20 @@ func (e *edge) platformAdmin(w http.ResponseWriter, r *http.Request) (u store.Us
 		fail(w, err)
 		return u, false
 	}
-	if !ok || !u.Admin {
+	if !ok {
+		const lost = "You were logged out, so this was not saved. Log in and do it again."
+		a := &admin{edge: e, w: w, r: r}
+		switch {
+		case r.Method != http.MethodPost:
+			e.loginPage(w, http.StatusUnauthorized, "")
+		case a.scripted():
+			a.answer(http.StatusUnauthorized, reply{Error: lost})
+		default:
+			e.loginPage(w, http.StatusUnauthorized, lost)
+		}
+		return u, false
+	}
+	if !u.Admin {
 		notFound(w, r)
 		return u, false
 	}
@@ -318,7 +331,10 @@ func (a *admin) createPerson() {
 		return
 	}
 	if err := a.db.AddUser(name, display, password); err != nil {
-		wrong["password"] = fieldCheck{Message: sentence(err)}
+		// Someone else, or a form sent twice, may have taken the name since it was checked.
+		if wrong, _ = a.wrong("user", name); len(wrong) == 0 {
+			wrong = map[string]fieldCheck{"password": {Message: sentence(err)}}
+		}
 		a.newPerson(http.StatusBadRequest, "", wrong)
 		return
 	}
@@ -673,7 +689,7 @@ func (a *admin) createInstance() {
 		return
 	}
 	if err := a.db.CreateInstance(id, name, reuse); err != nil {
-		a.newInstance(http.StatusBadRequest, sentence(err), nil)
+		a.newInstance(http.StatusBadRequest, "", map[string]fieldCheck{"id": {Message: sentence(err)}})
 		return
 	}
 	a.to("/admin/instances/"+id, "created")

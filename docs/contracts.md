@@ -136,7 +136,7 @@ Under `/_pi-roam/sign-in/agentruntime/`. Notes come from `internal/note`, live 6
 | Route | Does |
 |---|---|
 | `GET /` | Page that takes a login note from the address fragment, signs in and opens `/` |
-| `POST /` `{"note"}` | Signs the person in as `sub`, with role `admin` (Pi Roam Admin) or `member` (Editor). `project` in the note: see below. Answers `{"token"?, "open"?}`: `open` is the page to go to instead of `/`. |
+| `POST /` `{"note"}` | Signs the person in as `sub`, with role `admin` (Pi Roam Admin) or `member` (Editor). `project` in the note: see below. Answers `{"token"?, "open"?}`: `open` is the page to go to instead of `/`. If the browser was signed in as them already, their name in Pi Roam becomes the one in the note, unless they chose another there (table `names`). |
 | `POST /sync` `{"note"}` | Ends sign-ins and access of everyone not in the note's `members`, closing their connections, and sets everyone else's role by its `admins` and `projects`. Answers `{"ok", "limited"}`, the number of people whose rights are limited now. |
 
 `sub` is the AgentRuntime user ID, never the user name, so a reused name is a different person.
@@ -180,7 +180,7 @@ OpenID Connect authorization code flow with PKCE, on the portal host only. `edge
 2. When ready, a small page posts a form with the ticket to `https://<id>.<domain>/_agentruntime/enter`, which only accepts a POST whose `Origin` is the portal. A ticket sent to someone else is therefore useless. A redirect would not do: Chrome then sends `Origin: null`. The ticket is random, stored hashed, works once, within 60 seconds.
 3. That sets the instance cookie (host only, `Secure`, `HttpOnly`, `SameSite=Lax`) and redirects to the bridge page with a login note in the fragment.
 4. Every later request needs that cookie, an enabled user and a current membership. Open connections are checked again at least once a second.
-5. A page visit without a valid cookie goes to the portal. Anything else gets 401.
+5. A page visit without a valid cookie goes to the portal. Anything else gets 401. A new role ends the person's sessions in that instance, and their portal page says so until they open it again (`role_changes`).
 6. A page visit starts a stopped instance, with the same "Starting" page, which reloads itself. So does a page that was left open and wants its live connection back, see [below](#open-pages-after-a-stop). Anything else gets 503. Neither starts an instance that was stopped on purpose: that takes opening it in the portal.
 
 `https://<domain>:443` is the same as without the port.
@@ -260,7 +260,7 @@ A change that `egress` refuses is 4xx. After 5xx or no clear answer it may have 
 
 ## Admin page
 
-On the portal host, under `/admin`, for platform admins (`users.admin`, set by command only). Anyone else, signed in or not, gets the same 404 as for an unknown page; the flag and "not disabled" are read on every request. The portal's rules apply: changes are `POST` with the portal's `Origin`, `no-store`. Only these pages have a script, `/_agentruntime/admin.js`, and for it their policy has `script-src 'self'; connect-src 'self'`. Every form works without it.
+On the portal host, under `/admin`, for platform admins (`users.admin`, set by command only). Anyone else who is logged in gets the same 404 as for an unknown page. Without a valid session every address there answers 401 with the login page, also an unknown one; a form sent then does nothing and says so. The flag and "not disabled" are read on every request. The portal's rules apply: changes are `POST` with the portal's `Origin`, `no-store`. Only these pages have a script, `/_agentruntime/admin.js`, and for it their policy has `script-src 'self'; connect-src 'self'`. Every form works without it.
 
 | Page (`GET`) | Changes (`POST`) |
 |---|---|
