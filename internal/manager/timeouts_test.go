@@ -21,6 +21,7 @@ import (
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/keys"
+	"github.com/faetschi/agentruntime/internal/managerapi"
 )
 
 // hangs is a call Docker does not answer before the caller gives up, or for a day.
@@ -275,4 +276,17 @@ func TestLongWorkGoesOn(t *testing.T) {
 			t.Error("removed", gone())
 		}
 	})
+}
+
+// Who may only join a running instance does not start one that was stopped before their turn came.
+func TestReadyStartsNothing(t *testing.T) {
+	m := inState(t, container.StateExited, map[string]http.HandlerFunc{
+		"POST /containers/{id}/start": func(http.ResponseWriter, *http.Request) { t.Error("a was started") },
+	})
+	server := httptest.NewServer(m.handler())
+	t.Cleanup(server.Close)
+	c := managerapi.Client{BaseURL: server.URL, Token: m.secret.Manager()}
+	if s, err := c.Ready(t.Context(), "a"); err != nil || s.State != managerapi.Stopped {
+		t.Error(s, err)
+	}
 }

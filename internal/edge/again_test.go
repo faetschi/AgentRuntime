@@ -410,3 +410,24 @@ func TestLateStartCounts(t *testing.T) {
 		t.Fatal("after a crash:", s)
 	}
 }
+
+// The instance still runs when a page asks for it, and is stopped before the manager gets to that.
+func TestStopOvertakesOpenPage(t *testing.T) {
+	v := setup(t)
+	session := v.enter(v.login("ann"), "it")
+	v.stopWatcher()
+	for name, want := range map[string]func() *http.Response{
+		"a request": func() *http.Response { return v.get(it, "/api", session) },
+		"a visit":   func() *http.Response { return v.get(it, "/", session, navigate) },
+	} {
+		v.manager.set(func() {
+			v.manager.running["it"] = "x"
+			v.manager.queued = func() { v.must(actions.Stop(t.Context(), v.db, v.manager, "it")) }
+		})
+		v.e.forget("it")
+		starts := v.starts()
+		if res := want(); res.StatusCode != 503 || v.starts() != starts {
+			t.Errorf("%s: status %d, %d starts", name, res.StatusCode, v.starts()-starts)
+		}
+	}
+}

@@ -296,6 +296,10 @@ type uncheckedManager struct {
 	checks int
 }
 
+func (m *uncheckedManager) Ready(ctx context.Context, id string) (managerapi.Status, error) {
+	return m.Ensure(ctx, id)
+}
+
 func (m *uncheckedManager) Ensure(ctx context.Context, id string) (managerapi.Status, error) {
 	m.mu.Lock()
 	err, during := m.err, m.during

@@ -235,8 +235,15 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, by wake)
 				return err
 			}
 		}
-		// Also when it runs: someone else may have only just started it, and Ensure waits until it is ready.
-		status, err = e.manager.Ensure(ctx, id)
+		// Also when it runs: someone else may have only just started it, and both wait until it is ready.
+		if wasRunning && by != byPortal {
+			status, err = e.manager.Ready(ctx, id)
+			if err == nil && status.State != managerapi.Running { // stopped meanwhile, maybe on purpose
+				return e.admitLocked(ctx, i, id, by)
+			}
+		} else {
+			status, err = e.manager.Ensure(ctx, id)
+		}
 		var no *managerapi.Error
 		if errors.As(err, &no) && no.Code == managerapi.CodeCapacity && by >= byVisit && e.makeRoom(ctx) {
 			status, err = e.manager.Ensure(ctx, id)

@@ -55,6 +55,7 @@ type fakeManager struct {
 	usageErr             error
 	reach                int                         // if set, a Usage call has time for so many, and skips the others
 	reached              []string                    // by the last Usage call
+	queued               func()                      // called by Ready before its turn comes
 	onStop               func()                      // called by Stop, with mu held
 	still                map[string]managerapi.Usage // what UsageStill finds; an error if it is not there
 	health               map[string]managerapi.Health
@@ -169,6 +170,19 @@ func (m *fakeManager) Ensure(ctx context.Context, id string) (managerapi.Status,
 	}
 	m.ensures++
 	return m.status(id), nil
+}
+
+func (m *fakeManager) Ready(ctx context.Context, id string) (managerapi.Status, error) {
+	m.mu.Lock()
+	queued := m.queued
+	m.mu.Unlock()
+	if queued != nil {
+		queued()
+	}
+	if s, err := m.Status(ctx, id); err != nil || s.State != managerapi.Running {
+		return s, err
+	}
+	return m.Ensure(ctx, id)
 }
 
 func (m *fakeManager) Stop(_ context.Context, id string) (managerapi.Status, error) {

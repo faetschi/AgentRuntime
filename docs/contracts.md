@@ -49,6 +49,7 @@ What people set in `.env` is in [Commands and settings](reference.md#settings). 
 | Call | Does |
 |---|---|
 | `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full, 503 `network` when the subnet pool is used up, 503 `restore` as explained under [Volumes](#volumes). If Pi Roam does not answer, that is an error, and the instance is stopped only if this call started it. |
+| `POST /v1/instances/{id}/ensure?running=1` | The same for an instance that runs, and starts none: one that was stopped before this call's turn came stays stopped. `edge` uses it for everyone who may not start an instance that was stopped on purpose. |
 | `POST /v1/instances/{id}/stop` | Clean stop, up to 90 s |
 | `GET /v1/instances` | Every instance that has a container, by ID, with one look at Docker; a missing one is stopped. No start time, no workers. |
 | `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers and of programs besides Pi Roam. A shell in a terminal that waits for input is no program, nor is `pi-env`, which holds the terminals. |

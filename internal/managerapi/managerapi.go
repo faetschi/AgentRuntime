@@ -190,6 +190,11 @@ func (c *Client) Ensure(ctx context.Context, id string) (Status, error) {
 	return call[Status](ctx, c, http.MethodPost, "/v1/instances/"+id+"/ensure", nil)
 }
 
+// Ready is Ensure for an instance that runs. It starts none: one that was stopped before its turn came stays stopped.
+func (c *Client) Ready(ctx context.Context, id string) (Status, error) {
+	return call[Status](ctx, c, http.MethodPost, "/v1/instances/"+id+"/ensure?running=1", nil)
+}
+
 // Stop stops the instance cleanly. Its data stays.
 func (c *Client) Stop(ctx context.Context, id string) (Status, error) {
 	return call[Status](ctx, c, http.MethodPost, "/v1/instances/"+id+"/stop", nil)

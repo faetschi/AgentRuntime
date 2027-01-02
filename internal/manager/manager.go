@@ -220,7 +220,12 @@ func (m *manager) handler() http.Handler {
 			}
 		})
 	}
-	handle("POST /v1/instances/{id}/ensure", func(ctx context.Context, id string, _ *http.Request) (any, error) {
+	handle("POST /v1/instances/{id}/ensure", func(ctx context.Context, id string, r *http.Request) (any, error) {
+		if r.URL.Query().Has("running") { // it waited for its turn, maybe behind a stop
+			if s, err := m.status(ctx, id, false); err != nil || s.State != managerapi.Running {
+				return s, err
+			}
+		}
 		return m.ensure(ctx, id)
 	})
 	handle("POST /v1/instances/{id}/stop", func(ctx context.Context, id string, _ *http.Request) (any, error) {
