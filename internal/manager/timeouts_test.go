@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -103,15 +105,15 @@ func inState(t *testing.T, state container.ContainerState, more map[string]http.
 // People are working in a running instance, so a failed check does not stop it. One this call started is stopped, also
 // when the call's time is up.
 func TestFailedCheck(t *testing.T) {
-	for state, want := range map[container.ContainerState]int{container.StateRunning: 0, container.StatePaused: 0, container.StateExited: 1} {
+	for state, want := range map[container.ContainerState]int32{container.StateRunning: 0, container.StatePaused: 0, container.StateExited: 1} {
 		for _, hanging := range []bool{false, true} {
 			synctest.Test(t, func(t *testing.T) {
-				stops := 0
+				var stops atomic.Int32
 				calls := map[string]http.HandlerFunc{
-					"POST /containers/{id}/stop": func(w http.ResponseWriter, _ *http.Request) { stops++; w.WriteHeader(http.StatusNoContent) },
+					"POST /containers/{id}/stop": func(w http.ResponseWriter, _ *http.Request) { stops.Add(1); w.WriteHeader(http.StatusNoContent) },
 				}
 				calls["POST /containers/{id}/exec"] = func(w http.ResponseWriter, r *http.Request) {
-					stops = 0 // one is of the container from before
+					stops.Store(0) // one is of the container from before
 					if hanging {
 						hangs(w, r)
 					}
@@ -123,12 +125,12 @@ func TestFailedCheck(t *testing.T) {
 				if _, err := m.ensure(ctx, "a"); err == nil || !strings.Contains(err.Error(), "not ready") {
 					t.Error(state, err)
 				}
-				if stops != want {
-					t.Errorf("%s, hanging %t: stopped %d times", state, hanging, stops)
+				if got := stops.Load(); got != want {
+					t.Errorf("%s, hanging %t: stopped %d times", state, hanging, got)
 				}
 				// It can still be stopped, as for a restart.
-				if err := m.stop(t.Context(), "a"); err != nil || stops != want+1 {
-					t.Error(state, stops, err)
+				if err := m.stop(t.Context(), "a"); err != nil || stops.Load() != want+1 {
+					t.Error(state, stops.Load(), err)
 				}
 			})
 		}
@@ -163,20 +165,29 @@ func TestHangingStart(t *testing.T) {
 // Docker makes a new instance's volume only after the manager gave up. The next try makes another, and that is the home.
 func TestVolumeMadeLate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex // guards volumes and late
 		var volumes, late []volume.Volume
 		m := inState(t, container.StateExited, map[string]http.HandlerFunc{
 			"GET /volumes": func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
 				answer(w, http.StatusOK, volume.ListResponse{Volumes: volumes})
 			},
 			"POST /volumes/create": func(w http.ResponseWriter, r *http.Request) {
 				var v volume.Volume
 				json.NewDecoder(r.Body).Decode(&v)
-				if late == nil {
+				mu.Lock()
+				first := late == nil
+				if first {
 					late = append(late, v)
+				} else {
+					volumes = append(volumes, v)
+				}
+				mu.Unlock()
+				if first {
 					hangs(w, r)
 					return
 				}
-				volumes = append(volumes, v)
 				answer(w, http.StatusCreated, v)
 			},
 		})
@@ -186,8 +197,10 @@ func TestVolumeMadeLate(t *testing.T) {
 			t.Error("no error")
 		}
 		m.ensure(t.Context(), "a")
+		mu.Lock()
 		made := volumes[0].Name
 		volumes = append(volumes, late...)
+		mu.Unlock()
 		if home, err := m.home(t.Context(), "a"); err != nil || home != made {
 			t.Error("home", home, err)
 		}
@@ -231,13 +244,17 @@ func ask(m *manager, method, path string) int {
 // What may take hours still does: a backup, the wait behind it, and emptying a volume in the background.
 func TestLongWorkGoesOn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex // guards removed
 		var removed []string
+		gone := func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(removed) }
 		m := inState(t, container.StateExited, map[string]http.HandlerFunc{
 			"POST /containers/{id}/wait": func(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(4 * time.Hour)
 				answer(w, http.StatusOK, map[string]int{"StatusCode": 0})
 			},
 			"DELETE /volumes/{id}": func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
 				removed = append(removed, r.PathValue("id"))
 				w.WriteHeader(http.StatusNoContent)
 			},
@@ -250,12 +267,12 @@ func TestLongWorkGoesOn(t *testing.T) {
 		if got := <-saved; got != http.StatusOK || time.Since(began) < 4*time.Hour {
 			t.Error("backup:", got, time.Since(began))
 		}
-		if got := <-deleted; got != http.StatusOK || len(removed) != 0 {
-			t.Error("call that waited for the backup:", got, removed)
+		if got := <-deleted; got != http.StatusOK || len(gone()) != 0 {
+			t.Error("call that waited for the backup:", got, gone())
 		}
 		time.Sleep(5 * time.Hour)
-		if !slices.Equal(removed, []string{"ar-t-a-1"}) {
-			t.Error("removed", removed)
+		if !slices.Equal(gone(), []string{"ar-t-a-1"}) {
+			t.Error("removed", gone())
 		}
 	})
 }
