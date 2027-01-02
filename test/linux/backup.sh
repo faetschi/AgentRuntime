@@ -178,6 +178,32 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 	check "with room again it says OK" small
 	umount /root/small
 
+	echo "--- a disk that takes files and then fails to write them, as full thin storage does"
+	bad() { BACKUP_DIR=/root/bad sh deploy/backup.sh >/root/backup.log 2>&1; }
+	mkdir -p /root/bad
+	mount -t tmpfs -o size=50m tmpfs /root/small
+	truncate -s 2G /root/small/disk
+	# Without a journal, as an error there would only make the disk read-only.
+	check "a disk in a file" mkfs.ext4 -q -F -N 1000 -O ^has_journal -E lazy_itable_init=0,nodiscard /root/small/disk
+	check "mount it" mount -o loop,errors=continue /root/small/disk /root/bad
+	sync
+	head -c 100000000 /dev/zero >/root/small/full 2>/dev/null # no new block gets room now
+	cp "$to/$(newest it)" /root/bad/probe
+	refute "writing to it for good" sync /root/bad/probe
+	rm /root/bad/probe
+	cp "$to/$(newest it)" "$volume/it-20210101T000000.000Z.tar.gz"
+	cp -p "$volume"/it-* /root/bad/ && sync # as copied by the script before 2027-01-02, which did not see the error
+	check "they look good" sh -c 'for f in /root/bad/it-*; do gzip -t $f || exit 1; done'
+	ls "$volume" >/root/before
+	for n in 1 2; do
+		refute "exit code 0, run $n" bad
+		check "the last line says it" last 'FAILED.*copies of the instances'
+		check "all stay in Docker" sh -c "ls $volume | sort - /root/before | uniq -d | diff - /root/before"
+	done
+	umount /root/bad /root/small
+	check "on a good disk it says OK" run
+	check "Docker has the 2 newest" [ "$(in_docker)" = 2 ]
+
 	echo "--- wrong settings, and a Docker that does not answer"
 	refute "BACKUP_DAYS=two" sh -c 'BACKUP_DAYS=two sh deploy/backup.sh >/root/backup.log 2>&1'
 	check "the last line says it" last 'FAILED.*BACKUP_DAYS'
