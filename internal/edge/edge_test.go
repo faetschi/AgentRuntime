@@ -765,11 +765,7 @@ func TestOnlyPageVisitsWake(t *testing.T) {
 	v := setup(t)
 	session := v.enter(v.login("ann"), "it")
 	v.manager.set(func() { delete(v.manager.running, "it") })
-	// Not forget: that does nothing while the watcher holds the lock.
-	i := v.e.instance("it")
-	i.mu.Lock()
-	i.started = ""
-	i.mu.Unlock()
+	v.e.forget("it")
 	ensures := v.manager.count(&v.manager.ensures)
 	v.want(v.get(it, "/api", session), 503)
 	v.want(v.get(it, "/", session, header("Sec-Fetch-Mode", "cors"), header("Accept", "text/html")), 503)
@@ -782,7 +778,10 @@ func TestOnlyPageVisitsWake(t *testing.T) {
 		t.Fatal("page visit did not start it")
 	}
 
+	// Without the manager nothing starts, but what runs goes on.
 	v.manager.set(func() { v.manager.err = errors.New("down") })
+	v.want(v.get(it, "/", session, navigate), 200)
+	v.e.forget("it")
 	v.want(v.get(it, "/", session, navigate), 503)
 }
 

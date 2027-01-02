@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/faetschi/agentruntime/internal/managerapi"
@@ -19,25 +20,35 @@ import (
 	"github.com/faetschi/agentruntime/internal/store"
 )
 
-var errStopped = errors.New("the instance is stopped")
+var (
+	errStopped     = errors.New("the instance is stopped")
+	errUnconfirmed = errors.New("the manager must be asked first")
+)
 
 // After this many idle checks in a row that can't count the workers, an instance nobody is connected to is stopped.
-const unreadChecks = 3
+const unreadChecks int32 = 3
 
 type instance struct {
-	// mu serialises start, sync and stop, and guards the next five.
+	// mu serialises start, sync and stop, and guards the next three. Requests to a confirmed run don't wait for it, so
+	// whoever starts, syncs or stops the instance calls forget or claim first.
 	mu      sync.Mutex
-	started string // StartedAt of the run that was last synced, "" when not known to be synced
-	synced  string // the member list that run was told
 	retryAt time.Time
 	kept    time.Time // when a keep-running instance is next checked
-	run     int64     // the store's Run when started was last confirmed
-	unread  int       // idle checks in a row that could not count the workers
+	silent  time.Time // until when a confirmed run is not asked about again, as the manager did not answer
+
+	unread atomic.Int32 // idle checks in a row that could not count the workers
 
 	// guarded by edge.mu
-	conns  map[*conn]struct{}
-	active time.Time
+	started string // StartedAt of the run that was last synced, "" when not known to be synced
+	synced  string // the member list that run was told
+	run     int64  // the store's Run when started was last confirmed
+	conns   map[*conn]struct{}
+	active  time.Time
 }
+
+// askManager is how long the question whether a confirmed run is still the same may take, and noAnswerFor how long it is
+// not asked again after no answer. Shorter than the 15 s between checks of a keep-running instance, so none is left out.
+const askManager, noAnswerFor = 3 * time.Second, 10 * time.Second
 
 // roomAfter is how long an instance must be unused before it is stopped early to make room for another. Shorter could
 // hit someone who is just reloading the page.
@@ -66,12 +77,6 @@ func (e *edge) touch(i *instance) {
 	e.mu.Unlock()
 }
 
-func (e *edge) open(i *instance) int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return len(i.conns)
-}
-
 // idleFor reports whether nothing has used the instance for the idle timeout.
 func (e *edge) idleFor(i *instance) bool {
 	e.mu.Lock()
@@ -82,52 +87,108 @@ func (e *edge) idleFor(i *instance) bool {
 // admit returns nil once the instance runs and has been told the current members. Only wake may start it.
 func (e *edge) admit(ctx context.Context, id string, wake bool) error {
 	i := e.instance(id)
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	err := e.admitLocked(ctx, i, id, wake)
+	err := errUnconfirmed
+	if !wake {
+		// Without i.mu: whoever has it may be waiting for the manager.
+		_, err = e.confirmed(i, id)
+	}
+	if errors.Is(err, errUnconfirmed) {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		err = e.admitLocked(ctx, i, id, wake)
+	}
 	if err == nil {
-		i.unread = 0
+		i.unread.Store(0)
 		e.touch(i)
 	}
 	return err
 }
 
-func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake bool) error {
+// rights is what the store says about an instance.
+type rights struct {
+	members, admins []string
+	projects        map[string]string
+	list            string // all of these, to compare
+	run             int64
+}
+
+// confirmed returns errUnconfirmed unless the instance is known to run and was told the current rights. Nothing here
+// waits for the manager.
+func (e *edge) confirmed(i *instance, id string) (now rights, err error) {
 	// It may have been deleted while this waited for its turn, and must not come back then.
 	if err := e.store.HasInstance(id); err != nil {
-		i.started = ""
-		return err
+		e.forget(id)
+		return now, err
 	}
-	members, admins, projects, err := e.store.Allowed(id)
+	if now.members, now.admins, now.projects, err = e.store.Allowed(id); err != nil {
+		return now, err
+	}
+	names, err := json.Marshal(now.projects)
 	if err != nil {
-		return err
+		return now, err
 	}
-	names, err := json.Marshal(projects)
-	if err != nil {
-		return err
+	now.list = strings.Join(now.members, ",") + "|" + strings.Join(now.admins, ",") + "|" + string(names)
+	if now.run, err = e.store.Run(id); err != nil {
+		return now, err
 	}
-	list := strings.Join(members, ",") + "|" + strings.Join(admins, ",") + "|" + string(names)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// A restart by the admin page or a command, another process, shows in run, which is odd while it goes on.
+	if i.started == "" || i.synced != now.list || now.run != i.run || now.run%2 != 0 {
+		return now, errUnconfirmed
+	}
+	return now, nil
+}
+
+func (e *edge) confirm(i *instance, started string, now rights) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	i.started, i.synced, i.run = started, now.list, now.run
+}
+
+// startedAt is the run that was last confirmed, "" if none is.
+func (e *edge) startedAt(i *instance) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return i.started
+}
+
+func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake bool) error {
 	// Read before asking the manager, so a restart that begins meanwhile is noticed next time.
-	run, err := e.store.Run(id)
-	if err != nil {
+	now, err := e.confirmed(i, id)
+	known := err == nil
+	if err != nil && !errors.Is(err, errUnconfirmed) {
 		return err
 	}
-	// Waking asks the manager every time, so a restart behind our back is noticed. A restart by the admin page or a
-	// command, another process, shows in run, which is odd while it goes on.
-	if !wake && i.started != "" && i.synced == list && run == i.run && run%2 == 0 {
+	// Waking asks the manager every time, so a restart behind our back is noticed.
+	if known && (!wake || time.Now().Before(i.silent)) {
 		return nil
 	}
-	status, err := e.manager.Status(ctx, id)
+	asking, cancel := ctx, context.CancelFunc(func() {})
+	if known {
+		asking, cancel = context.WithTimeout(ctx, askManager)
+	}
+	status, err := e.manager.Status(asking, id)
+	cancel()
 	if err != nil {
+		// Only without any answer: a refusal says that something is wrong with the instance. And only if it is still
+		// confirmed: a request may have failed or the rights changed meanwhile.
+		if known && ctx.Err() == nil && !errors.As(err, new(*managerapi.Error)) {
+			if _, changed := e.confirmed(i, id); changed == nil {
+				i.silent = time.Now().Add(noAnswerFor)
+				slog.Warn("the manager does not answer, going on with the run known before", "instance", id, "error", err)
+				return nil
+			}
+		}
 		return err
 	}
 	wasRunning := status.State == managerapi.Running
 	if !wasRunning && !wake {
-		i.started = ""
+		e.forget(id)
 		return errStopped
 	}
-	if !wasRunning || status.StartedAt != i.started {
-		i.started = ""
+	if !wasRunning || status.StartedAt != e.startedAt(i) {
+		e.forget(id)
 		if !wasRunning {
 			if err := e.mayStart(ctx, id); err != nil {
 				return err
@@ -155,15 +216,15 @@ func (e *edge) admitLocked(ctx context.Context, i *instance, id string, wake boo
 				return err
 			}
 		}
-	} else if list == i.synced {
-		i.run = run
+	} else if now.list == i.synced {
+		e.confirm(i, status.StartedAt, now)
 		return nil
 	}
-	i.started = ""
-	if err := e.sync(ctx, id, members, admins, projects); err != nil {
+	e.forget(id)
+	if err := e.sync(ctx, id, now.members, now.admins, now.projects); err != nil {
 		return fmt.Errorf("sync: %w", err)
 	}
-	i.started, i.synced, i.run = status.StartedAt, list, run
+	e.confirm(i, status.StartedAt, now)
 	return nil
 }
 
@@ -194,14 +255,24 @@ func (e *edge) sync(ctx context.Context, id string, members, admins []string, pr
 	return nil
 }
 
-// forget makes the next request ask the manager again.
+// forget makes the next request wait for i.mu and ask the manager again.
 func (e *edge) forget(id string) {
 	i := e.instance(id)
-	// A start or stop in progress sets the state itself.
-	if i.mu.TryLock() {
-		i.started = ""
-		i.mu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	i.started = ""
+}
+
+// claim is forget for an instance nobody has used for so long, and false for another. Both in one step: a request is in
+// conns before it looks whether the run is confirmed, so either it is seen here or it waits for i.mu.
+func (e *edge) claim(i *instance, unused time.Duration) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(i.conns) != 0 || time.Since(i.active) < unused {
+		return false
 	}
+	i.started = ""
+	return true
 }
 
 // watch closes connections that are no longer allowed, syncs changed member lists and stops idle instances.
@@ -309,7 +380,8 @@ func (e *edge) maintain(ctx context.Context) {
 		idle := asked && !in.KeepRunning && e.idleFor(i)
 		if idle && (listErr != nil || states[in.ID].State != managerapi.Running) {
 			if listErr == nil {
-				i.started, i.unread = "", 0
+				e.forget(in.ID)
+				i.unread.Store(0)
 			}
 			e.touch(i)
 			i.mu.Unlock()
@@ -329,7 +401,7 @@ func (e *edge) maintain(ctx context.Context) {
 			if start {
 				i.kept = time.Now().Add(15 * time.Second)
 			}
-			if start || i.started != "" && time.Now().After(i.retryAt) {
+			if start || e.startedAt(i) != "" && time.Now().After(i.retryAt) {
 				if err := e.admitLocked(ctx, i, in.ID, start); err != nil && !errors.Is(err, errStopped) {
 					i.retryAt = time.Now().Add(5 * time.Second)
 					// Each try would measure the instance again.
@@ -343,7 +415,7 @@ func (e *edge) maintain(ctx context.Context) {
 	}
 }
 
-// stopIdle is called with i.mu held, so nobody is being let in meanwhile.
+// stopIdle is called with i.mu held.
 func (e *edge) stopIdle(ctx context.Context, i *instance, id string) {
 	// Whatever comes of it, look again only after another idle period.
 	defer e.touch(i)
@@ -353,31 +425,33 @@ func (e *edge) stopIdle(ctx context.Context, i *instance, id string) {
 		return
 	}
 	if status.State != managerapi.Running {
-		i.started = ""
+		e.forget(id)
 		return
 	}
-	// A request may have arrived and be waiting for i.mu.
 	switch {
-	case e.open(i) != 0:
-		i.unread = 0
+	case !e.idleFor(i): // used while the manager was asked
+		i.unread.Store(0)
 		return
 	case status.Workers > 0:
-		i.unread = 0
+		i.unread.Store(0)
 		slog.Info("instance kept running: busy", "instance", id, "workers", status.Workers)
 		return
 	case status.Workers < 0:
 		// Unknown counts as busy, but not for ever: that would hold a place among the running ones.
-		if i.unread++; i.unread < unreadChecks {
+		if i.unread.Add(1) < unreadChecks {
 			return
 		}
 		slog.Warn("stopping an instance nobody is connected to, as its workers can't be read", "instance", id)
 	}
-	e.stopAndRecord(ctx, i, id, "idle")
+	if e.claim(i, e.idle) {
+		e.stopAndRecord(ctx, i, id, "idle")
+	}
 }
 
 // stopAndRecord is called with i.mu held.
 func (e *edge) stopAndRecord(ctx context.Context, i *instance, id, why string) bool {
-	i.started, i.unread = "", 0
+	e.forget(id)
+	i.unread.Store(0)
 	if _, err := e.manager.Stop(ctx, id); err != nil {
 		slog.Error("stopping instance", "instance", id, "error", err)
 		return false
@@ -387,12 +461,6 @@ func (e *edge) stopAndRecord(ctx context.Context, i *instance, id, why string) b
 		slog.Error("audit", "error", err)
 	}
 	return true
-}
-
-func (e *edge) unused(i *instance) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.unusedLocked(i)
 }
 
 // unusedLocked is called with e.mu held.
@@ -437,7 +505,7 @@ func (e *edge) makeRoom(ctx context.Context) bool {
 			continue
 		}
 		status, err := e.manager.StatusWithWorkers(ctx, c.id)
-		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && status.Programs == 0 && e.unused(c.i) &&
+		stopped := err == nil && status.State == managerapi.Running && status.Workers == 0 && status.Programs == 0 && e.claim(c.i, min(e.idle, roomAfter)) &&
 			e.stopAndRecord(ctx, c.i, c.id, "to make room")
 		c.i.mu.Unlock()
 		if stopped {
