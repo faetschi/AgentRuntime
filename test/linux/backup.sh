@@ -136,7 +136,7 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 	touch "$(files_of it)/made-later"
 	old=it-20210101T000000.000Z.tar.gz
 	refute "a restore of one that is only in the folder" ar instance restore it $old
-	check "guide: copy it back into Docker" sh -c "cd $to && docker run --rm -v other-backups:/b -v \"\$PWD:/in\" alpine cp /in/$old /b/"
+	check "guide: copy it back into Docker" docker run --rm -v other-backups:/b -v "$to:/in:ro" alpine cp /in/$old /b/
 	check "guide: restore it" ar instance restore it $old
 	check "the instance is as it was then" sh -c "[ -s $(files_of it)/backup.bin ] && [ ! -e $(files_of it)/made-later ]"
 
