@@ -19,15 +19,6 @@ type Manager interface {
 	Remove(ctx context.Context, id string) error
 }
 
-// Disable disables a user and returns their instances, which need a Restart.
-func Disable(db *store.Store, name string) ([]store.Instance, error) {
-	theirs, err := db.InstancesOfUser(name)
-	if err != nil {
-		return nil, err
-	}
-	return theirs, db.SetDisabled(name, true)
-}
-
 // What Restart did.
 const (
 	NotRunning = iota
@@ -43,11 +34,21 @@ func settle(done func(), err *error) {
 	}
 }
 
-// Restart ends every program in a running instance: someone who just lost access may have left some.
-func Restart(ctx context.Context, db *store.Store, m Manager, id string) (did int, err error) {
+// Restart ends every program in a running instance: someone who just lost access may have left some. Tried again for the
+// same job, it leaves a later run alone.
+func Restart(ctx context.Context, db *store.Store, m Manager, job *store.Job) (did int, err error) {
+	id := job.Instance
 	status, err := m.Status(ctx, id)
 	if err != nil || status.State != managerapi.Running {
 		return NotRunning, err
+	}
+	if job.Run == "" {
+		if err := db.SetJobRun(job.ID, status.StartedAt); err != nil {
+			return NotRunning, err
+		}
+		job.Run = status.StartedAt
+	} else if job.Run != status.StartedAt {
+		return Restarted, nil
 	}
 	done, err := db.Changing(id)
 	if err != nil {

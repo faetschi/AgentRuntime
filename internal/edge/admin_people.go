@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/faetschi/agentruntime/internal/store"
 )
 
 // Changing a person's display name and deleting a person.
@@ -58,19 +60,13 @@ func (a *admin) deletePerson() {
 		a.confirmDeletePerson(http.StatusBadRequest, "Type "+p.Name+" to confirm.")
 		return
 	}
-	// As in startJob. The restarts are already recorded: if edge stops here, the next one runs them.
-	a.jobs.mu.Lock()
-	restarts, err := a.db.DeleteUser(p.Name, a.r.PostFormValue("no-restart") == "")
-	for _, job := range restarts {
-		a.launch(job, false)
-	}
-	a.jobs.mu.Unlock()
+	restarts, err := a.endAccess(func() ([]store.Job, error) { return a.db.DeleteUser(p.Name, a.r.PostFormValue("no-restart") == "") })
 	if err != nil {
 		a.personError(http.StatusBadRequest, "delete", sentence(err))
 		return
 	}
 	what := "deleted"
-	if len(restarts) > 0 {
+	if restarts > 0 {
 		what = "deleted-restarts"
 	}
 	a.to("/admin/people", what)

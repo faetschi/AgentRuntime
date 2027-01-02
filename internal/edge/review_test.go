@@ -14,6 +14,7 @@ import (
 	"github.com/faetschi/agentruntime/internal/actions"
 	"github.com/faetschi/agentruntime/internal/aikeys"
 	"github.com/faetschi/agentruntime/internal/managerapi"
+	"github.com/faetschi/agentruntime/internal/store"
 )
 
 func text(res *http.Response) string {
@@ -248,7 +249,7 @@ func TestRestartByCommand(t *testing.T) {
 	v.mu.Lock()
 	v.syncFail = true // the new run can't be told the members
 	v.mu.Unlock()
-	if _, err := actions.Restart(t.Context(), v.db, v.manager, "it"); err != nil {
+	if _, err := actions.Restart(t.Context(), v.db, v.manager, &store.Job{Instance: "it"}); err != nil {
 		t.Fatal(err)
 	}
 	v.want(v.get(it, "/api", session), 503)
@@ -298,7 +299,7 @@ func TestCancelledBackupByCommand(t *testing.T) {
 func TestRestartDoesNotStartAgain(t *testing.T) {
 	v := setup(t)
 	v.manager.set(func() { v.manager.running["it"], v.manager.running["legal"], v.manager.max = "x", "x", 1 })
-	v.must(v.e.startJob("it", "restart", "ann", true, nil))
+	v.must(v.e.startJob("it", "restart", "ann", nil))
 	v.settled()
 	if j := v.job("it"); j.State != "failed" || !strings.Contains(j.Message, "was stopped") || strings.Contains(j.Message, "programs") {
 		t.Fatal(j)
@@ -358,9 +359,9 @@ func TestDeleteReleasesKey(t *testing.T) {
 func TestDiskWarning(t *testing.T) {
 	v := setup(t)
 	ann := v.boss()
-	for free, want := range map[int64]bool{90: false, 9: true} {
+	for free, want := range map[int64]string{90: "", 9: "Backups are refused now. Below 5.0 GB no instance starts", 4: "No instance starts now, and backups"} {
 		v.manager.set(func() { v.manager.limits = managerapi.Limits{DiskFree: free << 30, DiskTotal: 100 << 30} })
-		if page := v.view(ann, "/admin", 200); strings.Contains(page, "nearly full") != want {
+		if page := v.view(ann, "/admin", 200); strings.Contains(page, "nearly full") != (want != "") || !strings.Contains(page, want) {
 			t.Fatal(free, page)
 		}
 	}
@@ -369,7 +370,8 @@ func TestDiskWarning(t *testing.T) {
 func TestUserNamesInAudit(t *testing.T) {
 	v := setup(t)
 	v.must(v.db.AddMember("legal", "BOB", false))
-	v.must(v.db.RemoveMember("legal", "Bob"))
+	_, err := v.db.RemoveMember("legal", "Bob", false)
+	v.must(err)
 	v.must(v.db.SetDisabled("BoB", true))
 	v.must(v.db.SetDisabled("BOB", false))
 	v.must(v.db.SetPassword("Bob", password))

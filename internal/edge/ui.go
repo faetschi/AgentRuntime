@@ -280,6 +280,6 @@ const uiParts = `
 {{define "stays"}}<li class="stays">{{icon "check"}}<span>{{.}}</span></li>{{end}}
 
 {{define "jobs"}}{{if .Jobs}}{{template "panel" (panel "jobs" "Recent actions")}}
-<table><tbody>{{range .Jobs}}<tr id="job-{{.ID}}" data-ended="{{ended .}}"><td class="name" data-label="Action">{{.Action}}</td><td data-label="State">{{if eq .State "failed"}}{{template "lamp" (lamp "failed" "Failed")}}{{else if eq .State "done"}}{{template "lamp" (lamp "ok" "Done")}}{{else if eq .State "waiting"}}{{template "lamp" (lamp "busy" "Waiting")}}{{else}}{{template "lamp" (lamp "busy" "Working")}}{{end}}</td><td data-label="Result"><small>{{.Message}}</small></td><td data-label="By"><small>{{.Actor}}, {{template "time" (ago .At)}}</small></td></tr>
+<table><tbody>{{range .Jobs}}<tr id="job-{{.ID}}" data-ended="{{ended .}}"><td class="name" data-label="Action">{{.Action}}</td><td data-label="State">{{if eq .State "failed" "retrying"}}{{template "lamp" (lamp "failed" "Failed")}}{{else if eq .State "done"}}{{template "lamp" (lamp "ok" "Done")}}{{else if eq .State "waiting"}}{{template "lamp" (lamp "busy" "Waiting")}}{{else}}{{template "lamp" (lamp "busy" "Working")}}{{end}}</td><td data-label="Result"><small>{{.Message}}</small></td><td data-label="By"><small>{{.Actor}}, {{template "time" (ago .At)}}</small></td></tr>
 {{end}}</tbody></table>{{template "panelEnd"}}{{end}}{{end}}
 `

@@ -650,7 +650,7 @@ func (v *env) upgrade(session string) (net.Conn, *bufio.Reader) {
 
 func TestRevocationClosesConnections(t *testing.T) {
 	for name, revoke := range map[string]func(*store.Store) error{
-		"member removed":   func(db *store.Store) error { return db.RemoveMember("it", "ann") },
+		"member removed":   func(db *store.Store) error { _, err := db.RemoveMember("it", "ann", false); return err },
 		"user disabled":    func(db *store.Store) error { return db.SetDisabled("ann", true) },
 		"password changed": func(db *store.Store) error { return db.SetPassword("ann", "another long password") },
 		"instance deleted": func(db *store.Store) error { return db.DeleteInstance("it") },
@@ -696,7 +696,8 @@ func TestSync(t *testing.T) {
 	}
 	v.syncFail = true
 	v.mu.Unlock()
-	v.must(v.db.RemoveMember("it", "bob"))
+	_, err := v.db.RemoveMember("it", "bob", false)
+	v.must(err)
 	v.want(v.get(it, "/", session), 503)
 	v.mu.Lock()
 	v.syncFail = false

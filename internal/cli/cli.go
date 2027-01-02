@@ -1,4 +1,4 @@
-// Package cli is the admin commands, as listed in docs/contracts.md.
+// Package cli is the admin commands, as listed in docs/reference.md and docs/contracts.md.
 package cli
 
 import (
@@ -112,17 +112,21 @@ func Run(ctx context.Context, args []string) error {
 		}
 		return db.SetPassword(pos[0], password)
 	case "user disable":
-		theirs, err := actions.Disable(db, pos[0])
-		if err != nil || noRestart {
+		jobs, err := db.Disable(pos[0], !noRestart)
+		if err != nil {
 			return err
 		}
-		return restart(ctx, db, table, theirs)
+		return restart(ctx, db, table, jobs)
 	case "user enable":
 		return db.SetDisabled(pos[0], false)
 	case "user rename":
 		return db.RenameUser(pos[0], pos[1])
 	case "user delete":
-		return deleteUser(ctx, db, table, pos[0], !noRestart)
+		jobs, err := db.DeleteUser(pos[0], !noRestart)
+		if err != nil {
+			return err
+		}
+		return restart(ctx, db, table, jobs)
 	case "user admin":
 		if pos[1] != "on" && pos[1] != "off" {
 			return Usage()
@@ -151,10 +155,11 @@ func Run(ctx context.Context, args []string) error {
 	case "member add":
 		return db.AddMember(pos[0], pos[1], admin)
 	case "member remove":
-		if err := db.RemoveMember(pos[0], pos[1]); err != nil || noRestart {
+		jobs, err := db.RemoveMember(pos[0], pos[1], !noRestart)
+		if err != nil {
 			return err
 		}
-		return restart(ctx, db, table, []store.Instance{{ID: pos[0]}})
+		return restart(ctx, db, table, jobs)
 	case "member list":
 		if err := db.HasInstance(pos[0]); err != nil {
 			return err
@@ -272,16 +277,12 @@ func managerClient() (*managerapi.Client, error) {
 	}, nil
 }
 
-// deleteUser runs the restarts recorded with the deletion. Interrupted, it marks what is left failed. Killed, the jobs
-// stay waiting and edge runs them at its next start.
-func deleteUser(ctx context.Context, db *store.Store, out io.Writer, name string, restarting bool) error {
-	jobs, err := db.DeleteUser(name, restarting)
-	if err != nil {
-		return err
-	}
+// restart runs the restarts recorded when someone lost access. Interrupted, it marks what is left failed. Killed, the
+// jobs stay waiting and edge runs them at its next start.
+func restart(ctx context.Context, db *store.Store, out io.Writer, jobs []store.Job) error {
 	var failed error
 	for n, j := range jobs {
-		err := restart(ctx, db, out, []store.Instance{{ID: j.Instance}})
+		err := restartOne(ctx, db, out, &j)
 		if err != nil && ctx.Err() != nil {
 			var left []string
 			for _, j := range jobs[n:] {
@@ -299,25 +300,21 @@ func deleteUser(ctx context.Context, db *store.Store, out io.Writer, name string
 	return failed
 }
 
-// restart ends every program in the running ones of these instances: someone who just lost access may have left some.
-func restart(ctx context.Context, db *store.Store, out io.Writer, instances []store.Instance) error {
+func restartOne(ctx context.Context, db *store.Store, out io.Writer, job *store.Job) error {
 	manager, err := managerClient()
 	if err != nil {
 		return err
 	}
-	var failed error
-	for _, i := range instances {
-		did, err := actions.Restart(ctx, db, manager, i.ID)
-		if did == actions.Restarted {
-			fmt.Fprintf(out, "Restarted %s, so nothing they left running goes on.\n", i.ID)
-		}
-		if err != nil && did == actions.LeftStopped {
-			failed = errors.Join(failed, fmt.Errorf("access has ended and %s was stopped, but starting it again failed. Cause: %w", i.ID, err))
-		} else if err != nil {
-			failed = errors.Join(failed, fmt.Errorf("access has ended, but %s was not restarted, so programs they left there may still run. Run this to end them: instance stop %[1]s. Cause: %[2]w", i.ID, err))
-		}
+	did, err := actions.Restart(ctx, db, manager, job)
+	if did == actions.Restarted {
+		fmt.Fprintf(out, "Restarted %s, so nothing they left running goes on.\n", job.Instance)
 	}
-	return failed
+	if err != nil && did == actions.LeftStopped {
+		return fmt.Errorf("access has ended and %s was stopped, but starting it again failed. Cause: %w", job.Instance, err)
+	} else if err != nil {
+		return fmt.Errorf("access has ended, but %s was not restarted, so programs they left there may still run. Run this to end them: instance stop %[1]s. Cause: %[2]w", job.Instance, err)
+	}
+	return nil
 }
 
 // readSecret asks each prompt on a terminal and wants the same answer, and otherwise takes the first line of standard input.

@@ -66,7 +66,7 @@ func (m *manager) backup(ctx context.Context, id string) (managerapi.BackupFile,
 	if err != nil {
 		return none, err
 	}
-	if err := m.diskFull(); err != nil {
+	if err := m.diskFull(managerapi.BackupLevel); err != nil {
 		return none, err
 	}
 	if running(c) {
@@ -111,7 +111,7 @@ func (m *manager) restore(ctx context.Context, id, file string) error {
 	if !validBackupFile(id, file) {
 		return invalid("not a backup file of this instance")
 	}
-	if err := m.diskFull(); err != nil {
+	if err := m.diskFull(managerapi.StartLevel); err != nil {
 		return err
 	}
 	if err := m.stop(ctx, id); err != nil {
@@ -187,11 +187,15 @@ func (m *manager) helper(ctx context.Context, home string, readOnly bool, script
 		return m.run(ctx, o)
 	}
 	o.mounts = append(o.mounts, mount.Mount{Type: mount.TypeVolume, Source: home, Target: "/data", ReadOnly: readOnly})
+	level := managerapi.StartLevel
+	if readOnly { // a backup
+		level = managerapi.BackupLevel
+	}
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	go func() {
 		for ctx.Err() == nil {
-			if err := m.diskFull(); err != nil {
+			if err := m.diskFull(level); err != nil {
 				stop(err)
 			}
 			time.Sleep(time.Second)

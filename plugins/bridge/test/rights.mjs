@@ -1,4 +1,4 @@
-// Who can change what. The table in docs/setup.md is this one. limited.test.ts tries it on Pi Roam's test server, and
+// Who can change what. The table in docs/people.md is this one. limited.test.ts tries it on Pi Roam's test server, and
 // test/e2e in a running instance, which gets this file on standard input. After a Pi Roam update with other rules, one of
 // them fails: check then what limited rights still protect.
 

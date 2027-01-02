@@ -1,142 +1,94 @@
 # AgentRuntime
 
-AgentRuntime runs unmodified [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam), a workspace where people and AI agents work together, for a company on one Linux server. Each person or team gets their own container behind a common login. It is for IT teams that want to offer AI agents without handing out the company's AI key.
+AgentRuntime gives each person or team in your company their own AI workspace, on one server of your own.
 
-## What you can do
-
-- Give each person or team its own workspace.
-- Log people in with company or local accounts.
-- Share an AI key that never enters a container, with budgets per team through an optional gateway.
-- Manage people and instances on an admin page.
-- Back up and restore instances.
-
-## How it works
-
-An **instance** is one Pi Roam container with its own saved files and its own network.
+Each workspace is an **instance**: a container with [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam), an open source program in which people and AI agents work together in the browser. Agents can chat, write documents, and run code in there. AgentRuntime adds what a company needs around it: one login, separation between teams, AI keys that stay out of the containers, limits, backups and an admin page.
 
 ```mermaid
 flowchart LR
-    U["People<br/>browser"] --> C["Caddy<br/>HTTPS"] --> E["edge<br/>login"]
-    E --> A["Alice's instance"]
-    E --> T["IT team's instance"]
-```
-
-`edge` checks on every request that you are a member. The check is outside the container, so nothing inside can let someone else in.
-
-```mermaid
-flowchart LR
-    U["People<br/>browser"] --> C["Caddy<br/>HTTPS"] --> E["edge<br/>login"]
-    E --> A["Alice's instance"]
-    E --> T["IT team's instance"]
-    E -->|"start, stop"| M["manager<br/>controls Docker"]
-    M -.-> A
-    M -.-> T
-```
-
-Instances start when opened and stop when idle. Control of Docker is as powerful as root, so only `manager` has it, out of reach of the internet.
-
-```mermaid
-flowchart LR
-    U["People<br/>browser"] --> C["Caddy<br/>HTTPS"] --> E["edge<br/>login"]
-    E --> A["Alice's instance"]
-    E --> T["IT team's instance"]
-    E -->|"start, stop"| M["manager<br/>controls Docker"]
-    M -.-> A
-    M -.-> T
-    A --> G["egress<br/>adds the AI key"]
+    P["People<br/>browser"] --> L["AgentRuntime<br/>HTTPS, login, admin page"]
+    L --> A["Alice's instance"]
+    L --> T["IT team's instance"]
+    A --> G["AgentRuntime<br/>the only way out,<br/>adds the AI key"]
     T --> G
-    G --> L["AI models"]
-    G --> I["Internet"]
+    G --> AI["AI provider"]
+    G --> W["Internet"]
 ```
 
-`egress` is an instance's only way out. It blocks the server, the company network and cloud metadata addresses, and it puts the real AI key on AI requests.
+Instances start when someone opens them and stop when nobody uses them.
 
-People in a shared instance share its files, plugins and agents, so they must trust each other.
+## Is it for you?
 
-## Quick start
+| A good fit | Not a fit |
+|---|---|
+| An IT team wants to offer AI agents to colleagues | You want to let in customers or strangers. Containers share the server's kernel, which is not enough against hostile users. |
+| One Linux server with Docker is enough | You need several servers, or no downtime |
+| The company pays for the AI, and nobody should see the key | You must control which websites agents reach. Anyone with a terminal in an instance can send data out. |
+| The people in a team trust each other | People who share an instance must be kept apart from each other. Give each their own instance instead. |
 
-To try it on your own computer you need Git, Docker Engine 28+ with Compose (or Docker Desktop), 5 GB of disk, free ports 80 and 443, and either a Linux or macOS shell with `openssl`, or Windows PowerShell.
+**How far it is:** an early version. Every change is tested on Ubuntu 24.04 machines at GitHub, and every night with reboots, crashes, full disks and a restore on an empty server. But nobody has used it for real work on a Linux server of their own yet, and no large group has used it at all. [What is not proven yet](PLAN.md#not-proven-yet)
+
+## Try it
+
+You need Git, Docker Desktop (or Docker Engine 28 or newer with Compose), 5 GB of disk and free ports 80 and 443. The commands are the same in PowerShell, on macOS and on Linux.
 
 ```bash
 git clone https://github.com/faetschi/AgentRuntime.git
 cd AgentRuntime
 cp .env.example .env
+docker run --rm alpine sh -c "head -c 32 /dev/urandom | base64"
 ```
 
-Put a random secret into `.env`. On Linux and macOS:
-
-```bash
-chmod 600 .env
-sed -i.bak "s/^AGENTRUNTIME_SECRET=$/AGENTRUNTIME_SECRET=$(openssl rand -hex 32)/" .env && rm .env.bak
-```
-
-On Windows, in PowerShell:
-
-```powershell
-$bytes = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-$secret = [BitConverter]::ToString($bytes) -replace '-'
-[IO.File]::WriteAllText("$PWD\.env", ([IO.File]::ReadAllText("$PWD\.env") -replace '(?m)^AGENTRUNTIME_SECRET=$', "AGENTRUNTIME_SECRET=$secret"))
-```
-
-Set `OPENCODE_API_KEY` in `.env` to share one OpenCode key. Without it, each person adds a key in Pi Roam under **Models → Add provider**, stored in their instance. [Other ways to connect the AI](docs/setup.md#3-connect-the-ai).
-
-If port 443 or 80 is taken, as happens on Windows, [set `AGENTRUNTIME_HTTPS_PORT` or `AGENTRUNTIME_HTTP_PORT`](docs/setup.md#1-start) in `.env`. Another HTTPS port is part of the address, as in `https://agentruntime.localhost:8443`.
+The last command prints a random secret. Open the file `.env` and paste it right after `AGENTRUNTIME_SECRET=`. Then start AgentRuntime, which takes several minutes the first time, and create a person with an instance:
 
 ```bash
 docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --wait
-```
-
-The first build takes several minutes. Create a user (password: 12 characters or more):
-
-```bash
 docker exec -it agentruntime-edge agentruntime user add alice
-```
-
-Create the user's instance:
-
-```bash
 docker exec agentruntime-edge agentruntime instance create alice
 docker exec agentruntime-edge agentruntime member add alice alice --admin
 ```
 
-Open <https://agentruntime.localhost>, log in as `alice` and open the instance. The browser warns that the connection is not private. That is expected: [how to remove the warning](docs/setup.md#https-without-the-browser-warning).
+Open <https://agentruntime.localhost> and log in as `alice`. Your browser warns about the certificate. That is expected on a test PC.
 
-## What computer do you need?
-
-One instance per person, with everyone at work at the same time:
-
-| People | Memory: open, nobody asks anything | Memory: all working | Server we suggest | Disk |
-|---|---|---|---|---|
-| 1 | 2.3 GB | 3 GB | 4 GB | 40 GB |
-| 5 | 3.5 GB | 7 GB | 8 GB | 80 GB |
-| 15 | 6.5 GB | 17 GB | 32 GB | 160 GB |
-| 50 | 17 GB | 52 GB | 64 GB | 320 GB |
-
-Calculated, not measured: 2 GB for the server, 0.3 GB per open or 1 GB per working instance, and 20 GB of disk plus 5 GB per person. Add 0.3 GB for the AI gateway and disk for backups. Big builds need up to 4 GB per instance. CPU is not sized. For 50 at once, set `AGENTRUNTIME_MAX_RUNNING=50`. [What was measured](docs/setup.md#how-big-a-server).
-
-## Where it stands
-
-An early version, tested on Docker Desktop and simulated Linux servers, with real Anthropic tasks.
-
-Not proven yet:
-
-- No real server, no large group of real users (load test: 20 instances, 60 simulated people).
-- Company login is tested with Keycloak only, OpenCode never with a paid key.
-- Pi Roam is very new and calls itself experimental.
-
-Not there yet:
-
-- Walls between people who share an instance.
-- A list of allowed websites: anyone with a shell can send data out.
-- Isolation against hostile users: containers share the server's kernel.
-- More than one server.
+[Try it on your PC](docs/try-it.md) has the same steps with what you should see after each one, connects the AI, and says how to remove everything.
 
 ## Guides
 
-- [Setup](docs/setup.md): install, real server, company login, backups, troubleshooting
-- [Architecture](architecture.md): the parts and how a task flows
-- [Contracts](docs/contracts.md): settings and APIs, for developers
-- [Plan](PLAN.md): the reasons and what comes next
+**Start**
+
+- [Try it on your PC](docs/try-it.md)
+- [Run it on a server](docs/server.md): size, domain, certificate, firewall
+
+**Set up**
+
+- [People, teams and rights](docs/people.md)
+- [AI keys and models](docs/ai-keys.md)
+- [Company login](docs/company-login.md): Microsoft Entra ID, Keycloak, Okta, Google Workspace
+
+**Keep it running**
+
+- [Everyday operations](docs/operations.md): admin page, health, what to watch
+- [Backup, restore and update](docs/backup.md)
+- [When something doesn't work](docs/troubleshooting.md)
+
+**Only if you need it**
+
+- [HTTPS and certificates](docs/https.md)
+- [Company network](docs/company-network.md): proxies, your own certificate authority, a registry
+- [AI gateway](docs/ai-gateway.md): budgets, costs, OpenAI, Gemini, Azure or your own AI server
+- [Disk limits](docs/disk.md)
+
+**Look up**
+
+- [Commands and settings](docs/reference.md)
+- [Glossary](docs/glossary.md)
+
+**Understand and change**
+
+- [How it works](docs/how-it-works.md): the parts, a task's way through them, security
+- [Contributing](CONTRIBUTING.md): build, test, where things are
+- [Contracts between the parts](docs/contracts.md): the exact APIs and rules, for developers
+- [Plan](PLAN.md): the decisions, their reasons, and what comes next
 
 ## Licence
 

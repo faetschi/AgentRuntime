@@ -1,5 +1,7 @@
 # An AI gateway behind egress: Bifrost or LiteLLM?
 
+This is the decision and its reasons. To set the gateway up, read [AI gateway](../ai-gateway.md).
+
 Tested on 2026-12-29 with fake providers. No real keys, no real AI requests.
 
 ## Recommendation
@@ -44,7 +46,7 @@ Bifrost 2.10.0 (one container, SQLite) and LiteLLM 1.115.1 (container plus Postg
 - **It does far more than we need** (MCP, agents, voice, skills). All of that is more that can break. `egress` only lets model requests through, which hides most of it from instances.
 - **It is young and moves fast.** Version 2 is new. Two of its advisories name a package with no fixed version: unauthenticated realtime (voice) routes, and provider addresses that reach internal hosts. The second needs admin access.
 - **Its translating routes must not be used.** With every provider allowed all models, a Claude request even went to the OpenAI and Gemini fakes.
-- **Prices come from the vendor's website.** Bifrost 2.10.0 doesn't even start the first time without it. So we bring a list of our own for the start, see [the setup guide](../setup.md#prices-without-access-to-getbifrostai). Without the site, prices get old. Costs are estimates. The provider's bill counts.
+- **Prices come from the vendor's website.** Bifrost 2.10.0 doesn't even start the first time without it. So we bring a list of our own for the start, see [Where the prices come from](../ai-gateway.md#where-the-prices-come-from). Without the site, prices get old. Costs are estimates. The provider's bill counts.
 - **Custom providers have no prices** (OpenCode, Azure, your own server). You set each price yourself, or no budget applies to them.
 - **A streamed Chat Completions request that doesn't ask for usage is not counted.** Pi Roam always asks. A script in an instance need not.
 - **One admin password, no roles or audit log** in the free version.
