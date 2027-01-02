@@ -26,8 +26,19 @@ import (
 	"github.com/faetschi/agentruntime/internal/managerapi"
 )
 
-// opTimeout bounds one call. It outlives the caller, so nothing is left half made when the caller goes away.
-const opTimeout = 6 * time.Hour // backups of large volumes
+// These bound one call from when its turn comes. It outlives the caller, so nothing is left half made when the caller
+// goes away.
+const (
+	opTimeout    = 6 * time.Hour    // backup and restore of large volumes
+	shortTimeout = 10 * time.Minute // every other call; a start alone may wait readySeconds for Pi Roam
+	// dockerTimeout bounds what is asked of Docker while all instances wait for it, and the clearing up after a call.
+	dockerTimeout = 2 * time.Minute
+)
+
+// cleanup is for clearing up after a call, also one whose time is up.
+func cleanup(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), dockerTimeout)
+}
 
 type config struct {
 	image        string
@@ -173,8 +184,6 @@ func (m *manager) handler() http.Handler {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), opTimeout)
-			defer cancel()
 			if r.Method != http.MethodGet || r.URL.Query().Has("workers") {
 				lock := m.lock(id)
 				select {
@@ -190,6 +199,13 @@ func (m *manager) handler() http.Handler {
 					defer m.health.changing(id, strings.HasSuffix(r.Pattern, "/ensure"))()
 				}
 			}
+			limit := shortTimeout
+			if strings.HasSuffix(r.Pattern, "/backup") || strings.HasSuffix(r.Pattern, "/restore") {
+				limit = opTimeout
+			}
+			// Only now: the call before it may have been a backup that took hours.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), limit)
+			defer cancel()
 			out, err := op(ctx, id, r)
 			var refusal *managerapi.Error
 			switch {

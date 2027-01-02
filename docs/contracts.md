@@ -44,11 +44,11 @@ What people set in `.env` is in [Commands and settings](reference.md#settings). 
 
 ## Manager API
 
-`Authorization: Bearer <Secret.Manager()>`, JSON. Types and client in `internal/managerapi`. Calls for one instance run one after another. A call still waiting for its turn is dropped when its caller goes away; one that began is finished. IDs must pass `keys.ValidInstanceID`. No call takes container settings.
+`Authorization: Bearer <Secret.Manager()>`, JSON. Types and client in `internal/managerapi`. Calls for one instance run one after another. A call still waiting for its turn is dropped when its caller goes away; one that began is finished, or given up 10 minutes after its turn came, `backup` and `restore` after 6 hours. IDs must pass `keys.ValidInstanceID`. No call takes container settings.
 
 | Call | Does |
 |---|---|
-| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full, 503 `network` when the subnet pool is used up, 503 `restore` as explained under [Volumes](#volumes). |
+| `POST /v1/instances/{id}/ensure` | Creates and starts as needed, answers once `GET /` on port 8799 answers. 503 `capacity` at the limit, 503 `disk` when the disk is nearly full, 503 `network` when the subnet pool is used up, 503 `restore` as explained under [Volumes](#volumes). If Pi Roam does not answer, that is an error, and the instance is stopped only if this call started it. |
 | `POST /v1/instances/{id}/stop` | Clean stop, up to 90 s |
 | `GET /v1/instances` | Every instance that has a container, by ID, with one look at Docker; a missing one is stopped. No start time, no workers. |
 | `GET /v1/instances/{id}` | State and start time, without waiting for other calls. With `?workers=1` also the number of session workers and of programs besides Pi Roam. |
@@ -188,6 +188,7 @@ OpenID Connect authorization code flow with PKCE, on the portal host only. `edge
 ### Restarts and stops
 
 - After a restart or stop, no request may reach the new run before `edge` synced the member list to it. The admin page and the commands may be another process, so they mark the instance in the database (`instances.run`, odd while it goes on) around every stop, restart, backup and restore. Then `edge` asks the manager again before it lets anything through. If the manager gave no answer (the action was cancelled or killed, or the connection broke), it may still be at it, so the mark stays odd. That costs one `GET /v1/instances/<id>` per request, until the next stop, backup, restore or restart of that instance that the manager answers. A restart that is tried again and finds its run ended also ends its own mark, unless something else was or is changing the instance, or `edge` restarted in between.
+- A run is confirmed once the manager named it and `edge` synced the member list to it. Requests to a confirmed run never wait for the manager; access is read from the database each time. A page visit, and the check of `keep_running` instances every 15 seconds, asks the manager whether the run is still the same, for 3 seconds at most. Without any answer `edge` goes on with the confirmed run and does not ask again for 10 seconds. An error the manager answers with is shown to that page visit as 503. After a stop or restart, changed members or rights, or a request the instance did not answer, the run is no longer confirmed: requests get 503 until the manager has answered. If it then can't check a running instance (`ensure` fails with `internal` or without an answer), for example because the programs there use up all its processes, `edge` goes on if the sync works and the manager still names the same run. Every other refusal counts.
 - An instance stops after the idle time when no connection is open and no session worker runs. If the workers can't be read, it stops after three idle checks in a row without a connection. `keep_running` instances are never stopped.
 - At the running limit, `edge` stops the longest-unused instance that has no connection for at least a minute, no worker, no other program (also no open terminal) and no `keep_running`, then tries once more. An instance in backup keeps its place.
 - `edge` reads states for lists and idle checks with one `GET /v1/instances`.

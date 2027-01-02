@@ -173,7 +173,9 @@ func (m *manager) usageStill(ctx context.Context, id string) (managerapi.Usage, 
 }
 
 func (m *manager) unpause(ctx context.Context, id, container string) {
-	if _, err := m.docker.ContainerUnpause(context.WithoutCancel(ctx), container, client.ContainerUnpauseOptions{}); err != nil {
+	ctx, cancel := cleanup(ctx)
+	defer cancel()
+	if _, err := m.docker.ContainerUnpause(ctx, container, client.ContainerUnpauseOptions{}); err != nil {
 		slog.Error("letting an instance go on", "instance", id, "error", err) // repair tries again
 	}
 }
@@ -254,7 +256,9 @@ func (m *manager) run(ctx context.Context, o runOptions) (string, error) {
 		return "", err
 	}
 	defer func() {
-		if _, err := m.docker.ContainerRemove(context.WithoutCancel(ctx), name, client.ContainerRemoveOptions{Force: true}); err != nil {
+		ctx, cancel := cleanup(ctx)
+		defer cancel()
+		if _, err := m.docker.ContainerRemove(ctx, name, client.ContainerRemoveOptions{Force: true}); err != nil {
 			slog.Error("remove a container", "container", name, "error", err)
 		}
 	}()
@@ -271,8 +275,13 @@ func (m *manager) run(ctx context.Context, o runOptions) (string, error) {
 	case res := <-wait.Result:
 		code = res.StatusCode
 	}
-	logs, err := m.docker.ContainerLogs(context.WithoutCancel(ctx), name, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
+	reading, cancel := cleanup(ctx)
+	defer cancel()
+	logs, err := m.docker.ContainerLogs(reading, name, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", errRunTime
+		}
 		return "", err
 	}
 	defer logs.Close()
