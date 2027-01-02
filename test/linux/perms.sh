@@ -14,6 +14,12 @@ refute "another user of the server reading the database" su nobody2 -s /bin/sh -
 refute "another user of the server reading a backup" su nobody2 -s /bin/sh -c "cat '$(vol agentruntime-backups)/$file'"
 refute "another user of the server using Docker" su nobody2 -s /bin/sh -c "docker ps"
 
+# run.sh gives these files odd ACLs before the build
+check "the image's own files: readable for the instance's user, writable for root only" docker run --rm --entrypoint sh agentruntime-instance:dev -c '
+	set -- /usr/local/bin/agentruntime-start /etc/pi /opt/agentruntime /opt/pi-roam/package.json /opt/pi-roam/package-lock.json
+	bad=$(find "$@" ! -type l "(" ! -user root -o -perm /022 -o ! -readable ")") && [ -z "$bad" ] && [ -x "$1" ] && ! ls -ldR "$@" | grep "^[^ ]*+ " ||
+		{ echo "$bad"; exit 1; }'
+
 # the guide's command to copy a backup out
 mkdir -p /root/out
 check "guide: copy a backup out" docker run --rm -v agentruntime-backups:/b -v /root/out:/out alpine cp "/b/$file" /out/
