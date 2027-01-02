@@ -207,7 +207,7 @@ From a version until 2026-12? Read [this](#versions-until-2026-12) first.
    docker restart agentruntime-gateway      # only if you use the AI gateway
    ```
 
-4. Stop each running instance, on the admin page or with `ar instance stop <id>`. It uses the new version when someone opens it next.
+4. Stop each running instance, on the admin page or with `ar instance stop <id>`. It uses the new version when someone opens it next. Pages that are open then say that it was stopped.
 
 **You should see** everything `healthy`, and one instance that opens. The first start after an update takes longer.
 

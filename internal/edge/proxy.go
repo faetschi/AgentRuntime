@@ -1,8 +1,10 @@
 package edge
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,6 +28,11 @@ const (
 	cookiePrefix   = "__Host-agentruntime"
 	portalCookie   = cookiePrefix
 	instanceCookie = cookiePrefix + "-instance"
+
+	// Pi Roam's live connection, which an open page makes again whenever it ends, and where the page asks at the same time
+	// for the version of its code. If that is another one, it loads itself again.
+	livePath    = "/chord"
+	versionPath = "/_chord/web/base"
 )
 
 var slashes = regexp.MustCompile(`//+`)
@@ -53,6 +60,12 @@ func pageVisit(r *http.Request) bool {
 		return mode == "navigate"
 	}
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// reconnects reports whether an open page wants its live connection back. Browsers always send the Origin, which
+// serveInstance has checked.
+func reconnects(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == livePath && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && r.Header.Get("Origin") != ""
 }
 
 func (e *edge) serveInstance(w http.ResponseWriter, r *http.Request, id string) {
@@ -114,21 +127,33 @@ func (e *edge) serveInstance(w http.ResponseWriter, r *http.Request, id string) 
 	}()
 
 	if pageVisit(r) {
-		// A failed start is kept a while, so the page's refresh shows it instead of starting over.
-		s := e.startInstance(id, 10*time.Second)
-		if !e.await(ctx, r, s) {
+		s := e.startInstance(id, byVisit)
+		done := e.await(ctx, r, s)
+		if !done || s.err != nil {
 			h := w.Header()
 			h.Set("Content-Security-Policy", e.csp("'none'"))
 			h.Set("Cache-Control", "no-store")
-			e.starting(w, r, id, "")
-			return
-		}
-		if s.err != nil {
-			e.unavailable(w, id, s.err)
+			if !done {
+				e.starting(w, r, id, "")
+				return
+			}
+			render(w, http.StatusServiceUnavailable, "refused", map[string]string{"Why": unavailableMessage(s.err), "Portal": "https://" + e.host + "/"})
 			return
 		}
 	}
-	if err := e.admit(ctx, id, false); err != nil {
+	err = e.admit(ctx, id, byNobody)
+	if errors.Is(err, errStopped) && reconnects(r) {
+		if s := e.startInstance(id, byReconnect); s != nil && e.await(ctx, r, s) {
+			err = e.admit(ctx, id, byNobody)
+		}
+	}
+	if errors.Is(err, errStopped) && r.URL.Path == versionPath && e.reloads(id) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		io.WriteString(w, `"stopped"`)
+		return
+	}
+	if err != nil {
 		e.unavailable(w, id, err)
 		return
 	}
@@ -150,6 +175,14 @@ func (e *edge) unavailable(w http.ResponseWriter, id string, err error) {
 }
 
 func unavailableMessage(err error) string {
+	return cmp.Or(refusal(err), "The instance is not available right now. Try again in a moment. If this goes on, ask your administrator to stop the instance.")
+}
+
+// refusal says why an instance is not started, or "" if that failed and may work in a moment.
+func refusal(err error) string {
+	if errors.Is(err, errOnPurpose) {
+		return "This instance was stopped."
+	}
 	var over overLimit
 	if errors.As(err, &over) {
 		return "This instance holds " + over.holds() + " and the server's disk is almost full, so it can't start. " +
@@ -168,7 +201,7 @@ func unavailableMessage(err error) string {
 			return "This instance was being restored from a backup, and that could not be finished. Tell your administrator."
 		}
 	}
-	return "The instance is not available right now. Try again in a moment. If this goes on, ask your administrator to stop the instance."
+	return ""
 }
 
 func (e *edge) enter(w http.ResponseWriter, r *http.Request, id string) {
@@ -184,7 +217,7 @@ func (e *edge) enter(w http.ResponseWriter, r *http.Request, id string) {
 		http.Redirect(w, r, "https://"+e.host+"/", http.StatusSeeOther)
 		return
 	}
-	if err := e.admit(r.Context(), id, true); err != nil {
+	if err := e.admit(r.Context(), id, byPortal); err != nil {
 		e.unavailable(w, id, err)
 		return
 	}

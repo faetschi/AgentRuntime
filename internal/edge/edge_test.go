@@ -879,7 +879,7 @@ func TestRoomForTheNext(t *testing.T) {
 		v.manager.set(func() { _, ok = v.manager.running[id] })
 		return ok
 	}
-	open := func() error { return v.e.admit(t.Context(), "it", true) }
+	open := func() error { return v.e.admit(t.Context(), "it", byPortal) }
 	v.stopWatcher() // it holds an instance's lock now and then, and making room skips a locked one
 
 	reset("kept", "legal", "ops", "fresh")
@@ -935,7 +935,7 @@ func TestDeletedWhileWaiting(t *testing.T) {
 	i := v.e.instance("it")
 	i.mu.Lock()
 	done := make(chan error)
-	go func() { done <- v.e.admit(t.Context(), "it", true) }()
+	go func() { done <- v.e.admit(t.Context(), "it", byPortal) }()
 	v.must(v.db.DeleteInstance("it"))
 	i.mu.Unlock()
 	if err := <-done; err == nil || v.manager.count(&v.manager.ensures) != 0 {
@@ -948,7 +948,7 @@ func TestDeletedWhileStarting(t *testing.T) {
 	hold := make(chan struct{})
 	v.manager.set(func() { v.manager.startHold = hold })
 	done := make(chan error)
-	go func() { done <- v.e.admit(t.Context(), "it", true) }()
+	go func() { done <- v.e.admit(t.Context(), "it", byPortal) }()
 	eventually(t, func() bool { return v.manager.count(&v.manager.asked) > 0 })
 	v.must(v.db.DeleteInstance("it"))
 	close(hold)

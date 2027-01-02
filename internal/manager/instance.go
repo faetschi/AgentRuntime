@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -480,9 +481,38 @@ func (m *manager) status(ctx context.Context, id string, workers bool) (managera
 	if top, err := m.docker.ContainerTop(ctx, c.ID, client.ContainerTopOptions{}); err != nil {
 		slog.Warn("cannot list programs", "instance", id, "error", err)
 	} else {
-		s.Programs = max(0, len(top.Processes)-2) // without Docker's init and Pi Roam itself
+		s.Programs = countPrograms(top.Titles, top.Processes)
 	}
 	return s, nil
+}
+
+// countPrograms counts what runs besides Docker's init and Pi Roam itself, from the output of ps -ef. Left out are pi-env,
+// which Pi Roam leaves behind to hold terminals, and a shell in a terminal that waits for input: it has started nothing
+// and was given nothing to run.
+// shortcut: a loop typed into a shell that starts no program at all looks like one that waits, until ps shows states.
+func countPrograms(titles []string, processes [][]string) int {
+	pid, parent, tty, command := slices.Index(titles, "PID"), slices.Index(titles, "PPID"), slices.Index(titles, "TTY"), slices.Index(titles, "CMD")
+	n := len(processes)
+	if last := max(pid, parent, tty, command); min(pid, parent, tty, command) < 0 || slices.ContainsFunc(processes, func(p []string) bool { return len(p) <= last }) {
+		return max(0, n-2)
+	}
+	busy := map[string]bool{} // has started something
+	for _, p := range processes {
+		busy[p[parent]] = true
+	}
+	for _, p := range processes {
+		args := strings.Fields(p[command])
+		if len(args) == 0 {
+			continue
+		}
+		name := strings.TrimPrefix(path.Base(args[0]), "-")
+		waits := p[tty] != "?" && !busy[p[pid]] && slices.Contains([]string{"bash", "sh", "dash", "zsh", "fish"}, name) &&
+			!slices.ContainsFunc(args[1:], func(a string) bool { return !slices.Contains([]string{"-l", "-i", "--login"}, a) })
+		if name == "pi-env" || waits {
+			n--
+		}
+	}
+	return max(0, n-2)
 }
 
 // parseWorkers reads the line "  workers         none" (or "… 41 57") of pi-roam status, or -1.

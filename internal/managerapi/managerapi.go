@@ -51,7 +51,8 @@ type Status struct {
 	StartedAt string `json:"startedAt,omitempty"`
 	// Workers is the number of running Pi Roam session workers, or -1 when not asked for or not readable.
 	Workers int `json:"workers"`
-	// Programs is the number of other processes, workers and terminals among them, or -1 like Workers.
+	// Programs is the number of other processes, workers among them, or -1 like Workers. Shells that only wait for input
+	// in a terminal do not count.
 	Programs int `json:"programs"`
 }
 
