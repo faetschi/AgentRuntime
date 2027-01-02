@@ -211,12 +211,12 @@ hard() {
 	check "the instance was not even stopped" is_running ar-i-it
 	rm /disk/filler
 	leave_room 7
-	refute "a backup with room for starts only" ar instance backup it
-	check "it was not stopped" is_running ar-i-it
-	ar instance stop it >/dev/null
-	check "and it can start" use it /root/alice.jar
+	refute "a backup of 0.3 GB, after which instances could still start" ar instance backup alice
+	check "it was not stopped" is_running ar-i-alice
+	ar instance stop alice >/dev/null
+	check "and it can start" use alice /root/alice.jar
 	rm /disk/filler
-	leave_room 12 # of 24 GB: 2% are for the backup, and the home holds 1.5 GB that gzip can't make smaller
+	leave_room 15 # of 24 GB: the home holds 1.5 GB that gzip can't make smaller, so 9% would be left
 	before=$(backups it)
 	refute "a backup that leaves less than 10%" ar instance backup it
 	echo "      the disk afterwards: $(df -h /disk | tail -1)"

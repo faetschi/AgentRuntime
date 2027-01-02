@@ -121,14 +121,14 @@ assert sqlite3.connect("/root/look/data/agentruntime.db").execute("PRAGMA integr
 	used=$(du -sk /root/small | cut -f 1)
 	next=$(cd /root/small && du -ck $(for i in _server _gateway it alice; do ls $i-2* | tail -n 1; done) | tail -n 1 | cut -f 1)
 	size=$(((used + next) * 100 / 95)) # the next run would leave 5% free
-	mount -o remount,size=${size}k /root/small
+	check "a smaller disk" mount -t tmpfs -o remount,size=${size}k tmpfs /root/small
 	refute "exit code 0" small
 	check "the last line says it" last 'FAILED.*copies of the instances.*copy of it-'
 	check "the log says why" grep -q 'too little room for it-.*must stay free' /root/backup.log
 	check "a tenth stays free" sh -c "df -Pk /root/small | awk 'END { print; exit \$4 < \$2 / 10 }'"
 	check "the older backups are all there" sh -c 'ls /root/small | sort - /root/before | uniq -d | diff - /root/before'
 	check "nothing unfinished is left, and all files are whole" sh -c 'cd /root/small && ! ls *.tmp && for f in *.tar.gz; do gzip -t $f || exit 1; done'
-	mount -o remount,size=4g /root/small
+	check "a larger disk" mount -t tmpfs -o remount,size=4g tmpfs /root/small
 	check "with room again it says OK" small
 	umount /root/small
 
