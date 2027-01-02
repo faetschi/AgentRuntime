@@ -59,6 +59,9 @@ type quotaTokens struct {
 
 // quotaLimits are of the whole key, of a provider or of a model.
 type quotaLimits struct {
+	Provider string `json:"provider"`   // missing for the whole key, and for a model of any provider
+	Model    string `json:"model_name"` // only for a model
+
 	Budgets []quotaBudget `json:"budgets"`
 	Tokens  *quotaTokens  `json:"rate_limit"`
 }
@@ -72,6 +75,7 @@ type quota struct {
 // budgetAnswer has no budget when the gateway gave none.
 type budgetAnswer struct {
 	budget, tokens *aikeys.Budget
+	limited        []quotaLimits   // the providers and models with a token limit of their own
 	priced         map[string]bool // of the models used: whether the gateway counted money for them
 	until          time.Time
 }
@@ -107,19 +111,27 @@ func (e *egress) addBudgets(list []aikeys.Entry) error {
 // describe writes the answer into the list.
 func (a budgetAnswer) describe(entry *aikeys.Entry) {
 	entry.Budget, entry.Tokens, entry.BudgetError = a.budget, a.tokens, a.budget == nil
-	if a.budget == nil || a.budget.Limit == 0 || a.tokens != nil {
+	if a.budget == nil || a.budget.Limit == 0 || a.tokens != nil && !a.tokens.Partial {
 		return
 	}
 	for _, model := range slices.Sorted(maps.Keys(a.priced)) {
-		if !a.priced[model] {
+		if !a.priced[model] && !a.stops(model) {
 			entry.NoPrice = append(entry.NoPrice, model)
 		}
 	}
 	for _, model := range entry.Use {
-		if _, used := a.priced[model]; !used && strings.Contains(model, "/") {
+		if _, used := a.priced[model]; !used && strings.Contains(model, "/") && !a.stops(model) {
 			entry.PriceUnknown = append(entry.PriceUnknown, model)
 		}
 	}
+}
+
+// stops says whether a model, given as <provider>/<model>, has a token limit of its own or of its provider.
+func (a budgetAnswer) stops(name string) bool {
+	provider, model, _ := strings.Cut(name, "/")
+	return slices.ContainsFunc(a.limited, func(l quotaLimits) bool {
+		return (l.Provider == "" || l.Provider == provider) && (l.Model == "" || l.Model == model)
+	})
 }
 
 func (e *egress) budget(ctx context.Context, name, secret string) budgetAnswer {
@@ -177,6 +189,9 @@ func (q quota) show(now time.Time) budgetAnswer {
 	var budgets, tokens []quotaBudget
 	for _, p := range parts {
 		budgets, tokens = append(budgets, p.Budgets...), append(tokens, p.tokens()...)
+		if p.tokens() != nil {
+			a.limited = append(a.limited, p)
+		}
 	}
 	if b := nearest(q.Budgets, budgets, now); b != nil {
 		a.budget = b
@@ -195,7 +210,7 @@ func (q quota) show(now time.Time) budgetAnswer {
 
 // tokens is the token limit in the form of a budget, or none.
 func (l quotaLimits) tokens() []quotaBudget {
-	if l.Tokens == nil {
+	if l.Tokens == nil || l.Tokens.MaxLimit <= 0 { // one for requests only
 		return nil
 	}
 	t := *l.Tokens
@@ -233,7 +248,8 @@ func nearest(whole, parts []quotaBudget, now time.Time) (out *aikeys.Budget) {
 // shortcut: wrong until the next start after that setting is changed, on or off, until the gateway gives it here.
 func (b quotaBudget) resets(now time.Time) (at time.Time, expected bool) {
 	start, end := calendar(b.ResetDuration, b.LastReset.UTC())
-	if !end.IsZero() && (start.Equal(b.LastReset) || b.lateStart && end.After(now)) {
+	first := b.LastReset.Before(b.CreatedAt.Add(rolling(b.ResetDuration)))
+	if !end.IsZero() && (start.Equal(b.LastReset) || b.lateStart && first && end.After(now)) {
 		return end, !start.Equal(b.LastReset)
 	}
 	period := rolling(b.ResetDuration)

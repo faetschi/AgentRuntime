@@ -308,7 +308,7 @@ func (a *admin) overview() {
 		change += " Euros are converted from US dollars, " + rate(a.euros) + "."
 	}
 	if len(spent) > 0 {
-		add("bad", count(len(spent), "AI key has", "AI keys have")+" used up the budget", "The AI gateway refuses requests until the budget starts again. "+change, spent...)
+		add("bad", count(len(spent), "AI key has", "AI keys have")+" used up the budget", refuses(listing.Keys, time.Now())+change, spent...)
 		notices[len(notices)-1].Guide = gatewayGuide
 	}
 	if len(nearlySpent) > 0 {

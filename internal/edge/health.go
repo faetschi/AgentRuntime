@@ -206,6 +206,19 @@ func budgetsOf(k aikeys.Entry, euros float64) (all []budget) {
 	return all
 }
 
+// refuses says what the gateway does once a budget is used up. On the 31st Bifrost 2.10.0 does not enforce a token limit
+// for a calendar month, as it counts a month as 30 days.
+func refuses(keys []aikeys.Entry, now time.Time) string {
+	const until = "The AI gateway refuses requests until the budget starts again"
+	if now.UTC().Day() == 31 && slices.ContainsFunc(keys, func(k aikeys.Entry) bool {
+		t := k.Tokens
+		return t != nil && t.Period == "1M" && t.Resets != "" && !t.ResetsExpected && t.Spent >= t.Limit
+	}) {
+		return until + ", but not today for a monthly token limit: it does not enforce one on the 31st. "
+	}
+	return until + ". "
+}
+
 // inLine is a key's budgets for a list of links.
 func inLine(all []budget) string {
 	var parts []string
