@@ -33,19 +33,25 @@ func (s size) Near() bool { return s.Percent >= nearly && !s.Over }
 
 // health is how an instance does: Kind is that of a lamp, and Word says it.
 type health struct {
-	Kind, Word string
-	Running    bool
-	Measured   bool // the rest is known
-	Silent     bool
-	Memory     *size
-	Limit      string // of the memory
-	Answered   string // when it last answered, RFC 3339 like the next ones; "" if never
-	Since      string // when it was started; "" when not known
-	RanOut     string // when its memory last ran out; "" if not known to have
+	Kind, Word  string
+	Running     bool
+	Measured    bool // the rest is known
+	JustStarted bool // so nobody can know more
+	Silent      bool
+	Memory      *size
+	Limit       string // of the memory
+	Answered    string // when it last answered, RFC 3339 like the next ones; "" if never
+	Since       string // when it was started; "" when not known
+	RanOut      string // when its memory last ran out; "" if not known to have
 }
 
 // Wrong reports that someone should look at it.
 func (h health) Wrong() bool { return h.Kind == "failed" || h.Kind == "warn" }
+
+const (
+	notKnown    = "Running, health not known"
+	justStarted = "Just started"
+)
 
 func healthOf(state, job string, m managerapi.Health, disk diskRow) (h health) {
 	h.Running = state == managerapi.Running
@@ -87,8 +93,23 @@ func healthOf(state, job string, m managerapi.Health, disk diskRow) (h health) {
 		h.Kind, h.Word = "warn", "Answers slowly"
 	case h.Measured && m.AnsweredAt != "":
 		h.Kind, h.Word = "running", "Healthy"
-	default: // nobody has asked it yet
-		h.Kind, h.Word = "running", "Running"
+	case h.Measured && m.StartedAt != "": // asked, and not silent for long
+		h.Kind, h.Word, h.JustStarted = "unchecked", justStarted, true
+	default:
+		h.Kind, h.Word = "unchecked", notKnown
+	}
+	return h
+}
+
+// healthNow is healthOf for an instance nobody asked too: it may just have started. known is whether the manager said how
+// the instances do: if it did not, asking it about each of them would only take long.
+func (a *admin) healthNow(id string, known bool, state, job string, m managerapi.Health, disk diskRow) health {
+	h := healthOf(state, job, m, disk)
+	if known && h.Running && !h.Measured && job == "" && a.justStarted(id) {
+		h.JustStarted = true
+		if h.Kind == "unchecked" {
+			h.Word = justStarted
+		}
 	}
 	return h
 }

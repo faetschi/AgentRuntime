@@ -81,10 +81,12 @@ try {
 	await open("/admin/instances/legal");
 	ok("and it is", await js(`${q(role)}.value === "admin"`));
 
+	const rowHeight = `${q(kim)}.closest("tr").offsetHeight`, plain = await js(rowHeight);
 	await intercept("*/members", p => page("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 503, body: btoa(`{"error":"Out of order."}`) }));
 	await choose(role, "member");
 	ok("an error is shown", await until("the error", `${q(sign)}.textContent === "Out of order."`));
 	ok("and the old value is back", await js(`${q(role)}.value === "admin"`));
+	ok("and moves nothing", await js(rowHeight) === plain);
 	await intercept("*/members", p => page("Fetch.failRequest", { requestId: p.requestId, errorReason: "ConnectionReset" }));
 	await choose(role, "member");
 	ok("no answer is no Saved", await until("the message", `${q(sign)}.textContent.startsWith("No answer")`) && await js(`${q(role)}.value === "admin"`));
@@ -208,7 +210,7 @@ try {
 	const mia = "form:has([name=user][value=mia]) select";
 	await fill(search, "half typed");
 	await escape();
-	await js(`{ window.row = ${q(mia)}; scrollTo(0, 150); 0 }`);
+	await js(`{ window.row = ${q(mia)}; scrollTo(0, 100); 0 }`);
 	const y = await js("scrollY");
 	await elsewhere("/admin/instances/legal/members", { user: "mia", role: "admin" });
 	await elsewhere("/admin/instances/legal/rename", { name: "Law" });
@@ -389,6 +391,16 @@ try {
 	ok("a name that is taken is said at the name", await until("the message", `${q("#r-name")}.textContent === "“nora” is taken."`));
 	await loaded(() => js(create.replace("NAME", "nora2")));
 	ok("after Back and a mistake the form still works", await until("the person", `location.pathname === "/admin/people/nora2"`));
+
+	// One that runs, and nobody knows how well, looks neither healthy nor stopped. The same on every page.
+	const lampOf = (word, near = "") => js(`{ const e = [...document.querySelectorAll("${near} .state")].find(e => e.textContent === ${JSON.stringify(word)}); e ? getComputedStyle(e, "::before").backgroundColor : "" }`);
+	for (const [path, near] of [["", "#health"], ["/instances", ".list"], ["/instances/it", ".sub"]]) {
+		await open("/admin" + path);
+		const lamp = await lampOf("Running, health not known", near);
+		ok("health that is not known is said on /admin" + path, lamp !== "" && lamp !== await lampOf("Healthy") && lamp !== await lampOf("Stopped"));
+	}
+	await open("/admin");
+	ok("the disk's bar is as long as its number", await js(`{ const t = [...document.querySelectorAll(".tile")].at(-1), b = t.querySelector(".bar"); t.innerText.includes("288 GB") && Math.abs(b.firstElementChild.getBoundingClientRect().width / b.getBoundingClientRect().width - 288 / 500) < .01 }`));
 
 	// By keyboard alone: everything can be reached and shows it.
 	await open("/admin/instances/legal");

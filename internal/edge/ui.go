@@ -247,7 +247,9 @@ const uiParts = `
 {{define "sign"}}<span class="sign" role="status"></span>{{end}}
 {{define "bar"}}<svg class="bar{{if .Over}} over{{else if .Near}} near{{end}}" aria-hidden="true"><rect width="{{.Percent}}%" height="100%"/></svg>{{end}}
 {{define "meter"}}<div class="meter"><p><span>{{.Label}}</span><span class="num"><strong>{{.Of.Text}}</strong>{{with .Limit}} of {{.}}{{end}}</span></p>{{if .Limit}}{{template "bar" .Of}}{{end}}</div>{{end}}
-{{define "budget"}}<div class="meter">{{if .Unknown}}<p class="hint">Not known right now</p>{{else if not .Limit}}<p class="hint">No budget</p>{{else}}<p><span class="num"><strong>{{.Spent}}</strong> of {{.Limit}}</span>{{if .Share.Over}}{{template "lamp" (lamp "failed" .Word)}}{{else if .Share.Near}}{{template "lamp" (lamp "warn" .Word)}}{{end}}</p>{{template "bar" .Share}}{{if .Resets}}<small>Starts again{{if .Expected}}, expected{{end}} on {{template "time" (day .Resets)}}</small>{{end}}{{if .Partial}}<small>For some of its models only</small>{{end}}{{with .Note}}<small class="warn">{{icon "triangle-alert"}}{{.}}</small>{{end}}{{end}}</div>{{end}}
+{{define "budget"}}<div class="meter">{{if .Unknown}}<p class="hint">Not known right now</p>{{else if not .Limit}}<p class="hint">No budget</p>{{else}}<p><span class="num"><strong>{{.Spent}}</strong> of {{.Limit}}</span>{{if .Share.Over}}{{template "lamp" (lamp "failed" .Word)}}{{else if .Share.Near}}{{template "lamp" (lamp "warn" .Word)}}{{else}}{{template "resets" .}}{{end}}</p>{{template "bar" .Share}}{{if or .Share.Over .Share.Near}}{{template "resets" .}}{{end}}{{if .Partial}}<small>For some of its models only</small>{{end}}{{with .Note}}<small class="warn">{{icon "triangle-alert"}}{{.}}</small>{{end}}{{end}}</div>{{end}}
+
+{{define "resets"}}{{if .Resets}}<small>Starts again {{if .Expected}}about{{else}}on{{end}} {{template "time" (day .Resets)}}</small>{{end}}{{end}}
 
 {{define "done"}}{{with .}}<p class="done{{if lt (len .) 60}} short{{end}}" role="status">{{icon "check"}}<span>{{.}}</span></p>{{end}}{{end}}
 {{define "err"}}{{with .}}<p class="error" role="alert">{{icon "circle-alert"}}<span>{{.}}</span></p>{{end}}{{end}}

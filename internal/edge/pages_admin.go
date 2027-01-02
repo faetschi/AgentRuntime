@@ -11,7 +11,7 @@ var _ = template.Must(pages.Parse(`
 <a class="plate tile" href="/admin/instances"><span>Running</span><strong>{{if .Unknown}}not known{{else}}{{len .Running}}{{end}}{{with .Places}} <small>of {{.}} places</small>{{end}}</strong>{{if .Places}}<span class="sockets" aria-hidden="true">{{range .Running}}<i class="lit"></i>{{end}}{{range .Free}}<i></i>{{end}}</span>{{end}}</a>
 <a class="plate tile" href="/admin/people"><span>People</span><strong>{{.People}}</strong>{{with .Disabled}}<small>{{.}} disabled</small>{{end}}</a>
 <a class="plate tile" href="/admin/keys"><span>AI keys</span><strong>{{if .KeysDown}}not known{{else}}{{.KeyCount}}{{end}}</strong></a>
-<div class="plate tile"><span>Server disk</span>{{with .Disk}}<strong>{{.Free}}</strong><small>free of {{.Total}}</small>{{template "bar" .Bar}}{{else}}<strong>not known</strong>{{end}}</div>
+<div class="plate tile"><span>Server disk{{with .Disk}} <span class="whole">{{.Free}} free</span>{{end}}</span>{{with .Disk}}<strong>{{.Used}}</strong><small>of {{.Total}} used</small>{{template "bar" .Bar}}{{else}}<strong>not known</strong>{{end}}</div>
 </div>
 <div class="cols"><div class="stack">
 <section class="plate">{{if .Problems}}<h2>Needs attention <span class="count">{{.Problems}}</span></h2>{{else if .NotAllKnown}}<h2>{{template "lamp" (lamp "unknown" "Not everything is known right now")}}</h2>{{else}}<h2>{{template "lamp" (lamp "running" "Everything is all right")}}</h2>{{end}}
@@ -52,23 +52,23 @@ var _ = template.Must(pages.Parse(`
 <div><dt>Instance</dt><dd>A workspace for a team or one person, where people and AI agents work together. Its members share everything in it. Other instances can't see it.</dd></div>
 <div><dt>Running and stopped</dt><dd>A running instance uses memory on the server. It stops by itself after {{.Idle}} without use, and starts when a member opens it, which takes a moment. Files and chats stay.</dd></div>
 <div><dt>Keep running</dt><dd>The instance also runs when nobody uses it, and starts again after a crash. Only while the server's disk is low and the instance is over its disk limit does it stop. Turn it on only if something in it must work around the clock: it always takes a place.</dd></div>
-<div><dt>Health</dt><dd><strong>Not answering:</strong> it runs, but was asked more than once and did not answer. Stop it, then open it again. <strong>Nearly full:</strong> 90% of its memory or disk is taken. <strong>Answers slowly:</strong> an answer took a second or more. <strong>Stopped</strong> is normal: nobody uses it. <strong>Memory ran out:</strong> its programs needed more than it may use, or the whole server had no memory left, and that ended it. Opening it starts it again.</dd></div>
+<div><dt>Health</dt><dd><strong>Not answering:</strong> it runs, but was asked more than once and did not answer. Stop it, then open it again. <strong>Nearly full:</strong> 90% of its memory or disk is taken. <strong>Answers slowly:</strong> an answer took a second or more. <strong>Just started:</strong> nobody could ask it yet. <strong>Running, health not known:</strong> it runs, but nobody could ask it for a while, so it may be fine or not. If that goes on for some minutes, stop it, then open it again. <strong>Stopped</strong> is normal: nobody uses it. <strong>Memory ran out:</strong> its programs needed more than it may use, or the whole server had no memory left, and that ended it. Opening it starts it again.</dd></div>
 <div><dt>AI key</dt><dd>What pays for the AI. <strong>default</strong> is the company's shared key. A <strong>named key</strong> is for some teams or people. <strong>none</strong> means no company key: the instance uses a plan of its own, which someone in it adds in Pi Roam, under Models → Add provider.</dd></div>
 <div><dt>User, Admin, platform admin</dt><dd>A User works in the instance and can also change its settings, such as an own AI plan, unless the rights of Users are limited. An Admin always can, and can also give roles and invite in Pi Roam. A platform admin sees these admin pages.</dd></div>
 <div><dt>Disable and delete</dt><dd>A disabled person can't log in, and can be enabled again. A deleted instance is gone from here, but its files and backups stay on the server.</dd></div>
 </dl>{{end}}
 
 {{define "people"}}{{template "head" "People"}}{{template "admin" .}}
-{{template "heading" ((heading "People").Action "user-plus" "/admin/new-person" "New person")}}
+<div class="head"><h1>People</h1><form method="get" action="/admin/people" role="search" class="tools">{{template "finder" ((finder "q" "Search people" "").Is .Q)}}<button class="quiet nojs">Search</button>{{if .Q}} <a href="/admin/people">Show everyone</a>{{end}}</form>
+<div class="do"><a class="button" href="/admin/new-person">{{icon "user-plus"}}New person</a></div></div>
 {{template "done" .Done}}
-<form method="get" action="/admin/people" role="search" class="tools">{{template "finder" ((finder "q" "Search people" "").Is .Q)}}<button class="quiet nojs">Search</button>{{if .Q}} <a href="/admin/people">Show everyone</a>{{end}}</form>
 {{if .Rows}}<div class="plate table"><table class="people">
-<thead><tr><th scope="col">Name</th><th scope="col">Instances</th><th scope="col">Login</th><th scope="col">Access</th><th scope="col"><span class="hidden">More</span></th></tr></thead>
+<thead><tr><th scope="col">Name</th><th scope="col">Access</th><th scope="col">Login</th><th scope="col">Instances</th><th scope="col"><span class="hidden">More</span></th></tr></thead>
 <tbody>{{range .Rows}}<tr>
 <td data-label="Name" class="name"><a href="/admin/people/{{.Name}}">{{.Display}}</a>{{if .Admin}} <span class="tag">{{icon "shield"}}Platform admin</span>{{end}}<small>{{.Name}}</small></td>
-<td data-label="Instances"><div class="chips">{{range .In}}<a class="chip" href="/admin/instances/{{.Instance}}" title="{{if .Admin}}Admin{{else}}User{{end}}">{{if .Admin}}{{icon "shield"}}<span class="hidden">Admin of </span>{{else}}{{icon "user"}}{{end}}{{index $.Names .Instance}}</a>{{else}}<span class="none">None yet</span>{{end}}</div></td>
-<td data-label="Login"><span class="tag">{{if .Company}}{{icon "building-2"}}Company{{else}}{{icon "lock"}}Password{{end}}</span></td>
 <td data-label="Access">{{if .Disabled}}{{template "lamp" (lamp "disabled" "Disabled")}}{{else if .Off}}{{template "lamp" (lamp "warn" "Can't log in")}}<small>{{.Off}}</small>{{else}}{{template "lamp" (lamp "enabled" "Enabled")}}{{end}}</td>
+<td data-label="Login"><span class="tag">{{if .Company}}{{icon "building-2"}}Company{{else}}{{icon "lock"}}Password{{end}}</span></td>
+<td data-label="Instances"><div class="chips">{{range .In}}<a class="chip" href="/admin/instances/{{.Instance}}" title="{{if .Admin}}Admin{{else}}User{{end}}">{{if .Admin}}{{icon "shield"}}<span class="hidden">Admin of </span>{{else}}{{icon "user"}}{{end}}{{index $.Names .Instance}}</a>{{else}}<span class="none">None yet</span>{{end}}</div></td>
 <td class="act">{{template "menu" .Menu}}</td>
 </tr>{{end}}</tbody></table></div>
 <p class="key-to">{{icon "shield"}}Admin {{icon "user"}}User</p>
@@ -168,9 +168,9 @@ var _ = template.Must(pages.Parse(`
 </form>{{end}}
 
 {{define "instances"}}{{template "head" "Instances"}}{{template "admin" .}}
-{{template "heading" ((heading "Instances").Action "plus" "/admin/new-instance" "New instance")}}
-{{if .Count}}<form method="get" action="/admin/instances" role="search" class="tools">{{template "finder" ((finder "q" "Search instances" "").Is .Q)}}<button class="quiet nojs">Search</button>{{if .Q}} <a href="/admin/instances">Show all</a>{{end}}</form>
-{{if .Rows}}<div class="plate table"><table class="list">
+<div class="head"><h1>Instances</h1>{{if .Count}}<form method="get" action="/admin/instances" role="search" class="tools">{{template "finder" ((finder "q" "Search instances" "").Is .Q)}}<button class="quiet nojs">Search</button>{{if .Q}} <a href="/admin/instances">Show all</a>{{end}}</form>{{end}}
+<div class="do"><a class="button" href="/admin/new-instance">{{icon "plus"}}New instance</a></div></div>
+{{if .Count}}{{if .Rows}}<div class="plate table"><table class="list">
 <thead><tr><th scope="col">Name</th><th scope="col">Health</th><th scope="col">Members</th><th scope="col">AI key</th><th scope="col">Memory</th><th scope="col">Disk</th><th scope="col"><span class="hidden">More</span></th></tr></thead>
 <tbody>{{range .Rows}}<tr>
 <td data-label="Instance" class="name"><a href="/admin/instances/{{.ID}}">{{.Name}}</a>{{if .KeepRunning}} <span class="tag">{{icon "infinity"}}Keeps running</span>{{end}}<small>{{.ID}}</small></td>
@@ -224,7 +224,7 @@ var _ = template.Must(pages.Parse(`
 {{template "panel" ((panel "disk" "Health").Help "disk and memory" (printf "%s %s To make room, its members delete files in it." .Measured .DiskHelp))}}
 <div class="meters">{{with .I.Health.Memory}}{{template "meter" (meter "Memory" . $.I.Health.Limit)}}{{end}}
 {{template "meter" (meter "Disk" .I.Disk.Home .I.Disk.Limit)}}{{if .I.Disk.Tmp.Text}}{{template "meter" (meter "Temporary files" .I.Disk.Tmp .I.Disk.Limit)}}{{end}}</div>
-<dl class="facts">{{if .I.Health.Running}}{{if .I.Health.Measured}}<div><dt>Last answer</dt><dd>{{with .I.Health.Answered}}{{template "time" (ago .)}}{{else}}none yet{{end}}</dd></div>{{else}}<div><dt>Memory and answers</dt><dd>not known now</dd></div>{{end}}{{with .I.Health.Since}}<div><dt>Running for</dt><dd>{{template "time" (lasting .)}}</dd></div>{{end}}{{end}}
+<dl class="facts">{{if .I.Health.Running}}{{if .I.Health.Measured}}<div><dt>Last answer</dt><dd>{{with .I.Health.Answered}}{{template "time" (ago .)}}{{else}}none yet{{end}}</dd></div>{{else}}<div><dt>Memory and answers</dt><dd>not known {{if .I.Health.JustStarted}}yet{{else}}now{{end}}</dd></div>{{end}}{{with .I.Health.Since}}<div><dt>Running for</dt><dd>{{template "time" (lasting .)}}</dd></div>{{end}}{{end}}
 {{with .I.Health.RanOut}}<div class="warn"><dt>{{icon "triangle-alert"}}Memory ran out</dt><dd>{{template "time" (ago .)}}</dd></div>{{end}}{{if eq .I.Disk.Enforced "not enforced"}}<div><dt>Disk limit</dt><dd>not enforced</dd></div>{{end}}</dl>
 {{template "panelEnd"}}
 {{template "panel" ((panel "key" "AI key").Help "the AI key" "Pays for the AI in this instance. default is the company's shared key. With none, someone in it adds a plan of their own in Pi Roam, under Models → Add provider. After a change to another provider or to none, stop the instance and open it again.")}}
@@ -267,7 +267,7 @@ var _ = template.Must(pages.Parse(`
 </tr>{{range .Rows}}<tr>
 <td data-label="Key" class="name">{{if eq .Name "none"}}<strong>none</strong><small>own plan</small>{{else}}<a href="/admin/keys/{{.Name}}">{{.Name}}</a><small>{{.Provider}}</small>{{end}}</td>
 <td data-label="Used by">{{with .Chips}}{{template "chips" .}}{{end}}{{range .Lost}}<form method="post" action="/admin/keys" class="auto"><span>{{.}} (no such instance)</span><input type="hidden" name="instance" value="{{.}}"><input type="hidden" name="key" value="default"><button class="quiet" aria-label="Release the key of {{.}}">Release</button></form>{{end}}{{if not .Instances}}<span class="none">Nobody</span>{{end}}</td>
-<td data-label="Spent">{{range budgets .Entry $.Euros}}{{template "budget" .}}{{end}}</td>
+<td data-label="Spent"><div class="budgets">{{range budgets .Entry $.Euros}}{{template "budget" .}}{{end}}</div></td>
 <td class="act">{{if ne .Name "none"}}{{template "menu" ((((menu .Name).Item "pencil" (printf "/admin/keys/%s" .Name) "Edit").Item "refresh-cw" (printf "/admin/keys/%s/replace" .Name) "Replace key").Grave "trash-2" (printf "/admin/keys/%s/delete" .Name) "Delete key")}}{{end}}</td>
 </tr>{{end}}</tbody></table></div>
 <p class="key-to">{{icon "users"}}Team {{icon "user"}}Person</p>
@@ -275,12 +275,11 @@ var _ = template.Must(pages.Parse(`
 {{define "chips"}}<div class="chips">{{range .}}<a class="chip" href="/admin/instances/{{.ID}}">{{if .Person}}{{icon "user"}}{{else}}{{icon "users"}}{{end}}{{.Name}}</a>{{end}}</div>{{end}}
 
 {{define "audit"}}{{template "head" "Audit log"}}{{template "admin" .}}
-{{template "heading" (heading "Audit log")}}
-<form method="get" action="/admin/audit" role="search" class="tools" autocomplete="off">
+<div class="head"><h1>Audit log</h1><form method="get" action="/admin/audit" role="search" class="tools" autocomplete="off">
 {{template "finder" ((finder "person" "Person" "people").Is .Person)}}{{template "finder" ((finder "instance" "Instance" "places").Is .Instance)}}
 <button class="quiet">Filter</button>{{if or .Person .Instance}} <a href="/admin/audit">Show everything</a>{{end}}
 <datalist id="people">{{range .Users}}<option value="{{.Name}}">{{.Display}}</option>{{end}}</datalist>{{template "places" .}}
-</form>
+</form></div>
 {{if .Log}}<div class="plate table"><table class="audit">
 <thead><tr><th scope="col">When<span class="nojs"> (UTC)</span></th><th scope="col">What happened</th><th scope="col">As recorded</th></tr></thead>
 <tbody>{{range .Log}}<tr><td data-label="When"><small>{{template "time" (clock .At)}}</small></td><td data-label="What"><div>{{template "piece" .Who}} {{template "what" .What}}</div></td><td data-label="Recorded"><div class="items"><span>{{.Actor}}</span> <span>{{.Action}}</span> <span>{{.Target}}</span></div></td></tr>
