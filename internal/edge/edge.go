@@ -223,7 +223,7 @@ func eurosPerDollar(s string) (float64, error) {
 	if s == "" {
 		return 0, nil
 	}
-	euros, err := strconv.ParseFloat(s, 64)
+	euros, err := strconv.ParseFloat(strings.Replace(s, ",", ".", 1), 64)
 	if err != nil || !(euros >= 0.1 && euros <= 10) {
 		return 0, fmt.Errorf("AGENTRUNTIME_EUR_PER_USD is how many euros one US dollar is, a number from 0.1 to 10 such as 0.92, not %q", s)
 	}

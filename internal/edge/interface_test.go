@@ -287,14 +287,32 @@ func TestBudgetsOf(t *testing.T) {
 }
 
 func TestEurosPerDollar(t *testing.T) {
-	for s, want := range map[string]float64{"": 0, "0.92": 0.92, "1": 1, ".85": 0.85} {
+	for s, want := range map[string]float64{"": 0, "0.92": 0.92, "1": 1, ".85": 0.85, "0,92": 0.92} {
 		if got, err := eurosPerDollar(s); err != nil || got != want {
 			t.Error(s, got, err)
 		}
 	}
-	for _, s := range []string{"0", "-1", "92", "0,92", "NaN", "inf", "€0.92", "on"} {
+	for _, s := range []string{"0", "-1", "92", "0,9,2", "NaN", "inf", "€0.92", "on"} {
 		if got, err := eurosPerDollar(s); err == nil || !strings.Contains(err.Error(), "AGENTRUNTIME_EUR_PER_USD") {
 			t.Error(s, got, err)
+		}
+	}
+}
+
+// The gateway does not enforce a monthly token limit on the 31st, so the overview must not say that it does.
+func TestRefuses(t *testing.T) {
+	last, before := time.Date(2027, 1, 31, 12, 0, 0, 0, time.UTC), time.Date(2027, 1, 30, 12, 0, 0, 0, time.UTC)
+	month := aikeys.Budget{Limit: 10, Spent: 10, Period: "1M", Resets: "2027-02-01T00:00:00Z"}
+	week, rolling, left := month, month, month
+	week.Period, rolling.ResetsExpected, left.Spent = "1w", true, 9
+	for name, c := range map[string]struct {
+		tokens *aikeys.Budget
+		now    time.Time
+		passes bool
+	}{"on the 31st": {&month, last, true}, "the day before": {&month, before, false}, "by week": {&week, last, false},
+		"not on the calendar": {&rolling, last, false}, "not used up": {&left, last, false}, "only money": {nil, last, false}} {
+		if got := strings.Contains(refuses([]aikeys.Entry{{Tokens: c.tokens}}, c.now), "not today"); got != c.passes {
+			t.Error(name, got)
 		}
 	}
 }

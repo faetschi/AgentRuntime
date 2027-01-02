@@ -69,11 +69,11 @@ A virtual key can have a budget in money, a token limit, or both. What is used u
 | Both, or very new models | Both |
 
 - **Money:** under **Budget Configuration**, in US dollars.
-- **Tokens:** under **Maximum Tokens**. Also choose the period beside it, such as monthly: at first it says **Hourly**.
+- **Tokens:** under **Rate Limiting Configuration → Maximum Tokens**. Take the field for the whole key, not the one inside a provider. Also choose the period beside it, such as monthly: at first it says **Hourly**.
 
-**How many tokens?** Divide the money you would allow by the model's price for input. For $200 and a model at about $1 for a million input tokens, set 200 million: `200000000`. Most tokens of an agent are input. Look at the use after a week and correct it.
+**How many tokens?** Divide the money you would allow by the model's price for input. For $200 and a model at about $1 for a million input tokens, set 200 million: `200000000`. For a weekly limit, divide that by about four. Most tokens of an agent are input. Look at the use after a week and correct it.
 
-All tokens count the same: input, output, thinking, and also input that the provider reads from its cache and sells cheaper. Agents send the whole chat again with each step, so the number grows faster than you may expect.
+All tokens count the same: input, output, thinking, and also input that the provider reads from its cache and sells cheaper. So the key usually stops before $200 is spent. Agents send the whole chat again with each step, so the number grows faster than you may expect.
 
 **On the 31st, a monthly token limit that follows the calendar does not stop anyone.** That is a mistake in Bifrost 2.10.0. If that day matters, choose weekly, or leave **Align to calendar cycle** off. Budgets in money are not affected.
 
@@ -98,7 +98,8 @@ For `anthropic`, `openai` and `google`, Pi Roam shows **its whole list**. If som
 - When a budget or token limit is used up, requests are refused until it starts again. The request that crosses the line still runs, and so do others already running. Pi Roam shows the gateway's message: "Budget exceeded", or "token limit exceeded (442/400, resets every 1M)", where `1M` is one month. For tokens it tries again for some seconds first.
 - To change a budget, use the gateway's page. AgentRuntime only shows it, under **AI keys**: what is used, the limit, and when it starts again.
 - **A model without a price costs nothing in the gateway's numbers, so money never stops it. Only a token limit does.** That is the case for custom providers until you set prices, and for models newer than the price list.
-- The admin page warns about such models if the key has a budget in money and no token limit. It says "may have no price", because it only sees what a model has cost so far. For a custom provider it says so until the model was used once in the period. It also says so for a model with the price 0.
+- The admin page warns about such models if the key has a budget in money and no token limit covers them. It says "may have no price", because it only sees what a model has cost so far. For a custom provider it says so until the model was used once in the period. It also says so for a model with the price 0.
+- **A budget in money for a single provider or model only:** then the gateway does not say what each model has cost. The warning stays for every model of a custom provider, also one with a price, and a new Claude, GPT or Gemini model without a price gets none.
 - A program that streams Chat Completions through the gateway must send `"stream_options": {"include_usage": true}`. Otherwise it is refused, because its use could not be counted. Pi Roam always sends it.
 
 ### Show euros

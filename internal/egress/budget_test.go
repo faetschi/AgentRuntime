@@ -214,6 +214,11 @@ func TestTokenLimit(t *testing.T) {
 			&aikeys.Budget{Limit: 1000, Spent: 442, Period: "1w", Resets: "2027-01-25T00:00:00Z", ResetsExpected: true}},
 		"not on the calendar, as it did not start again on the 1st": {limit(`"token_reset_duration":"1M","token_last_reset":"2026-12-28T09:45:08Z","created_at":"2026-12-28T09:45:08Z"`),
 			&aikeys.Budget{Limit: 1000, Spent: 442, Period: "1M", Resets: "2027-01-27T09:45:08Z", ResetsExpected: true}},
+		"not on the calendar, in its second period": {limit(`"token_reset_duration":"1M","token_last_reset":"2027-01-10T09:45:08Z","created_at":"2026-12-11T09:45:08Z"`),
+			&aikeys.Budget{Limit: 1000, Spent: 442, Period: "1M", Resets: "2027-02-09T09:45:08Z", ResetsExpected: true}},
+		"a provider's, as the key's own is only for requests": {
+			`{"budgets":[],"rate_limit":{"request_max_limit":5},"provider_configs":[{"rate_limit":{"token_max_limit":1000,"token_current_usage":2000}}]}`,
+			&aikeys.Budget{Limit: 1000, Spent: 2000, Partial: true}},
 		"by hour": {limit(`"token_reset_duration":"1h","token_last_reset":"2027-01-20T11:30:00Z","created_at":"2027-01-10T09:30:00Z"`),
 			&aikeys.Budget{Limit: 1000, Spent: 442, Period: "1h", Resets: "2027-01-20T12:30:00Z"}},
 		"the nearest of a provider's and a model's": {
@@ -243,7 +248,13 @@ func TestModelsWithoutPrice(t *testing.T) {
 		"another start":         {`{"budgets":[{"max_limit":10,` + spent + `},{"max_limit":5,"per_model_usage":[{"model":"free","provider":"office","total_tokens":9,"total_cost":0.1}]}]}`, []string{"openai/gpt-99"}, []string{"office/new"}},
 		"money for a part only": {`{"budgets":[],"provider_configs":[{"budgets":[{"max_limit":10}]}]}`, nil, use[1:]},
 		"a token limit too":     {`{"budgets":[{"max_limit":10,` + spent + `}],"rate_limit":{"token_max_limit":1000}}`, nil, nil},
-		"no budget":             {`{"budgets":[]}`, nil, nil},
+		"a token limit for another provider": {`{"budgets":[{"max_limit":10,` + spent + `}],"provider_configs":[{"provider":"anthropic","rate_limit":{"token_max_limit":1000}},{"provider":"office","rate_limit":{"request_max_limit":5}}]}`,
+			[]string{"office/free", "openai/gpt-99"}, []string{"office/new"}},
+		"a token limit for its provider": {`{"budgets":[{"max_limit":10,` + spent + `}],"provider_configs":[{"provider":"office","rate_limit":{"token_max_limit":1000}}]}`, []string{"openai/gpt-99"}, nil},
+		"a token limit for one model":    {`{"budgets":[{"max_limit":10,` + spent + `}],"model_configs":[{"provider":"office","model_name":"free","rate_limit":{"token_max_limit":1000}}]}`, []string{"openai/gpt-99"}, []string{"office/new"}},
+		"a token limit for a model of any provider": {`{"budgets":[{"max_limit":10,` + spent + `}],"model_configs":[{"model_name":"gpt-99","rate_limit":{"token_max_limit":1000}}]}`,
+			[]string{"office/free"}, []string{"office/new"}},
+		"no budget": {`{"budgets":[]}`, nil, nil},
 	} {
 		var q quota
 		if err := json.Unmarshal([]byte(c.answer), &q); err != nil {
