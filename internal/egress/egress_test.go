@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/faetschi/agentruntime/internal/aikeys"
@@ -68,7 +69,7 @@ func (f *fakeNet) lookup(_ context.Context, host string) (out []netip.Addr, err 
 		out = append(out, netip.MustParseAddr(s))
 	}
 	if out == nil {
-		return nil, errors.New("no such host")
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 	}
 	return out, nil
 }
@@ -489,6 +490,37 @@ func TestAIRoutes(t *testing.T) {
 	}
 	if !strings.Contains(l, "instance=it") || !strings.Contains(l, "wrong address") {
 		t.Errorf("log: %s", l)
+	}
+}
+
+// Docker's DNS gives no answer: still refused, but not as if the token were stolen.
+func TestAIWithoutDNS(t *testing.T) {
+	logs := captureLogs(t)
+	e, f := setup(t, realKey, "test", nil)
+	h := e.ai()
+	for name, lookup := range map[string]lookupFunc{
+		"fails": func(context.Context, string) ([]netip.Addr, error) {
+			return nil, &net.DNSError{Err: "server misbehaving", IsTemporary: true}
+		},
+		"hangs": func(ctx context.Context, _ string) ([]netip.Addr, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	} {
+		e.lookup = lookup
+		synctest.Test(t, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/opencode/responses", strings.NewReader(`{"model":"m"}`))
+			r.RemoteAddr = "127.0.0.1:5000"
+			r.Header.Set("x-api-key", secret.LLMToken("it"))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 503 || !strings.Contains(w.Body.String(), "try again") || len(f.dialed) != 0 {
+				t.Errorf("%s: %d %s, dialed %v", name, w.Code, w.Body, f.dialed)
+			}
+		})
+	}
+	if strings.Contains(logs.String(), "wrong address") {
+		t.Error(logs)
 	}
 }
 

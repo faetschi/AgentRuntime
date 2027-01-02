@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -155,6 +156,9 @@ func transport(dial dialFunc) *http.Transport {
 		MaxIdleConns:        100, // an instance chooses the hosts, so a limit per host is not enough
 
 		MaxResponseHeaderBytes: maxAnswerHeader,
+		// All instances share one HTTP/2 connection to a provider. Without pings, one that a firewall dropped silently
+		// hangs until the kernel gives up after 15 minutes. The provider answers pings also while the AI thinks.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second},
 	}
 }
 
@@ -395,20 +399,16 @@ func (e *egress) callerToken(h http.Header) (header, token, instance string, ok 
 	return "", "", "", false
 }
 
-// isContainer reports whether addr is the address Docker's DNS gives for the instance's container.
-func (e *egress) isContainer(ctx context.Context, instance string, addr netip.Addr) bool {
+// isContainer reports whether addr is the address Docker's DNS gives for the instance's container. It fails only when
+// DNS gives no answer; "no such name" is an answer.
+func (e *egress) isContainer(ctx context.Context, instance string, addr netip.Addr) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	addrs, err := e.lookup(ctx, managerapi.ContainerName(instance))
-	if err != nil {
-		return false
+	if no, ok := errors.AsType[*net.DNSError](err); ok && no.IsNotFound {
+		return false, nil
 	}
-	for _, a := range addrs {
-		if a.Unmap() == addr {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(addrs, func(a netip.Addr) bool { return a.Unmap() == addr }), err
 }
 
 func (e *egress) ai() http.Handler {
@@ -451,7 +451,11 @@ func (e *egress) ai() http.Handler {
 			return
 		}
 		log = log.With("instance", instance)
-		if !e.isContainer(r.Context(), instance, clientIP(r)) {
+		switch ok, err := e.isContainer(r.Context(), instance, clientIP(r)); {
+		case err != nil:
+			deny(http.StatusServiceUnavailable, "the instance's address cannot be looked up right now, try again")
+			return
+		case !ok:
 			deny(http.StatusForbidden, "token used from the wrong address")
 			return
 		}
